@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build
+dist/
+build/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Minecraft
+/data/
+/world/
+/world_nether/
+/world_the_end/
+/backups/
+*.jar
+eula.txt
+
+# Temporary
+tmp/
+.cache/
+
+# OS
+.DS_Store
+Thumbs.db
