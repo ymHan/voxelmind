@@ -19,6 +19,23 @@ export {
 } from "./fixtures/index.js";
 
 export {
+  DEFAULT_SMALL_HOUSE_ORIGIN,
+  SMALL_HOUSE_AIR_COUNT,
+  SMALL_HOUSE_DEPTH_Z,
+  SMALL_HOUSE_HEIGHT_Y,
+  SMALL_HOUSE_SOLID_COUNT,
+  SMALL_HOUSE_TOTAL_CELLS,
+  SMALL_HOUSE_WIDTH_X,
+  createEmptyHouseSnapshot,
+  createSmallHouseDesign,
+  createSmallHousePolicy,
+  createSmallHouseRegion,
+  getSmallHouseBlockAtOffset,
+  type EmptyHouseSnapshotOptions,
+  type SmallHousePolicyOptions,
+} from "./fixtures/small-house.js";
+
+export {
   MockWorldAdapter,
   type ClosureEvidenceVerifier,
   type ClosureVerificationResult,

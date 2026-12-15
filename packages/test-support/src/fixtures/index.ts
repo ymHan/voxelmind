@@ -1,5 +1,6 @@
 import {
   SCHEMA_VERSION,
+  computeBuildPlanHash,
   computeSnapshotHash,
   type Approval,
   type BlockId,
@@ -112,21 +113,25 @@ export function createTestBuildPlan(overrides: Partial<BuildPlan> = {}): BuildPl
   const snapshotHash =
     overrides.snapshotHash ?? computeSnapshotHash({ worldId, region, cells: defaultSnapshotCells });
 
-  return {
+  const baseWithoutHash = {
     schemaVersion: SCHEMA_VERSION,
-    kind: "BUILD",
-    taskId: "task-1",
+    kind: overrides.kind ?? ("BUILD" as const),
+    taskId: overrides.taskId ?? "task-1",
+    ...(overrides.sourceTaskId !== undefined ? { sourceTaskId: overrides.sourceTaskId } : {}),
     worldId,
     region: cloneRegion(region),
     snapshotHash,
-    policyVersion: "policy-v1",
-    target: [
+    policyVersion: overrides.policyVersion ?? "policy-v1",
+    target: overrides.target ?? [
       { position: { x: 0, y: 0, z: 0 }, block: MOCK_STONE_BLOCK },
       { position: { x: 1, y: 0, z: 0 }, block: MOCK_AIR_BLOCK },
     ],
-    operations: [createTestOperation()],
-    hash: "test-mock-plan-placeholder",
-    ...overrides,
+    operations: overrides.operations ?? [createTestOperation()],
+  };
+
+  return {
+    ...baseWithoutHash,
+    hash: overrides.hash ?? computeBuildPlanHash(baseWithoutHash),
   };
 }
 

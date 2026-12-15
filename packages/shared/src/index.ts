@@ -243,3 +243,10 @@ export {
   type SnapshotHashInput,
   type SnapshotHashVersion,
 } from "./snapshot-hash.js";
+
+export {
+  computeBuildPlanHash,
+  serializeCanonicalBuildPlan,
+  verifyBuildPlanIntegrity,
+  type BuildPlanHashInput,
+} from "./plan-hash.js";
