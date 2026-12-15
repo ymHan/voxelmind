@@ -1,5 +1,6 @@
-import { SCHEMA_VERSION, errFrom } from "@voxelmind/shared";
-import { FileJournal, createIsolatedTestLease } from "@voxelmind/journal-store";
+import { JOURNAL_EVENT_SCHEMA_VERSION, errFrom } from "@voxelmind/shared";
+import { FileJournal } from "@voxelmind/journal-store";
+import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -74,7 +75,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 3. Failure BEFORE any byte written (e.g. EBADF/EPERM before byte 0) -> remains READY
     faultIo.failNextWrite("BEFORE_ANY_BYTE", "EACCES");
     const preWriteFail = await journal.append(taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-pre-fail",
       at: clock.now(),
       kind: "TASK",
@@ -86,7 +87,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 4. fsync failure where bytes DID reach disk -> STORE_UNCERTAIN -> blocks writes -> reopen() reconciles via eventId!
     faultIo.failNextFsync("AFTER_WRITE", "EIO");
     const evFsyncFlushed = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-fsync-flushed",
       at: clock.now(),
       kind: "TASK" as const,
@@ -103,7 +104,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
 
     // Subsequent write while STORE_UNCERTAIN MUST be rejected (no duplicate sequence/revision issued!)
     const blockedWhileUncertain = await journal.append(taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-must-block",
       at: clock.now(),
       kind: "TASK",
@@ -123,7 +124,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 5. fsync failure where bytes did NOT reach disk -> STORE_UNCERTAIN -> reopen() shows rev still 2 -> safe retry commits rev=3!
     faultIo.failNextFsync("DROP_UNFLUSHED_ON_FAIL", "EIO");
     const evFsyncDropped = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-fsync-dropped",
       at: clock.now(),
       kind: "TASK" as const,
@@ -143,7 +144,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 6. Mid-write EIO (partial bytes written) -> STORE_UNCERTAIN -> reopen recovers Type A tail cleanly
     faultIo.failNextWrite("AFTER_PARTIAL_BYTES", "EIO");
     const midFail = await journal.append(taskId, 3, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-mid-eio",
       at: clock.now(),
       kind: "TASK",
@@ -160,7 +161,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 7. ENOSPC and stalled 0-byte short write -> STORE_UNCERTAIN (no infinite loop!)
     faultIo.failNextWrite("STALL_ZERO");
     const stallRes = await journal.append(taskId, 3, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-stall-zero",
       at: clock.now(),
       kind: "TASK",
@@ -170,7 +171,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
 
     faultIo.failNextWrite("BEFORE_ANY_BYTE", "ENOSPC");
     const enospcRes = await journal.append(taskId, 3, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-enospc",
       at: clock.now(),
       kind: "TASK",
@@ -184,7 +185,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // enters STORE_UNCERTAIN, yet the already-committed journal record SURVIVES reopen!
     faultIo.failNextRename("EIO");
     const evMetaFail = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-meta-rename-fail",
       at: clock.now(),
       kind: "TASK" as const,
@@ -206,7 +207,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     // 9. Directory fsync failure during metadata update -> STORE_UNCERTAIN -> journal record survives reopen
     faultIo.failNextDirFsync("EIO");
     const evDirFail = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-dir-fsync-fail",
       at: clock.now(),
       kind: "TASK" as const,
@@ -303,14 +304,14 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
 
     // 2. Concurrent append race on same revision -> exactly 1 wins, 1 REVISION_CONFLICT
     const a1p = journal.append(r1.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "conc-a1",
       at: clock.now(),
       kind: "TASK",
       payload: { eventType: "PHASE_CHANGED", fromPhase: "CREATED", toPhase: "OBSERVING" },
     });
     const a2p = journal.append(r1.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "conc-a2",
       at: clock.now(),
       kind: "TASK",
@@ -355,7 +356,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
         expectedRevision: setup.revision,
       }),
       j2.append(setup.taskId, setup.revision, {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-cancel-race",
         at: c2.now(),
         kind: "TASK",
@@ -379,14 +380,14 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     const revAfterStart = s1.ok ? s1.value.revision : setup.revision + 1;
     faultIo.failNextFsync("DROP_UNFLUSHED_ON_FAIL", "EIO");
     const q1 = j2.append(setup.taskId, revAfterStart, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-fail-fsync",
       at: c2.now(),
       kind: "TASK",
       payload: { eventType: "PHASE_CHANGED", fromPhase: "REVALIDATING", toPhase: "EXECUTING" },
     });
     const q2 = j2.append(setup.taskId, revAfterStart + 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-after-uncertain",
       at: c2.now(),
       kind: "TASK",

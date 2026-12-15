@@ -2,17 +2,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  SCHEMA_VERSION,
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   ok,
   type BuildPlan,
+  type ClosureProofVerifier,
   type DomainError,
   type JournalPort,
+  type ObservationProvenanceVerifier,
   type Operation,
+  type Region,
   type Result,
+  type VerifiedObservation,
 } from "@voxelmind/shared";
 import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
+  type MockWorldAdapter,
   createTestApproval,
   createTestBuildPlan,
   createTestClock,
@@ -23,11 +29,11 @@ import {
 } from "@voxelmind/test-support";
 import {
   FileJournal,
-  createIsolatedTestLease,
   createNodeStorageIo,
   type FilesystemTypeInfo,
   type StorageIo,
 } from "@voxelmind/journal-store";
+import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
 
 export function makeTempDataDir(prefix = "voxelmind-journal-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -250,6 +256,8 @@ export async function openTestFileJournal(
     worldId: string;
     clock?: TestClock;
     io?: StorageIo;
+    closureProofVerifier?: ClosureProofVerifier;
+    observationProvenanceVerifier?: ObservationProvenanceVerifier;
     onAfterCommit?: (commitSeq: number) => DomainError | undefined;
   }>,
 ): Promise<{ journal: FileJournal; clock: TestClock; releaseLease: () => void }> {
@@ -264,6 +272,12 @@ export async function openTestFileJournal(
     ownership: leaseRes.value,
     clock,
     ...(params.io !== undefined ? { io: params.io } : {}),
+    ...(params.closureProofVerifier !== undefined
+      ? { closureProofVerifier: params.closureProofVerifier }
+      : {}),
+    ...(params.observationProvenanceVerifier !== undefined
+      ? { observationProvenanceVerifier: params.observationProvenanceVerifier }
+      : {}),
     ...(params.onAfterCommit !== undefined ? { onAfterCommit: params.onAfterCommit } : {}),
   });
   const opened = await journal.open();
@@ -271,6 +285,38 @@ export async function openTestFileJournal(
     throw new Error(`Failed to open test journal: ${opened.error.code} ${opened.error.message}`);
   }
   return { journal, clock, releaseLease: leaseRes.value.release };
+}
+
+export async function readVerifiedObservationForTest(
+  journal: JournalPort,
+  world: MockWorldAdapter,
+  worldId: string,
+  region: Region,
+): Promise<VerifiedObservation> {
+  const seqRes = await journal.getCommitSeq(worldId);
+  if (!seqRes.ok) {
+    throw new Error(`getCommitSeq failed: ${seqRes.error.code} ${seqRes.error.message}`);
+  }
+  const readRes = await world.readWithEvidence(worldId, region, new AbortController().signal);
+  if (!readRes.ok) {
+    throw new Error(`readWithEvidence failed: ${readRes.error.code} ${readRes.error.message}`);
+  }
+  const raw = readRes.value;
+  return {
+    snapshot: raw.snapshot,
+    receipt: {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      observationId: raw.observationId,
+      worldId: raw.snapshot.worldId,
+      region: raw.snapshot.region,
+      snapshotHash: raw.snapshot.hash,
+      startedAt: raw.startedAt,
+      observedAt: raw.snapshot.observedAt,
+      startedAfterCommitSeq: seqRes.value,
+      adapterProvenance: raw.adapterProvenance,
+      ...(raw.causalSeq !== undefined ? { causalSeq: raw.causalSeq } : {}),
+    },
+  };
 }
 
 export async function setupTaskToAwaitingApproval(
@@ -317,7 +363,7 @@ export async function setupTaskToAwaitingApproval(
     if (pair === undefined) continue;
     params.clock.advanceMs(1_000);
     const res = await params.journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: `${taskId}-phase-${i}`,
       at: params.clock.now(),
       kind: "TASK",
@@ -350,7 +396,7 @@ export async function setupTaskToAwaitingApproval(
 
   params.clock.advanceMs(1_000);
   const planRes = await params.journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-plan`,
     at: params.clock.now(),
     kind: "PLAN",
@@ -363,11 +409,12 @@ export async function setupTaskToAwaitingApproval(
 
   const approval = createTestApproval(plan, {
     principalId: params.principalId,
-    expiresAt: params.approvalExpiresAt ?? "2026-12-15T00:05:00.000Z",
+    expiresAt:
+      params.approvalExpiresAt ?? new Date(params.clock.nowMs() + 5 * 60_000).toISOString(),
   });
   params.clock.advanceMs(1_000);
   const apprRes = await params.journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-approval`,
     at: params.clock.now(),
     kind: "APPROVAL",

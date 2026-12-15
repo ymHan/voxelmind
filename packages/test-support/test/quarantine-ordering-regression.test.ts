@@ -1,8 +1,9 @@
 import {
-  SCHEMA_VERSION,
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   computeSnapshotHash,
   ok,
-  type Snapshot,
+  type VerifiedObservation,
   type WriteDispatch,
 } from "@voxelmind/shared";
 import {
@@ -23,6 +24,34 @@ const allowDispatch: WriteDispatch = (send) => {
   send();
   return ok({ issued: true });
 };
+
+async function readObservation(
+  journal: InMemoryJournal,
+  world: MockWorldAdapter,
+  worldId: string,
+  region: ReturnType<typeof createTestRegion>,
+): Promise<VerifiedObservation> {
+  const seqRes = await journal.getCommitSeq(worldId);
+  if (!seqRes.ok) throw new Error(seqRes.error.message);
+  const readRes = await world.readWithEvidence(worldId, region, new AbortController().signal);
+  if (!readRes.ok) throw new Error(readRes.error.message);
+  const raw = readRes.value;
+  return {
+    snapshot: raw.snapshot,
+    receipt: {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      observationId: raw.observationId,
+      worldId: raw.snapshot.worldId,
+      region: raw.snapshot.region,
+      snapshotHash: raw.snapshot.hash,
+      startedAt: raw.startedAt,
+      observedAt: raw.snapshot.observedAt,
+      startedAfterCommitSeq: seqRes.value,
+      adapterProvenance: raw.adapterProvenance,
+      ...(raw.causalSeq !== undefined ? { causalSeq: raw.causalSeq } : {}),
+    },
+  };
+}
 
 async function setupQuarantinedWrites(
   world: MockWorldAdapter,
@@ -54,7 +83,7 @@ async function setupQuarantinedWrites(
     const pair = transitions[i];
     if (pair === undefined) continue;
     const step = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: `${taskId}-prep-${i}`,
       at: clock.now(),
       kind: "TASK",
@@ -81,7 +110,7 @@ async function setupQuarantinedWrites(
   });
 
   const planRes = await journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-plan`,
     at: clock.now(),
     kind: "PLAN",
@@ -95,7 +124,7 @@ async function setupQuarantinedWrites(
     expiresAt: "2026-12-15T12:00:00.000Z",
   });
   const apprRes = await journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-appr`,
     at: clock.now(),
     kind: "APPROVAL",
@@ -115,7 +144,7 @@ async function setupQuarantinedWrites(
   const { executionId } = started.value;
 
   const toExec = await journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-exec`,
     at: clock.now(),
     kind: "TASK",
@@ -124,58 +153,77 @@ async function setupQuarantinedWrites(
   if (!toExec.ok) throw new Error(toExec.error.message);
   rev = toExec.value.revision;
 
-  for (const op of ops) {
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i];
+    if (op === undefined) continue;
     world.control.injectWriteFault(worldId, op.operationId, { kind: "UNKNOWN_LOST_RESPONSE" });
-    const intent = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
-      eventId: `${op.operationId}-intent`,
-      at: clock.now(),
-      kind: "WRITE_INTENT",
-      payload: {
+
+    if (i === 0) {
+      const intent = await journal.append(taskId, rev, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: `${op.operationId}-intent`,
+        at: clock.now(),
+        kind: "WRITE_INTENT",
+        payload: {
+          worldId,
+          executionId,
+          operationId: op.operationId,
+          position: op.position,
+          before: op.before,
+          after: op.after,
+          planHash: plan.hash,
+        },
+      });
+      if (!intent.ok) throw new Error(intent.error.message);
+      rev = intent.value.revision;
+
+      const writeRes = await world.apply(worldId, op, allowDispatch, new AbortController().signal);
+      if (!writeRes.ok || writeRes.value.outcome !== "UNKNOWN") {
+        throw new Error("expected UNKNOWN receipt");
+      }
+
+      const resEvent = await journal.append(taskId, rev, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: `${op.operationId}-result`,
+        at: clock.now(),
+        kind: "WRITE_RESULT",
+        payload: {
+          executionId,
+          operationId: op.operationId,
+          outcome: "UNKNOWN",
+          reason: "WRITE_UNKNOWN",
+        },
+      });
+      if (!resEvent.ok) throw new Error(resEvent.error.message);
+      rev = resEvent.value.revision;
+    } else {
+      // Additional quarantined causes are seeded via test-only fixture helper without weakening WRITE_INTENT guard
+      const writeRes = await world.apply(worldId, op, allowDispatch, new AbortController().signal);
+      if (!writeRes.ok || writeRes.value.outcome !== "UNKNOWN") {
+        throw new Error("expected UNKNOWN receipt");
+      }
+      journal.control.seedQuarantinedWrite({
+        taskId,
         worldId,
         executionId,
         operationId: op.operationId,
         position: op.position,
-        before: op.before,
-        after: op.after,
-        planHash: plan.hash,
-      },
-    });
-    if (!intent.ok) throw new Error(intent.error.message);
-    rev = intent.value.revision;
-
-    const writeRes = await world.apply(worldId, op, allowDispatch, new AbortController().signal);
-    if (!writeRes.ok || writeRes.value.outcome !== "UNKNOWN") {
-      throw new Error("expected UNKNOWN receipt");
+        state: "UNKNOWN",
+      });
     }
-
-    const resEvent = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
-      eventId: `${op.operationId}-result`,
-      at: clock.now(),
-      kind: "WRITE_RESULT",
-      payload: {
-        executionId,
-        operationId: op.operationId,
-        outcome: "UNKNOWN",
-        reason: "WRITE_UNKNOWN",
-      },
-    });
-    if (!resEvent.ok) throw new Error(resEvent.error.message);
-    rev = resEvent.value.revision;
   }
 
   return { taskId, executionId };
 }
 
-describe("Step 04 regression: quarantine release ordering and trusted observation proofs", () => {
+describe("ADR-0008 regression: quarantine release causal ordering and value-based proofs", () => {
   it("rejects same-millisecond pre-closure observation (read BEFORE closeWrite at identical timestamp)", async () => {
     const clock = createTestClock("2026-12-15T04:00:00.000Z");
     const world = new MockWorldAdapter({ clock });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
     const worldId = "same-ms-world";
     const region = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
@@ -183,127 +231,75 @@ describe("Step 04 regression: quarantine release ordering and trusted observatio
     await setupQuarantinedWrites(world, journal, worldId, ["op-same-ms"]);
     expect(world.control.getIssuedCount(worldId)).toBe(1);
 
-    // At exact timestamp T: read() occurs FIRST, then closeWrite() occurs SECOND at the SAME millisecond T!
-    const preClosureSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(preClosureSnap.ok).toBe(true);
-    if (!preClosureSnap.ok) return;
-
+    // At exact timestamp T: read() occurs FIRST, then closeWrite() + CLOSURE_VERIFIED occur SECOND at the SAME millisecond T!
+    const preClosureObs = await readObservation(journal, world, worldId, region);
     const closed = world.control.closeWrite(worldId, "op-same-ms", "NOT_APPLIED");
-    expect(preClosureSnap.value.observedAt).toBe(closed.closedAt);
+    expect(preClosureObs.snapshot.observedAt).toBe(closed.closedAt);
+
+    const closureRec = await journal.recordClosureVerified({ worldId, closed });
+    expect(closureRec.ok).toBe(true);
 
     // Attempting release with the same-ms pre-closure observation MUST be rejected
     const rejectSameMsBefore = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-same-ms",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: closed.closureEvidence,
-        },
-      ],
-      observations: [preClosureSnap.value],
+      closed: [closed],
+      observations: [preClosureObs],
     });
     expect(rejectSameMsBefore.ok).toBe(false);
     expect(await journal.listQuarantined(worldId)).toEqual(
       ok([{ taskId: "task-1", operationId: "op-same-ms" }]),
     );
 
-    // A genuine post-closure observation at the SAME millisecond T (read AFTER closeWrite -> observedSeq > closedSeq) succeeds!
-    const postClosureSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(postClosureSnap.ok).toBe(true);
-    if (!postClosureSnap.ok) return;
-    expect(postClosureSnap.value.observedAt).toBe(closed.closedAt);
+    // A genuine post-closure observation at the SAME millisecond T (startedAfterCommitSeq >= C_i & causalSeq > closed.causalSeq) succeeds!
+    const postClosureObs = await readObservation(journal, world, worldId, region);
+    expect(postClosureObs.snapshot.observedAt).toBe(closed.closedAt);
 
     const released = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-same-ms",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: closed.closureEvidence,
-        },
-      ],
-      observations: [postClosureSnap.value],
+      closed: [closed],
+      observations: [postClosureObs],
     });
     expect(released).toEqual(ok({ released: true }));
     expect(await journal.listQuarantined(worldId)).toEqual(ok([]));
-    // Zero additional writes issued
     expect(world.control.getIssuedCount(worldId)).toBe(1);
   });
 
-  it("conservatively rejects same-millisecond observation when causal sequence order is NOT proven", async () => {
+  it("enforces startedAfterCommitSeq >= closureCommitSeq even when adapter does not emit causalSeq", async () => {
     const clock = createTestClock("2026-12-15T05:00:00.000Z");
-    const world = new MockWorldAdapter({ clock });
-    const worldId = "timestamp-only-world";
-    const region = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
-
-    // Timestamp-only verifiers (without sequence numbers): order at identical timestamp cannot be proven!
+    const world = new MockWorldAdapter({ clock, emitCausalSeq: false });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: (wId, opId, evidence) => {
-        const res = world.control.verifyClosureEvidence(wId, opId, evidence);
-        if (!res.valid) return res;
-        return {
-          valid: true,
-          closedAt: res.closedAt,
-          worldId: res.worldId,
-          operationId: res.operationId,
-        };
-      },
-      observationVerifier: (snap) => {
-        const res = world.control.verifyObservation(snap);
-        if (!res.valid) return res;
-        return {
-          valid: true,
-          worldId: res.worldId,
-          region: res.region,
-          observedAt: res.observedAt,
-        };
-      },
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
+    const worldId = "commit-seq-only-world";
+    const region = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
 
-    await setupQuarantinedWrites(world, journal, worldId, ["op-ts-only"]);
-    const closed = world.control.closeWrite(worldId, "op-ts-only", "NOT_APPLIED");
+    await setupQuarantinedWrites(world, journal, worldId, ["op-seq-only"]);
+    const closed = world.control.closeWrite(worldId, "op-seq-only", "NOT_APPLIED");
+    expect(closed.causalSeq).toBeUndefined();
 
-    // Observation at identical timestamp without sequence proof -> conservatively REJECTED
-    const sameMsSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(sameMsSnap.ok).toBe(true);
-    if (!sameMsSnap.ok) return;
-    expect(sameMsSnap.value.observedAt).toBe(closed.closedAt);
+    // Observation taken BEFORE recordClosureVerified -> startedAfterCommitSeq < closureCommitSeq -> REJECTED even if clock advances!
+    clock.advanceMs(10_000);
+    const preCommitObs = await readObservation(journal, world, worldId, region);
+    expect(preCommitObs.receipt.causalSeq).toBeUndefined();
+
+    const closureRec = await journal.recordClosureVerified({ worldId, closed });
+    expect(closureRec.ok).toBe(true);
 
     const rejected = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-ts-only",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: closed.closureEvidence,
-        },
-      ],
-      observations: [sameMsSnap.value],
+      closed: [closed],
+      observations: [preCommitObs],
     });
     expect(rejected.ok).toBe(false);
 
-    // Strictly later timestamp (clock advances by 1ms) -> ACCEPTED
-    clock.advanceMs(1);
-    const laterSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(laterSnap.ok).toBe(true);
-    if (!laterSnap.ok) return;
-
+    // Observation started AFTER recordClosureVerified -> startedAfterCommitSeq >= closureCommitSeq -> ACCEPTED!
+    const postCommitObs = await readObservation(journal, world, worldId, region);
     const accepted = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-ts-only",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: closed.closureEvidence,
-        },
-      ],
-      observations: [laterSnap.value],
+      closed: [closed],
+      observations: [postCommitObs],
     });
     expect(accepted).toEqual(ok({ released: true }));
     expect(world.control.getIssuedCount(worldId)).toBe(1);
@@ -314,37 +310,43 @@ describe("Step 04 regression: quarantine release ordering and trusted observatio
     const world = new MockWorldAdapter({ clock });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
     const worldId = "forged-obs-world";
     const region = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
 
     await setupQuarantinedWrites(world, journal, worldId, ["op-forged-obs"]);
     const closed = world.control.closeWrite(worldId, "op-forged-obs", "NOT_APPLIED");
+    const closureRec = await journal.recordClosureVerified({ worldId, closed });
+    expect(closureRec.ok).toBe(true);
+    if (!closureRec.ok) return;
+
     clock.advanceMs(5_000);
 
-    // Caller fabricates a Snapshot with a valid canonical SHA-256 hash WITHOUT calling world.read()
+    // Caller fabricates a VerifiedObservation with a valid canonical SHA-256 hash WITHOUT calling world.readWithEvidence()
     const cells = [{ position: { x: 0, y: 0, z: 0 }, block: MOCK_AIR_BLOCK }];
-    const forgedSnapshot: Snapshot = {
-      worldId,
-      region,
-      cells,
-      hash: computeSnapshotHash({ worldId, region, cells }),
-      observedAt: clock.now(),
+    const hash = computeSnapshotHash({ worldId, region, cells });
+    const now = clock.now();
+    const forgedObs: VerifiedObservation = {
+      snapshot: { worldId, region, cells, hash, observedAt: now },
+      receipt: {
+        evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+        observationId: "obs-forged-1",
+        worldId,
+        region,
+        snapshotHash: hash,
+        startedAt: now,
+        observedAt: now,
+        startedAfterCommitSeq: closureRec.value.closureCommitSeq,
+        adapterProvenance: "mock-obs-v2:" + "f".repeat(64),
+      },
     };
 
     const rejected = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-forged-obs",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: closed.closureEvidence,
-        },
-      ],
-      observations: [forgedSnapshot],
+      closed: [closed],
+      observations: [forgedObs],
     });
     expect(rejected.ok).toBe(false);
     if (!rejected.ok) {
@@ -360,8 +362,8 @@ describe("Step 04 regression: quarantine release ordering and trusted observatio
     const world = new MockWorldAdapter({ clock });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
     const worldId = "multi-cause-order-world";
     const region = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
@@ -369,64 +371,36 @@ describe("Step 04 regression: quarantine release ordering and trusted observatio
     await setupQuarantinedWrites(world, journal, worldId, ["op-c1", "op-c2"]);
     expect(world.control.getIssuedCount(worldId)).toBe(2);
 
-    // Close cause 1 -> observe full region -> THEN close cause 2!
+    // Close cause 1 & commit CLOSURE_VERIFIED -> observe full region -> THEN close cause 2 & commit CLOSURE_VERIFIED!
     // The observation happened AFTER c1 closed, but BEFORE c2 closed!
     const c1 = world.control.closeWrite(worldId, "op-c1", "NOT_APPLIED");
-    const midSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(midSnap.ok).toBe(true);
-    if (!midSnap.ok) return;
+    expect((await journal.recordClosureVerified({ worldId, closed: c1 })).ok).toBe(true);
+
+    const midObs = await readObservation(journal, world, worldId, region);
 
     const c2 = world.control.closeWrite(worldId, "op-c2", "NOT_APPLIED");
+    expect((await journal.recordClosureVerified({ worldId, closed: c2 })).ok).toBe(true);
 
-    // Must fail because midSnap precedes c2's closure!
+    // Must fail because midObs precedes c2's closureCommitSeq and causalSeq!
     const rejected = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-c1",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-        {
-          operationId: "op-c2",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c2.closureEvidence,
-        },
-      ],
-      observations: [midSnap.value],
+      closed: [c1, c2],
+      observations: [midObs],
     });
     expect(rejected.ok).toBe(false);
     const q = await journal.listQuarantined(worldId);
     expect(q.ok && q.value.length).toBe(2);
 
     // Now re-observe AFTER both c1 and c2 are closed -> succeeds!
-    const finalSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(finalSnap.ok).toBe(true);
-    if (!finalSnap.ok) return;
+    const finalObs = await readObservation(journal, world, worldId, region);
 
     const released = await journal.releaseQuarantine({
       worldId,
-      closed: [
-        {
-          operationId: "op-c1",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-        {
-          operationId: "op-c2",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c2.closureEvidence,
-        },
-      ],
-      observations: [finalSnap.value],
+      closed: [c1, c2],
+      observations: [finalObs],
     });
     expect(released).toEqual(ok({ released: true }));
     expect(await journal.listQuarantined(worldId)).toEqual(ok([]));
-    // Zero additional write issuances beyond initial 2
     expect(world.control.getIssuedCount(worldId)).toBe(2);
   });
 });

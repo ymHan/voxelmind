@@ -1,17 +1,25 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  EVIDENCE_CONTRACT_VERSION,
   computeSnapshotHash,
   err,
   errFrom,
   isNonEmptyId,
   ok,
   positionKey,
+  validateClosedWrite,
+  validateObservationReceipt,
   validateOperation,
   validateRecoveryGuard,
   validateRegion,
   validateWorldCapabilities,
   type BlockId,
   type Cell,
+  type ClosedWrite,
+  type ClosureProofVerifier,
   type DomainError,
+  type ObservationProvenanceVerifier,
+  type ObservationReceipt,
   type Operation,
   type OwnershipVerificationResult,
   type RecoveryGuard,
@@ -21,6 +29,7 @@ import {
   type Vec3,
   type WorldCapabilities,
   type WorldPort,
+  type WorldReadWithEvidenceResult,
   type WriteDispatch,
   type WriteReceipt,
   type WriteReceiptOutcome,
@@ -43,34 +52,6 @@ export type MockWriteFault =
   | Readonly<{ kind: "UNKNOWN_LOST_RESPONSE"; processing?: "PENDING" | "UNKNOWN" }>
   | Readonly<{ kind: "UNKNOWN_APPLIED_SILENTLY"; closed?: boolean }>
   | Readonly<{ kind: "DELAYED_APPLY" }>;
-
-export type ClosureVerificationResult =
-  | Readonly<{
-      valid: true;
-      closedAt: string;
-      worldId: string;
-      operationId: string;
-      closedSeq?: number;
-    }>
-  | Readonly<{ valid: false }>;
-
-export type ClosureEvidenceVerifier = (
-  worldId: string,
-  operationId: string,
-  closureEvidence: string,
-) => ClosureVerificationResult;
-
-export type ObservationVerificationResult =
-  | Readonly<{
-      valid: true;
-      worldId: string;
-      region: Region;
-      observedAt: string;
-      observedSeq?: number;
-    }>
-  | Readonly<{ valid: false }>;
-
-export type ObservationVerifier = (snapshot: Snapshot) => ObservationVerificationResult;
 
 export type IssuedWriteRecord = Readonly<{
   worldId: string;
@@ -103,14 +84,6 @@ interface StoredIssuedWrite {
   delayedPending: boolean;
 }
 
-interface RecordedObservation {
-  readonly worldId: string;
-  readonly region: Region;
-  readonly hash: string;
-  readonly observedAt: string;
-  readonly observedSeq: number;
-}
-
 interface ReadFailureConfig {
   error: DomainError;
   remaining: number | "INFINITE";
@@ -121,45 +94,188 @@ export interface MockWorldOptions {
   readonly capabilities?: Partial<WorldCapabilities>;
   readonly defaultBlock?: BlockId;
   readonly initialWorlds?: Readonly<Record<string, readonly Cell[]>>;
+  /**
+   * Optional shared HMAC secret used to sign and verify value-based closure and observation proofs.
+   * Supply the same secret across simulated process restarts to verify serialized v2 evidence
+   * without any in-memory WeakMap references.
+   */
+  readonly provenanceSecret?: string;
+  /**
+   * Whether this mock adapter emits monotonic adapter-side causalSeq on ClosedWrite and
+   * WorldReadWithEvidenceResult. Defaults to true. Set false to test adapters that rely solely
+   * on journal startedAfterCommitSeq >= closureCommitSeq.
+   */
+  readonly emitCausalSeq?: boolean;
 }
 
 export interface MockWorldControl {
   readonly clock: TestClock;
+  readonly provenanceSecret: string;
   setCapabilities(partial: Partial<WorldCapabilities>): void;
   seedBlocks(worldId: string, cells: readonly Cell[]): void;
   getBlock(worldId: string, position: Vec3): BlockId;
   externalEdit(worldId: string, position: Vec3, block: BlockId): void;
   invalidateOwnership(worldId: string, operationId: string): void;
+  invalidateClosureEvidence(worldId: string, operationId: string): void;
+  setRejectProvenance(reject: boolean): void;
   injectReadFailure(worldId: string, error: DomainError, count?: number): void;
   clearReadFailure(worldId: string): void;
   setReadGate(worldId: string, gate: SignalGate | undefined): void;
   injectWriteFault(worldId: string, operationId: string, fault: MockWriteFault): void;
   applyDelayedWrite(worldId: string, operationId: string): boolean;
-  closeWrite(
-    worldId: string,
-    operationId: string,
-    outcome?: WriteReceiptOutcome,
-  ): Readonly<{ closureEvidence: string; closedAt: string; closedSeq: number }>;
-  verifyClosureEvidence: ClosureEvidenceVerifier;
-  verifyObservation: ObservationVerifier;
+  closeWrite(worldId: string, operationId: string, outcome?: WriteReceiptOutcome): ClosedWrite;
+  verifyClosureProof: ClosureProofVerifier;
+  verifyObservationProvenance: ObservationProvenanceVerifier;
   getReadCount(worldId?: string): number;
   getIssuedCount(worldId?: string, operationId?: string): number;
   getIssuedOperations(worldId?: string): readonly IssuedWriteRecord[];
 }
 
+const CLOSURE_PREFIX = "mock-closed-v2:";
+const OBSERVATION_PREFIX = "mock-obs-v2:";
+
 function opKey(worldId: string, operationId: string): string {
   return `${worldId}\u0000${operationId}`;
 }
 
-function isSameRegion(a: Region, b: Region): boolean {
-  return (
-    a.min.x === b.min.x &&
-    a.min.y === b.min.y &&
-    a.min.z === b.min.z &&
-    a.max.x === b.max.x &&
-    a.max.y === b.max.y &&
-    a.max.z === b.max.z
-  );
+function timingSafeHexEqual(expected: string, actual: string): boolean {
+  if (expected.length !== actual.length) {
+    return false;
+  }
+  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(actual, "utf8"));
+}
+
+function computeClosureSignature(
+  secret: string,
+  fields: Readonly<{
+    evidenceVersion: string;
+    worldId: string;
+    operationId: string;
+    outcome: WriteReceiptOutcome;
+    closedAt: string;
+    causalSeq?: number;
+    ownershipEvidence?: string;
+  }>,
+): string {
+  const canonicalPayload = JSON.stringify([
+    "closure",
+    fields.evidenceVersion,
+    fields.worldId,
+    fields.operationId,
+    fields.outcome,
+    fields.closedAt,
+    fields.causalSeq ?? null,
+    fields.ownershipEvidence ?? null,
+  ]);
+  return `${CLOSURE_PREFIX}${createHmac("sha256", secret).update(canonicalPayload, "utf8").digest("hex")}`;
+}
+
+function computeObservationSignature(
+  secret: string,
+  fields: Readonly<{
+    evidenceVersion: string;
+    observationId: string;
+    worldId: string;
+    region: Region;
+    snapshotHash: string;
+    startedAt: string;
+    observedAt: string;
+    causalSeq?: number;
+  }>,
+): string {
+  const canonicalPayload = JSON.stringify([
+    "observation",
+    fields.evidenceVersion,
+    fields.observationId,
+    fields.worldId,
+    fields.region.min.x,
+    fields.region.min.y,
+    fields.region.min.z,
+    fields.region.max.x,
+    fields.region.max.y,
+    fields.region.max.z,
+    fields.snapshotHash,
+    fields.startedAt,
+    fields.observedAt,
+    fields.causalSeq ?? null,
+  ]);
+  return `${OBSERVATION_PREFIX}${createHmac("sha256", secret).update(canonicalPayload, "utf8").digest("hex")}`;
+}
+
+/**
+ * Creates a stateless, value-based ClosureProofVerifier backed by an HMAC-SHA256 secret.
+ * Survives JSON serialization and process restarts without any in-memory object references.
+ */
+export function createMockClosureProofVerifier(secret: string): ClosureProofVerifier {
+  return (closed: ClosedWrite) => {
+    const validated = validateClosedWrite(closed, "closed");
+    if (!validated.ok) {
+      return { valid: false, reason: validated.error.message };
+    }
+    const cw = validated.value;
+    const expected = computeClosureSignature(secret, {
+      evidenceVersion: cw.evidenceVersion,
+      worldId: cw.worldId,
+      operationId: cw.operationId,
+      outcome: cw.outcome,
+      closedAt: cw.closedAt,
+      ...(cw.causalSeq !== undefined ? { causalSeq: cw.causalSeq } : {}),
+      ...(cw.outcome !== "NOT_APPLIED" && cw.ownershipEvidence !== undefined
+        ? { ownershipEvidence: cw.ownershipEvidence }
+        : {}),
+    });
+    if (!timingSafeHexEqual(expected, cw.closureEvidence)) {
+      return {
+        valid: false,
+        reason: `Closure proof signature mismatch for (${cw.worldId}, ${cw.operationId})`,
+      };
+    }
+    return {
+      valid: true,
+      worldId: cw.worldId,
+      operationId: cw.operationId,
+      closedAt: cw.closedAt,
+      ...(cw.causalSeq !== undefined ? { causalSeq: cw.causalSeq } : {}),
+    };
+  };
+}
+
+/**
+ * Creates a stateless, value-based ObservationProvenanceVerifier backed by an HMAC-SHA256 secret.
+ * Survives defensive copies, JSON serialization, and process restarts without WeakMap identity.
+ */
+export function createMockObservationProvenanceVerifier(
+  secret: string,
+): ObservationProvenanceVerifier {
+  return (receipt: ObservationReceipt) => {
+    const validated = validateObservationReceipt(receipt, "receipt");
+    if (!validated.ok) {
+      return { valid: false, reason: validated.error.message };
+    }
+    const r = validated.value;
+    const expected = computeObservationSignature(secret, {
+      evidenceVersion: r.evidenceVersion,
+      observationId: r.observationId,
+      worldId: r.worldId,
+      region: r.region,
+      snapshotHash: r.snapshotHash,
+      startedAt: r.startedAt,
+      observedAt: r.observedAt,
+      ...(r.causalSeq !== undefined ? { causalSeq: r.causalSeq } : {}),
+    });
+    if (!timingSafeHexEqual(expected, r.adapterProvenance)) {
+      return {
+        valid: false,
+        reason: `Observation provenance signature mismatch for observation "${r.observationId}"`,
+      };
+    }
+    return {
+      valid: true,
+      worldId: r.worldId,
+      observationId: r.observationId,
+      ...(r.causalSeq !== undefined ? { causalSeq: r.causalSeq } : {}),
+    };
+  };
 }
 
 function waitForGateOrAbort(gate: SignalGate, signal: AbortSignal): Promise<"OPEN" | "ABORTED"> {
@@ -183,6 +299,8 @@ export class MockWorldAdapter implements WorldPort {
 
   private readonly clock: TestClock;
   private readonly defaultBlock: BlockId;
+  private readonly provenanceSecret: string;
+  private readonly emitCausalSeq: boolean;
   private currentCapabilities: WorldCapabilities;
   private readonly worlds = new Map<string, Map<string, BlockId>>();
   private readonly activeOwnershipByPos = new Map<string, StoredOwnership>();
@@ -191,20 +309,21 @@ export class MockWorldAdapter implements WorldPort {
   private readonly issuedByOp = new Map<string, StoredIssuedWrite>();
   private readonly issuedHistory: IssuedWriteRecord[] = [];
   private readonly readHistory: string[] = [];
-  private readonly closureRegistry = new Map<
-    string,
-    Readonly<{ worldId: string; operationId: string; closedAt: string; closedSeq: number }>
-  >();
-  private readonly observationReceipts = new WeakMap<Snapshot, RecordedObservation>();
+  private readonly invalidatedClosures = new Set<string>();
   private readonly readFailures = new Map<string, ReadFailureConfig>();
   private readonly readGates = new Map<string, SignalGate>();
   private readonly writeFaults = new Map<string, MockWriteFault>();
+  private rejectProvenance = false;
   private evidenceCounter = 0;
+  private observationCounter = 0;
   private adapterEventSeq = 0;
 
   constructor(options: MockWorldOptions = {}) {
     this.clock = options.clock ?? createTestClock();
     this.defaultBlock = options.defaultBlock ?? MOCK_AIR_BLOCK;
+    this.provenanceSecret = options.provenanceSecret ?? randomBytes(32).toString("hex");
+    this.emitCausalSeq = options.emitCausalSeq ?? true;
+
     const baseCaps: WorldCapabilities = {
       conditionalWrite: true,
       exclusiveEditing: true,
@@ -225,8 +344,14 @@ export class MockWorldAdapter implements WorldPort {
       }
     }
 
+    const statelessClosureVerifier = createMockClosureProofVerifier(this.provenanceSecret);
+    const statelessObservationVerifier = createMockObservationProvenanceVerifier(
+      this.provenanceSecret,
+    );
+
     this.control = {
       clock: this.clock,
+      provenanceSecret: this.provenanceSecret,
       setCapabilities: (partial) => {
         const merged: WorldCapabilities = {
           ...this.currentCapabilities,
@@ -266,6 +391,12 @@ export class MockWorldAdapter implements WorldPort {
             this.activeOwnershipByPos.delete(posLookup);
           }
         }
+      },
+      invalidateClosureEvidence: (worldId, operationId) => {
+        this.invalidatedClosures.add(opKey(worldId, operationId));
+      },
+      setRejectProvenance: (reject) => {
+        this.rejectProvenance = reject;
       },
       injectReadFailure: (worldId, error, count) => {
         this.readFailures.set(worldId, {
@@ -316,55 +447,50 @@ export class MockWorldAdapter implements WorldPort {
         if (record.delayedPending) {
           record.delayedPending = false;
         }
-        const closedAt = this.clock.now();
-        this.adapterEventSeq += 1;
-        const closedSeq = this.adapterEventSeq;
-        const closureEvidence = this.mintClosureEvidence(worldId, operationId, closedAt, closedSeq);
-        record.processing = "CLOSED";
-        record.closureEvidence = closureEvidence;
-        record.closedAt = closedAt;
-        record.closedSeq = closedSeq;
         if (outcome !== undefined) {
           record.outcome = outcome;
         }
-        return { closureEvidence, closedAt, closedSeq };
+        if (record.outcome === "NOT_APPLIED") {
+          delete record.ownershipEvidence;
+        }
+        const closedAt = this.clock.now();
+        this.adapterEventSeq += 1;
+        const closedSeq = this.emitCausalSeq ? this.adapterEventSeq : undefined;
+        const closureEvidence = this.mintClosureEvidence(
+          worldId,
+          operationId,
+          record.outcome,
+          closedAt,
+          closedSeq,
+          record.ownershipEvidence,
+        );
+        record.processing = "CLOSED";
+        record.closureEvidence = closureEvidence;
+        record.closedAt = closedAt;
+        if (closedSeq !== undefined) {
+          record.closedSeq = closedSeq;
+        } else {
+          delete record.closedSeq;
+        }
+        return this.buildClosedWrite(record);
       },
-      verifyClosureEvidence: (worldId, operationId, closureEvidence) => {
-        const entry = this.closureRegistry.get(closureEvidence);
-        if (entry === undefined || entry.worldId !== worldId || entry.operationId !== operationId) {
-          return { valid: false };
+      verifyClosureProof: (closed) => {
+        if (this.invalidatedClosures.has(opKey(closed.worldId, closed.operationId))) {
+          return {
+            valid: false,
+            reason: `Closure evidence for (${closed.worldId}, ${closed.operationId}) was invalidated`,
+          };
         }
-        return {
-          valid: true,
-          closedAt: entry.closedAt,
-          worldId: entry.worldId,
-          operationId: entry.operationId,
-          closedSeq: entry.closedSeq,
-        };
+        return statelessClosureVerifier(closed);
       },
-      verifyObservation: (snapshot) => {
-        const recorded = this.observationReceipts.get(snapshot);
-        if (recorded === undefined) {
-          return { valid: false };
+      verifyObservationProvenance: (receipt) => {
+        if (this.rejectProvenance) {
+          return {
+            valid: false,
+            reason: "Adapter provenance verification rejected by injected test fault",
+          };
         }
-        if (
-          snapshot.worldId !== recorded.worldId ||
-          snapshot.observedAt !== recorded.observedAt ||
-          snapshot.hash !== recorded.hash ||
-          !isSameRegion(snapshot.region, recorded.region)
-        ) {
-          return { valid: false };
-        }
-        if (computeSnapshotHash(snapshot) !== recorded.hash) {
-          return { valid: false };
-        }
-        return {
-          valid: true,
-          worldId: recorded.worldId,
-          region: cloneRegion(recorded.region),
-          observedAt: recorded.observedAt,
-          observedSeq: recorded.observedSeq,
-        };
+        return statelessObservationVerifier(receipt);
       },
       getReadCount: (worldId) => {
         if (worldId === undefined) {
@@ -405,6 +531,18 @@ export class MockWorldAdapter implements WorldPort {
   }
 
   async read(worldId: string, region: Region, signal: AbortSignal): Promise<Result<Snapshot>> {
+    const detailed = await this.readWithEvidence(worldId, region, signal);
+    if (!detailed.ok) {
+      return detailed;
+    }
+    return ok(detailed.value.snapshot);
+  }
+
+  async readWithEvidence(
+    worldId: string,
+    region: Region,
+    signal: AbortSignal,
+  ): Promise<Result<WorldReadWithEvidenceResult>> {
     this.readHistory.push(worldId);
 
     if (!isNonEmptyId(worldId)) {
@@ -417,6 +555,12 @@ export class MockWorldAdapter implements WorldPort {
     if (signal.aborted) {
       return errFrom("CANCELLED", "read aborted before starting");
     }
+
+    // Capture read-start timestamp and adapter causalSeq BEFORE awaiting any gate,
+    // so a read started before write closure cannot masquerade as a post-closure observation.
+    const startedAt = this.clock.now();
+    this.adapterEventSeq += 1;
+    const readStartCausalSeq = this.emitCausalSeq ? this.adapterEventSeq : undefined;
 
     const gate = this.readGates.get(worldId);
     if (gate !== undefined) {
@@ -447,9 +591,9 @@ export class MockWorldAdapter implements WorldPort {
     }
 
     const observedAt = this.clock.now();
-    this.adapterEventSeq += 1;
-    const observedSeq = this.adapterEventSeq;
     const hash = computeSnapshotHash({ worldId, region: validRegion, cells });
+    this.observationCounter += 1;
+    const observationId = `obs-${this.observationCounter}`;
 
     const snapshot: Snapshot = {
       worldId,
@@ -459,15 +603,24 @@ export class MockWorldAdapter implements WorldPort {
       observedAt,
     };
 
-    this.observationReceipts.set(snapshot, {
+    const adapterProvenance = computeObservationSignature(this.provenanceSecret, {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      observationId,
       worldId,
-      region: cloneRegion(validRegion),
-      hash,
+      region: validRegion,
+      snapshotHash: hash,
+      startedAt,
       observedAt,
-      observedSeq,
+      ...(readStartCausalSeq !== undefined ? { causalSeq: readStartCausalSeq } : {}),
     });
 
-    return ok(snapshot);
+    return ok({
+      snapshot,
+      observationId,
+      startedAt,
+      adapterProvenance,
+      ...(readStartCausalSeq !== undefined ? { causalSeq: readStartCausalSeq } : {}),
+    });
   }
 
   async apply(
@@ -577,24 +730,12 @@ export class MockWorldAdapter implements WorldPort {
       });
     }
 
-    if (record.processing === "CLOSED" && record.closureEvidence !== undefined) {
-      if (record.outcome === "NOT_APPLIED") {
-        return ok({
-          operationId,
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: record.closureEvidence,
-        });
-      }
-      return ok({
-        operationId,
-        processing: "CLOSED",
-        outcome: record.outcome,
-        closureEvidence: record.closureEvidence,
-        ...(record.ownershipEvidence !== undefined
-          ? { ownershipEvidence: record.ownershipEvidence }
-          : {}),
-      });
+    if (
+      record.processing === "CLOSED" &&
+      record.closureEvidence !== undefined &&
+      record.closedAt !== undefined
+    ) {
+      return ok(this.buildClosedWrite(record));
     }
 
     return ok({
@@ -644,6 +785,62 @@ export class MockWorldAdapter implements WorldPort {
     const matchesBlock = currentBlock === record.block;
 
     return ok({ owned: matchesPosition && matchesOperation && matchesBlock });
+  }
+
+  private buildClosedWrite(record: StoredIssuedWrite): ClosedWrite {
+    if (record.closureEvidence === undefined || record.closedAt === undefined) {
+      throw new Error("Cannot build ClosedWrite without closureEvidence and closedAt");
+    }
+    if (record.outcome === "NOT_APPLIED") {
+      return {
+        evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+        worldId: record.worldId,
+        operationId: record.operation.operationId,
+        processing: "CLOSED",
+        outcome: "NOT_APPLIED",
+        closureEvidence: record.closureEvidence,
+        closedAt: record.closedAt,
+        ...(record.closedSeq !== undefined ? { causalSeq: record.closedSeq } : {}),
+      };
+    }
+    return {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      worldId: record.worldId,
+      operationId: record.operation.operationId,
+      processing: "CLOSED",
+      outcome: record.outcome,
+      closureEvidence: record.closureEvidence,
+      closedAt: record.closedAt,
+      ...(record.closedSeq !== undefined ? { causalSeq: record.closedSeq } : {}),
+      ...(record.ownershipEvidence !== undefined
+        ? { ownershipEvidence: record.ownershipEvidence }
+        : {}),
+    };
+  }
+
+  private markRecordClosed(record: StoredIssuedWrite, outcome: WriteReceiptOutcome): void {
+    const closedAt = this.clock.now();
+    this.adapterEventSeq += 1;
+    const closedSeq = this.emitCausalSeq ? this.adapterEventSeq : undefined;
+    record.processing = "CLOSED";
+    record.outcome = outcome;
+    if (outcome === "NOT_APPLIED") {
+      delete record.ownershipEvidence;
+    }
+    record.closedAt = closedAt;
+    if (closedSeq !== undefined) {
+      record.closedSeq = closedSeq;
+    } else {
+      delete record.closedSeq;
+    }
+    record.closureEvidence = this.mintClosureEvidence(
+      record.worldId,
+      record.operation.operationId,
+      outcome,
+      closedAt,
+      closedSeq,
+      record.ownershipEvidence,
+    );
   }
 
   private executeWriteSynchronously(
@@ -701,19 +898,7 @@ export class MockWorldAdapter implements WorldPort {
         own.position.y === operation.position.y &&
         own.position.z === operation.position.z;
       if (!owned) {
-        const closedAt = this.clock.now();
-        this.adapterEventSeq += 1;
-        const closedSeq = this.adapterEventSeq;
-        record.processing = "CLOSED";
-        record.outcome = "NOT_APPLIED";
-        record.closedAt = closedAt;
-        record.closedSeq = closedSeq;
-        record.closureEvidence = this.mintClosureEvidence(
-          worldId,
-          operation.operationId,
-          closedAt,
-          closedSeq,
-        );
+        this.markRecordClosed(record, "NOT_APPLIED");
         return errFrom(
           "OWNERSHIP_UNPROVEN",
           `Ownership evidence for recovery operation "${operation.operationId}" is invalid or invalidated`,
@@ -723,19 +908,7 @@ export class MockWorldAdapter implements WorldPort {
 
     const currentBlock = this.getBlockInternal(worldId, operation.position);
     if (this.currentCapabilities.conditionalWrite && currentBlock !== operation.before) {
-      const closedAt = this.clock.now();
-      this.adapterEventSeq += 1;
-      const closedSeq = this.adapterEventSeq;
-      record.processing = "CLOSED";
-      record.outcome = "NOT_APPLIED";
-      record.closedAt = closedAt;
-      record.closedSeq = closedSeq;
-      record.closureEvidence = this.mintClosureEvidence(
-        worldId,
-        operation.operationId,
-        closedAt,
-        closedSeq,
-      );
+      this.markRecordClosed(record, "NOT_APPLIED");
       return errFrom(
         "WORLD_CONFLICT",
         `Expected "${operation.before}" at (${positionKey(operation.position)}) but found "${currentBlock}"`,
@@ -743,19 +916,7 @@ export class MockWorldAdapter implements WorldPort {
     }
 
     if (fault?.kind === "RETURN_NOT_APPLIED") {
-      const closedAt = this.clock.now();
-      this.adapterEventSeq += 1;
-      const closedSeq = this.adapterEventSeq;
-      record.processing = "CLOSED";
-      record.outcome = "NOT_APPLIED";
-      record.closedAt = closedAt;
-      record.closedSeq = closedSeq;
-      record.closureEvidence = this.mintClosureEvidence(
-        worldId,
-        operation.operationId,
-        closedAt,
-        closedSeq,
-      );
+      this.markRecordClosed(record, "NOT_APPLIED");
       return ok({ operationId: operation.operationId, outcome: "NOT_APPLIED" });
     }
 
@@ -770,38 +931,15 @@ export class MockWorldAdapter implements WorldPort {
 
     if (fault?.kind === "UNKNOWN_APPLIED_SILENTLY") {
       if (fault.closed === true) {
-        const closedAt = this.clock.now();
-        this.adapterEventSeq += 1;
-        const closedSeq = this.adapterEventSeq;
-        record.processing = "CLOSED";
-        record.closedAt = closedAt;
-        record.closedSeq = closedSeq;
-        record.closureEvidence = this.mintClosureEvidence(
-          worldId,
-          operation.operationId,
-          closedAt,
-          closedSeq,
-        );
+        this.markRecordClosed(record, "APPLIED");
       } else {
         record.processing = "PENDING";
+        record.outcome = "APPLIED";
       }
-      record.outcome = "APPLIED";
       return ok({ operationId: operation.operationId, outcome: "UNKNOWN" });
     }
 
-    const closedAt = this.clock.now();
-    this.adapterEventSeq += 1;
-    const closedSeq = this.adapterEventSeq;
-    record.processing = "CLOSED";
-    record.outcome = "APPLIED";
-    record.closedAt = closedAt;
-    record.closedSeq = closedSeq;
-    record.closureEvidence = this.mintClosureEvidence(
-      worldId,
-      operation.operationId,
-      closedAt,
-      closedSeq,
-    );
+    this.markRecordClosed(record, "APPLIED");
 
     return ok({
       operationId: operation.operationId,
@@ -874,13 +1012,22 @@ export class MockWorldAdapter implements WorldPort {
   private mintClosureEvidence(
     worldId: string,
     operationId: string,
+    outcome: WriteReceiptOutcome,
     closedAt: string,
-    closedSeq: number,
+    causalSeq: number | undefined,
+    ownershipEvidence: string | undefined,
   ): string {
-    this.evidenceCounter += 1;
-    const evidence = `mock-closed:${worldId}:${operationId}:${this.evidenceCounter}`;
-    this.closureRegistry.set(evidence, { worldId, operationId, closedAt, closedSeq });
-    return evidence;
+    return computeClosureSignature(this.provenanceSecret, {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      worldId,
+      operationId,
+      outcome,
+      closedAt,
+      ...(causalSeq !== undefined ? { causalSeq } : {}),
+      ...(outcome !== "NOT_APPLIED" && ownershipEvidence !== undefined
+        ? { ownershipEvidence }
+        : {}),
+    });
   }
 
   private consumeReadFailure(worldId: string): DomainError | undefined {

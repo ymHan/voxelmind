@@ -1,4 +1,11 @@
-import { SCHEMA_VERSION, createDomainError, ok, type WriteDispatch } from "@voxelmind/shared";
+import {
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  createDomainError,
+  ok,
+  type VerifiedObservation,
+  type WriteDispatch,
+} from "@voxelmind/shared";
 import {
   InMemoryJournal,
   MOCK_AIR_BLOCK,
@@ -13,14 +20,42 @@ import {
 } from "@voxelmind/test-support";
 import { describe, expect, it } from "vitest";
 
+async function readObservation(
+  journal: InMemoryJournal,
+  world: MockWorldAdapter,
+  worldId: string,
+  region: ReturnType<typeof createTestRegion>,
+): Promise<VerifiedObservation> {
+  const seqRes = await journal.getCommitSeq(worldId);
+  if (!seqRes.ok) throw new Error(seqRes.error.message);
+  const readRes = await world.readWithEvidence(worldId, region, new AbortController().signal);
+  if (!readRes.ok) throw new Error(readRes.error.message);
+  const raw = readRes.value;
+  return {
+    snapshot: raw.snapshot,
+    receipt: {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      observationId: raw.observationId,
+      worldId: raw.snapshot.worldId,
+      region: raw.snapshot.region,
+      snapshotHash: raw.snapshot.hash,
+      startedAt: raw.startedAt,
+      observedAt: raw.snapshot.observedAt,
+      startedAfterCommitSeq: seqRes.value,
+      adapterProvenance: raw.adapterProvenance,
+      ...(raw.causalSeq !== undefined ? { causalSeq: raw.causalSeq } : {}),
+    },
+  };
+}
+
 describe("Integrated unknown-write, delayed-apply, and quarantine-release scenario", () => {
   it("reproduces all 10 steps deterministically with exactly 1 total write issuance", async () => {
     const clock = createTestClock("2026-12-15T03:00:00.000Z");
     const world = new MockWorldAdapter({ clock });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
 
     const worldId = "quarantine-scenario-world";
@@ -54,7 +89,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
       if (pair === undefined) continue;
       clock.advanceMs(1_000);
       const step = await journal.append(taskId, rev, {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: `prep-${i}`,
         at: clock.now(),
         kind: "TASK",
@@ -81,7 +116,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
 
     clock.advanceMs(1_000);
     const planAppend = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-plan",
       at: clock.now(),
       kind: "PLAN",
@@ -96,7 +131,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
       expiresAt: "2026-12-15T03:10:00.000Z",
     });
     const apprAppend = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-approval",
       at: clock.now(),
       kind: "APPROVAL",
@@ -118,7 +153,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     const { executionId } = started.value;
 
     const toExec = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-executing",
       at: clock.now(),
       kind: "TASK",
@@ -131,7 +166,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     // Step 1: WRITE_INTENT is durably recorded BEFORE issuing write
     clock.advanceMs(1_000);
     const intentRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-write-intent",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -162,7 +197,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     // Record WRITE_RESULT = UNKNOWN and terminate task as PARTIAL
     clock.advanceMs(1_000);
     const resultRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-write-result",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -178,7 +213,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     rev = resultRes.value.revision;
 
     const partialRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-partial",
       at: clock.now(),
       kind: "TASK",
@@ -191,7 +226,6 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     });
     expect(partialRes.ok).toBe(true);
     if (!partialRes.ok) return;
-    rev = partialRes.value.revision;
 
     // Step 4: World is QUARANTINED even though task is terminated
     expect(await journal.listUnfinished(worldId)).toEqual(ok([]));
@@ -210,10 +244,8 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
 
     // Step 5: Re-observation still sees minecraft:air; passing 30s + reading air MUST NOT release quarantine
     clock.advanceMs(30_000);
-    const earlySnap = await world.read(worldId, region, new AbortController().signal);
-    expect(earlySnap.ok).toBe(true);
-    if (!earlySnap.ok) return;
-    expect(earlySnap.value.cells[0]?.block).toBe(MOCK_AIR_BLOCK);
+    const earlyObs = await readObservation(journal, world, worldId, region);
+    expect(earlyObs.snapshot.cells[0]?.block).toBe(MOCK_AIR_BLOCK);
 
     const earlyResolve = await world.resolve(worldId, op.operationId, new AbortController().signal);
     expect(earlyResolve).toEqual(
@@ -224,13 +256,16 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
       worldId,
       closed: [
         {
+          evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+          worldId,
           operationId: op.operationId,
           processing: "CLOSED",
           outcome: "NOT_APPLIED",
           closureEvidence: "forged-closure-id",
+          closedAt: clock.now(),
         },
       ],
-      observations: [earlySnap.value],
+      observations: [earlyObs],
     });
     expect(forgedRelease.ok).toBe(false);
     expect(await journal.listQuarantined(worldId)).toEqual(
@@ -242,7 +277,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     expect(world.control.applyDelayedWrite(worldId, op.operationId)).toBe(true);
     expect(world.control.getBlock(worldId, pos)).toBe(MOCK_STONE_BLOCK);
 
-    // Step 7: Server processing closes and resolve() returns verifiable CLOSED evidence
+    // Step 7: Server processing closes, resolve() returns verifiable CLOSED v2 evidence, and CLOSURE_VERIFIED is persisted
     clock.advanceMs(1_000);
     world.control.closeWrite(worldId, op.operationId, "APPLIED");
     const closedResolution = await world.resolve(
@@ -255,33 +290,39 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
       throw new Error("expected CLOSED write resolution");
     }
 
+    const closureRec = await journal.recordClosureVerified({
+      worldId,
+      closed: closedResolution.value,
+    });
+    expect(closureRec.ok).toBe(true);
+    if (!closureRec.ok) return;
+    rev = closureRec.value.revision;
+
     // Step 8: First post-closure re-observation fails -> quarantine stays; second succeeds
     world.control.injectReadFailure(
       worldId,
       createDomainError("WORLD_UNAVAILABLE", "transient read failure", true),
       1,
     );
-    const failedReobs = await world.read(worldId, region, new AbortController().signal);
+    const failedReobs = await world.readWithEvidence(worldId, region, new AbortController().signal);
     expect(failedReobs.ok).toBe(false);
     expect(await journal.listQuarantined(worldId)).toEqual(
       ok([{ taskId, operationId: op.operationId }]),
     );
 
     clock.advanceMs(1_000);
-    const postClosureSnap = await world.read(worldId, region, new AbortController().signal);
-    expect(postClosureSnap.ok).toBe(true);
-    if (!postClosureSnap.ok) return;
-    expect(postClosureSnap.value.cells[0]?.block).toBe(MOCK_STONE_BLOCK);
+    const postClosureObs = await readObservation(journal, world, worldId, region);
+    expect(postClosureObs.snapshot.cells[0]?.block).toBe(MOCK_STONE_BLOCK);
 
-    // Step 9: Record RECONCILIATION and release quarantine atomically
+    // Step 9: Record RECONCILIATION
     const reconAppend = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-reconciliation",
       at: clock.now(),
       kind: "RECONCILIATION",
       payload: {
         reconciliation: {
-          checkedAt: postClosureSnap.value.observedAt,
+          checkedAt: postClosureObs.snapshot.observedAt,
           writes: [
             {
               operationId: closedResolution.value.operationId,
@@ -302,7 +343,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     const releaseRes = await journal.releaseQuarantine({
       worldId,
       closed: [closedResolution.value],
-      observations: [postClosureSnap.value],
+      observations: [postClosureObs],
     });
     expect(releaseRes).toEqual(ok({ released: true }));
     expect(await journal.listQuarantined(worldId)).toEqual(ok([]));

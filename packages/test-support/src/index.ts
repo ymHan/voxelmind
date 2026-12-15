@@ -37,14 +37,12 @@ export {
 
 export {
   MockWorldAdapter,
-  type ClosureEvidenceVerifier,
-  type ClosureVerificationResult,
+  createMockClosureProofVerifier,
+  createMockObservationProvenanceVerifier,
   type IssuedWriteRecord,
   type MockWorldControl,
   type MockWorldOptions,
   type MockWriteFault,
-  type ObservationVerificationResult,
-  type ObservationVerifier,
 } from "./mock-world.js";
 
 export {
@@ -60,11 +58,14 @@ export {
   type InMemoryJournalControl,
   type InMemoryJournalOptions,
   type JournalCommitFault,
+  type SeedQuarantinedWriteInput,
 } from "./in-memory-journal.js";
 
 export {
   JOURNAL_PORT_CONFORMANCE_CASES,
+  JOURNAL_QUARANTINE_CONFORMANCE_CASES,
   LLM_PORT_CONFORMANCE_CASES,
   WORLD_PORT_CONFORMANCE_CASES,
   type ConformanceCase,
+  type JournalQuarantineConformanceTarget,
 } from "./conformance.js";

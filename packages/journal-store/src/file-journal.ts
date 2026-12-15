@@ -1,22 +1,30 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  SCHEMA_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  computeSnapshotHash,
   err,
   errFrom,
   isNonEmptyId,
   isNonTerminalTaskPhase,
   ok,
   validateJournalAppend,
+  validateRecordClosureVerifiedInput,
+  validateReleaseQuarantineInput,
   validateRevision,
   validateStartExecutionInput,
   validateTaskRegistration,
   type AppendEventResult,
+  type ClosedWrite,
+  type ClosureProofVerifier,
   type DomainError,
   type JournalAppend,
   type JournalEvent,
   type JournalPort,
+  type ObservationProvenanceVerifier,
   type QuarantinedWriteRef,
+  type RecordClosureVerifiedInput,
+  type RecordClosureVerifiedResult,
   type RegisterTaskResult,
   type ReleaseQuarantineInput,
   type ReleaseQuarantineResult,
@@ -24,21 +32,29 @@ import {
   type StartExecutionInput,
   type StartExecutionResult,
   type TaskRegistration,
+  type VerifiedObservation,
 } from "@voxelmind/shared";
 import {
-  EVENT_SCHEMA_VERSION_V1,
+  EVENT_SCHEMA_VERSION_V2,
   computeAppendContentDigest,
+  computeCanonicalSha256,
   computeRegistrationInputDigest,
   encodeCommitRecord,
   type AppendCommitRecord,
+  type ClosureVerifiedCommitRecord,
   type RegisterCommitRecord,
+  type ReleaseQuarantineCommitRecord,
   type StartExecutionCommitRecord,
+  type SupportedCommitRecord,
+  type TaskRevisionTransition,
 } from "./codec.js";
 import { WorldWriteCoordinator, acquireProcessCoordinatorSlot } from "./coordinator.js";
 import { RECORD_TYPE_CODES, encodeFileHeader } from "./framing.js";
 import {
   applyAppendRecordToIndex,
+  applyClosureVerifiedRecordToIndex,
   applyRegisterRecordToIndex,
+  applyReleaseQuarantineRecordToIndex,
   applyStartExecutionRecordToIndex,
   createEmptyWorldIndex,
   hasQuarantinedCauses,
@@ -46,6 +62,7 @@ import {
   listQuarantinedRefs,
   listUnfinishedTaskIds,
   makeRegistrationKey,
+  observationCoversPosition,
   validateAppendAgainstIndex,
   validateStartExecutionAgainstIndex,
   type WorldJournalIndex,
@@ -89,6 +106,8 @@ export interface FileJournalOptions {
   readonly ownership: WorldOwnershipLease;
   readonly clock?: JournalClock;
   readonly io?: StorageIo;
+  readonly closureProofVerifier?: ClosureProofVerifier;
+  readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
   /**
    * Optional test hook invoked immediately after a durable fsync commit and index update
    * to simulate post-commit response loss without corrupting disk state.
@@ -102,6 +121,8 @@ export class FileJournal implements JournalPort {
   private readonly ownership: WorldOwnershipLease;
   private readonly clock: JournalClock;
   private readonly io: StorageIo;
+  private readonly closureProofVerifier: ClosureProofVerifier | undefined;
+  private readonly observationProvenanceVerifier: ObservationProvenanceVerifier | undefined;
   private readonly onAfterCommit: ((commitSeq: number) => DomainError | undefined) | undefined;
   private readonly coordinator = new WorldWriteCoordinator();
 
@@ -122,6 +143,8 @@ export class FileJournal implements JournalPort {
     this.ownership = options.ownership;
     this.clock = options.clock ?? createSystemClock();
     this.io = options.io ?? createNodeStorageIo();
+    this.closureProofVerifier = options.closureProofVerifier;
+    this.observationProvenanceVerifier = options.observationProvenanceVerifier;
     this.onAfterCommit = options.onAfterCommit;
     this.index = createEmptyWorldIndex(options.canonicalWorldId);
     const keyRes = computeWorldKey(options.canonicalWorldId);
@@ -164,6 +187,25 @@ export class FileJournal implements JournalPort {
       this.status = "CLOSED";
       this.lastError = undefined;
       return this.openInternal();
+    });
+  }
+
+  async getCommitSeq(worldId: string): Promise<Result<number>> {
+    if (!isNonEmptyId(worldId)) {
+      return errFrom("INVALID_INPUT", "worldId must be a non-empty ID");
+    }
+    return this.coordinator.enqueue(() => {
+      const ready = this.ensureReadyForRead();
+      if (!ready.ok) {
+        return ready;
+      }
+      if (worldId !== this.canonicalWorldId) {
+        return errFrom(
+          "INVALID_INPUT",
+          `worldId "${worldId}" does not match journal world "${this.canonicalWorldId}"`,
+        );
+      }
+      return ok(this.index.commitSeq);
     });
   }
 
@@ -270,10 +312,10 @@ export class FileJournal implements JournalPort {
         taskId,
         expectedRevision: 0,
         resultingRevision: 1,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [
           {
-            schemaVersion: SCHEMA_VERSION,
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
             eventId,
             taskId,
             sequence: 1,
@@ -362,7 +404,10 @@ export class FileJournal implements JournalPort {
       const nextCommitSeq = this.index.commitSeq + 1;
       const nextSequence = task.sequence + 1;
       const nextRevision = task.revision + 1;
-      const storedEvent: Exclude<JournalEvent, { kind: "EXECUTION_STARTED" | "WORLD_GATE" }> = {
+      const storedEvent: Exclude<
+        JournalEvent,
+        { kind: "EXECUTION_STARTED" | "WORLD_GATE" | "CLOSURE_VERIFIED" }
+      > = {
         ...clonedEvent,
         taskId,
         sequence: nextSequence,
@@ -376,7 +421,7 @@ export class FileJournal implements JournalPort {
         taskId,
         expectedRevision: revCheck.value,
         resultingRevision: nextRevision,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [storedEvent],
       };
 
@@ -433,10 +478,10 @@ export class FileJournal implements JournalPort {
         executionId,
         expectedRevision: clonedInput.expectedRevision,
         resultingRevision: nextRevision,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [
           {
-            schemaVersion: SCHEMA_VERSION,
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
             eventId,
             taskId: task.taskId,
             sequence: nextSequence,
@@ -463,6 +508,134 @@ export class FileJournal implements JournalPort {
       }
 
       return ok({ executionId, revision: nextRevision });
+    });
+  }
+
+  async recordClosureVerified(
+    input: RecordClosureVerifiedInput,
+  ): Promise<Result<RecordClosureVerifiedResult>> {
+    const inputCheck = validateRecordClosureVerifiedInput(input);
+    if (!inputCheck.ok) {
+      return inputCheck;
+    }
+    const clonedInput = structuredClone(inputCheck.value);
+
+    return this.coordinator.enqueue(() => {
+      const ready = this.ensureReadyForWrite();
+      if (!ready.ok) {
+        return ready;
+      }
+
+      if (clonedInput.worldId !== this.canonicalWorldId) {
+        return errFrom(
+          "FORBIDDEN",
+          `recordClosureVerified worldId "${clonedInput.worldId}" does not match journal world "${this.canonicalWorldId}"`,
+        );
+      }
+
+      if (this.closureProofVerifier === undefined) {
+        return errFrom(
+          "FORBIDDEN",
+          "Cannot record closure verification without a trusted ClosureProofVerifier",
+        );
+      }
+
+      const cause = this.index.quarantinedCauses.get(clonedInput.closed.operationId);
+      if (cause === undefined) {
+        return errFrom(
+          "INVALID_INPUT",
+          `Operation "${clonedInput.closed.operationId}" on world "${this.canonicalWorldId}" is not an active quarantine cause`,
+        );
+      }
+
+      const task = this.index.tasks.get(cause.taskId);
+      if (task === undefined) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Owning task "${cause.taskId}" for quarantined operation "${clonedInput.closed.operationId}" does not exist`,
+        );
+      }
+
+      const verification = this.closureProofVerifier(clonedInput.closed);
+      if (
+        !verification.valid ||
+        verification.worldId !== this.canonicalWorldId ||
+        verification.operationId !== clonedInput.closed.operationId ||
+        verification.closedAt !== clonedInput.closed.closedAt ||
+        (clonedInput.closed.causalSeq !== undefined &&
+          verification.causalSeq !== clonedInput.closed.causalSeq)
+      ) {
+        return errFrom(
+          "FORBIDDEN",
+          `Closure proof for operation "${clonedInput.closed.operationId}" on world "${this.canonicalWorldId}" failed verification`,
+        );
+      }
+
+      const closedDigest = computeCanonicalSha256(clonedInput.closed);
+      if (cause.verifiedClosure !== undefined) {
+        if (cause.verifiedClosure.closedDigest === closedDigest) {
+          return ok({
+            closureCommitSeq: cause.verifiedClosure.closureCommitSeq,
+            taskId: task.taskId,
+            operationId: clonedInput.closed.operationId,
+            revision: cause.verifiedClosure.revision,
+            sequence: cause.verifiedClosure.sequence,
+          });
+        }
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Conflicting CLOSURE_VERIFIED evidence already recorded for operation "${clonedInput.closed.operationId}"`,
+        );
+      }
+
+      const nextCommitSeq = this.index.commitSeq + 1;
+      const nextSequence = task.sequence + 1;
+      const nextRevision = task.revision + 1;
+      const eventId = `sys-closure-${nextCommitSeq}`;
+      const recordedAt = this.clock.now();
+
+      const record: ClosureVerifiedCommitRecord = {
+        recordType: RECORD_TYPE_CODES.CLOSURE_VERIFIED,
+        commitSeq: nextCommitSeq,
+        recordedAt,
+        worldId: this.canonicalWorldId,
+        taskId: task.taskId,
+        operationId: clonedInput.closed.operationId,
+        expectedRevision: task.revision,
+        resultingRevision: nextRevision,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+        events: [
+          {
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+            eventId,
+            taskId: task.taskId,
+            sequence: nextSequence,
+            at: recordedAt,
+            kind: "CLOSURE_VERIFIED",
+            payload: {
+              worldId: this.canonicalWorldId,
+              operationId: clonedInput.closed.operationId,
+              closureCommitSeq: nextCommitSeq,
+              closed: structuredClone(clonedInput.closed),
+            },
+          },
+        ],
+      };
+
+      const commitRes = this.persistRecordAndApply(record, () =>
+        applyClosureVerifiedRecordToIndex(this.index, record, false),
+      );
+      if (!commitRes.ok) {
+        return commitRes;
+      }
+
+      return ok({
+        closureCommitSeq: nextCommitSeq,
+        taskId: task.taskId,
+        operationId: clonedInput.closed.operationId,
+        revision: nextRevision,
+        sequence: nextSequence,
+      });
     });
   }
 
@@ -498,15 +671,227 @@ export class FileJournal implements JournalPort {
     });
   }
 
-  async releaseQuarantine(
-    _input: ReleaseQuarantineInput,
-  ): Promise<Result<ReleaseQuarantineResult>> {
-    return this.coordinator.enqueue(() =>
-      errFrom(
-        "UNSUPPORTED",
-        "releaseQuarantine requires ADR-0008 v2 closure/observation evidence contract and is scheduled for M2 03; existing quarantine causes are unchanged",
-      ),
-    );
+  async releaseQuarantine(input: ReleaseQuarantineInput): Promise<Result<ReleaseQuarantineResult>> {
+    const inputCheck = validateReleaseQuarantineInput(input);
+    if (!inputCheck.ok) {
+      return inputCheck;
+    }
+    const clonedInput = structuredClone(inputCheck.value);
+
+    return this.coordinator.enqueue(() => {
+      const ready = this.ensureReadyForWrite();
+      if (!ready.ok) {
+        return ready;
+      }
+
+      if (clonedInput.worldId !== this.canonicalWorldId) {
+        return errFrom(
+          "FORBIDDEN",
+          `releaseQuarantine worldId "${clonedInput.worldId}" does not match journal world "${this.canonicalWorldId}"`,
+        );
+      }
+
+      // Condition 1 & 8: Enumerate ALL current quarantined causes inside the serialized coordinator
+      const causes = [...this.index.quarantinedCauses.values()];
+      if (causes.length === 0) {
+        return errFrom(
+          "INVALID_INPUT",
+          `World "${this.canonicalWorldId}" has no active quarantine causes`,
+        );
+      }
+
+      if (this.closureProofVerifier === undefined) {
+        return errFrom(
+          "FORBIDDEN",
+          "Cannot release quarantine without a trusted ClosureProofVerifier",
+        );
+      }
+
+      if (this.observationProvenanceVerifier === undefined) {
+        return errFrom(
+          "FORBIDDEN",
+          "Cannot release quarantine without a trusted ObservationProvenanceVerifier",
+        );
+      }
+
+      // Condition 2 & 7: Verify every submitted ClosedWrite belongs to this world and passes proof verification
+      const closedByOpId = new Map<string, ClosedWrite>();
+      for (const cw of clonedInput.closed) {
+        if (cw.worldId !== this.canonicalWorldId) {
+          return errFrom(
+            "FORBIDDEN",
+            `ClosedWrite for operation "${cw.operationId}" belongs to world "${cw.worldId}", not "${this.canonicalWorldId}"`,
+          );
+        }
+        const verification = this.closureProofVerifier(cw);
+        if (
+          !verification.valid ||
+          verification.worldId !== this.canonicalWorldId ||
+          verification.operationId !== cw.operationId ||
+          verification.closedAt !== cw.closedAt ||
+          (cw.causalSeq !== undefined && verification.causalSeq !== cw.causalSeq)
+        ) {
+          return errFrom(
+            "FORBIDDEN",
+            `Closure proof for operation "${cw.operationId}" on world "${this.canonicalWorldId}" failed verification`,
+          );
+        }
+        closedByOpId.set(cw.operationId, cw);
+      }
+
+      // Condition 5 & 6: Verify every submitted VerifiedObservation (worldId, SHA-256, commitSeq bound, provenance)
+      const verifiedObservations: VerifiedObservation[] = [];
+      for (let i = 0; i < clonedInput.observations.length; i += 1) {
+        const obs = clonedInput.observations[i];
+        if (obs === undefined) {
+          return errFrom("INVALID_INPUT", `observations[${i}] is missing`);
+        }
+        if (
+          obs.snapshot.worldId !== this.canonicalWorldId ||
+          obs.receipt.worldId !== this.canonicalWorldId
+        ) {
+          return errFrom(
+            "FORBIDDEN",
+            `observations[${i}] belongs to world "${obs.receipt.worldId}", not "${this.canonicalWorldId}"`,
+          );
+        }
+        const recomputedHash = computeSnapshotHash(obs.snapshot);
+        if (recomputedHash !== obs.snapshot.hash || recomputedHash !== obs.receipt.snapshotHash) {
+          return errFrom(
+            "FORBIDDEN",
+            `observations[${i}] snapshot hash does not match canonical SHA-256 digest`,
+          );
+        }
+        if (obs.receipt.startedAfterCommitSeq > this.index.commitSeq) {
+          return errFrom(
+            "FORBIDDEN",
+            `observations[${i}].receipt.startedAfterCommitSeq (${obs.receipt.startedAfterCommitSeq}) exceeds current world commitSeq (${this.index.commitSeq})`,
+          );
+        }
+        const provenance = this.observationProvenanceVerifier(obs.receipt);
+        if (
+          !provenance.valid ||
+          provenance.worldId !== this.canonicalWorldId ||
+          provenance.observationId !== obs.receipt.observationId ||
+          (obs.receipt.causalSeq !== undefined && provenance.causalSeq !== obs.receipt.causalSeq)
+        ) {
+          return errFrom(
+            "FORBIDDEN",
+            `observations[${i}] failed trusted adapter provenance verification`,
+          );
+        }
+        verifiedObservations.push(obs);
+      }
+
+      // Condition 3, 4, 5: Verify prior durable CLOSURE_VERIFIED + post-closure re-observation for EVERY cause
+      for (const cause of causes) {
+        const submittedClosed = closedByOpId.get(cause.operationId);
+        if (submittedClosed === undefined) {
+          return errFrom(
+            "INVALID_INPUT",
+            `Missing ClosedWrite for quarantined operation "${cause.operationId}"`,
+          );
+        }
+        if (cause.verifiedClosure === undefined) {
+          return errFrom(
+            "INVALID_INPUT",
+            `Quarantined operation "${cause.operationId}" has no prior persisted CLOSURE_VERIFIED record`,
+          );
+        }
+        if (computeCanonicalSha256(submittedClosed) !== cause.verifiedClosure.closedDigest) {
+          return errFrom(
+            "FORBIDDEN",
+            `Submitted ClosedWrite for operation "${cause.operationId}" does not match persisted CLOSURE_VERIFIED record`,
+          );
+        }
+
+        const closureCommitSeq = cause.verifiedClosure.closureCommitSeq;
+        const closureCausalSeq = cause.verifiedClosure.closed.causalSeq;
+
+        const hasValidPostClosureObservation = verifiedObservations.some((obs) => {
+          if (!observationCoversPosition(obs, cause.position)) {
+            return false;
+          }
+          if (obs.receipt.startedAfterCommitSeq < closureCommitSeq) {
+            return false;
+          }
+          if (closureCausalSeq !== undefined && obs.receipt.causalSeq !== undefined) {
+            if (obs.receipt.causalSeq <= closureCausalSeq) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        if (!hasValidPostClosureObservation) {
+          return errFrom(
+            "INVALID_INPUT",
+            `Affected coordinate (${cause.position.x},${cause.position.y},${cause.position.z}) for operation "${cause.operationId}" lacks a proven post-closure re-observation`,
+          );
+        }
+      }
+
+      // Condition 9: Build single atomic RELEASE_QUARANTINE commit record + fsync BEFORE releasing memory state
+      const affectedTaskIds = [...new Set(causes.map((c) => c.taskId))].sort();
+      const nextCommitSeq = this.index.commitSeq + 1;
+      const releasedAt = this.clock.now();
+      const taskRevisions: TaskRevisionTransition[] = [];
+      const releaseEvents: Extract<JournalEvent, { kind: "WORLD_GATE" }>[] = [];
+
+      for (let i = 0; i < affectedTaskIds.length; i += 1) {
+        const affectedTaskId = affectedTaskIds[i];
+        if (affectedTaskId === undefined) {
+          continue;
+        }
+        const task = this.index.tasks.get(affectedTaskId);
+        if (task === undefined) {
+          return errFrom(
+            "JOURNAL_ERROR",
+            `Affected task "${affectedTaskId}" missing during RELEASE_QUARANTINE`,
+          );
+        }
+        const nextSequence = task.sequence + 1;
+        const nextRevision = task.revision + 1;
+        taskRevisions.push({
+          taskId: affectedTaskId,
+          expectedRevision: task.revision,
+          resultingRevision: nextRevision,
+        });
+        releaseEvents.push({
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: `sys-release-${nextCommitSeq}-${i}`,
+          taskId: affectedTaskId,
+          sequence: nextSequence,
+          at: releasedAt,
+          kind: "WORLD_GATE",
+          payload: {
+            action: "RELEASED",
+            worldId: this.canonicalWorldId,
+            closed: structuredClone(clonedInput.closed),
+            observations: structuredClone(clonedInput.observations),
+          },
+        });
+      }
+
+      const record: ReleaseQuarantineCommitRecord = {
+        recordType: RECORD_TYPE_CODES.RELEASE_QUARANTINE,
+        commitSeq: nextCommitSeq,
+        recordedAt: releasedAt,
+        worldId: this.canonicalWorldId,
+        taskRevisions,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+        events: releaseEvents,
+      };
+
+      const commitRes = this.persistRecordAndApply(record, () =>
+        applyReleaseQuarantineRecordToIndex(this.index, record, false),
+      );
+      if (!commitRes.ok) {
+        return commitRes;
+      }
+
+      return ok({ released: true });
+    });
   }
 
   async read(taskId: string): Promise<Result<readonly JournalEvent[]>> {
@@ -655,7 +1040,7 @@ export class FileJournal implements JournalPort {
       }
     }
 
-    // 6. Inspect world.meta.json and world.journal presence combinations (Section 7)
+    // 6. Inspect world.meta.json and world.journal presence combinations
     const worldMetaFile = validateExistingRegularFile(this.io, storePaths.worldMetaPath);
     if (!worldMetaFile.ok) {
       return failAndCleanup(worldMetaFile.error, "READ_ONLY_CORRUPTED");
@@ -859,7 +1244,7 @@ export class FileJournal implements JournalPort {
   }
 
   private persistRecordAndApply(
-    record: RegisterCommitRecord | AppendCommitRecord | StartExecutionCommitRecord,
+    record: SupportedCommitRecord,
     applyToIndex: () => Result<true>,
   ): Result<true> {
     if (this.journalFd === undefined || this.paths === undefined) {
@@ -892,9 +1277,7 @@ export class FileJournal implements JournalPort {
     }
     this.lastValidOffset += writeOutcome.bytesWritten;
 
-    // Best-effort derived highWaterCommitSeq update in world.meta.json:
-    // Failure to update derived metadata NEVER erases or invalidates the committed journal record,
-    // though it transitions the store to STORE_UNCERTAIN until safe reopen reconciles metadata.
+    // Derived highWaterCommitSeq update in world.meta.json
     if (this.worldMeta !== undefined) {
       const updatedMeta: WorldMetadata = {
         ...this.worldMeta,
@@ -953,6 +1336,8 @@ export interface FileJournalRouterOptions {
   readonly leaseFactory: (canonicalWorldId: string) => Result<WorldOwnershipLease>;
   readonly clock?: JournalClock;
   readonly io?: StorageIo;
+  readonly closureProofVerifier?: ClosureProofVerifier;
+  readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
 }
 
 /**
@@ -964,6 +1349,8 @@ export class FileJournalRouter implements JournalPort {
   private readonly leaseFactory: (canonicalWorldId: string) => Result<WorldOwnershipLease>;
   private readonly clock: JournalClock;
   private readonly io: StorageIo;
+  private readonly closureProofVerifier: ClosureProofVerifier | undefined;
+  private readonly observationProvenanceVerifier: ObservationProvenanceVerifier | undefined;
   private readonly worlds = new Map<string, FileJournal>();
   private readonly taskToWorld = new Map<string, string>();
 
@@ -972,6 +1359,8 @@ export class FileJournalRouter implements JournalPort {
     this.leaseFactory = options.leaseFactory;
     this.clock = options.clock ?? createSystemClock();
     this.io = options.io ?? createNodeStorageIo();
+    this.closureProofVerifier = options.closureProofVerifier;
+    this.observationProvenanceVerifier = options.observationProvenanceVerifier;
   }
 
   async openWorld(canonicalWorldId: string): Promise<Result<FileJournal>> {
@@ -989,6 +1378,12 @@ export class FileJournalRouter implements JournalPort {
       ownership: leaseRes.value,
       clock: this.clock,
       io: this.io,
+      ...(this.closureProofVerifier !== undefined
+        ? { closureProofVerifier: this.closureProofVerifier }
+        : {}),
+      ...(this.observationProvenanceVerifier !== undefined
+        ? { observationProvenanceVerifier: this.observationProvenanceVerifier }
+        : {}),
     });
     const opened = await journal.open();
     if (!opened.ok) {
@@ -1005,6 +1400,17 @@ export class FileJournalRouter implements JournalPort {
     this.worlds.clear();
     this.taskToWorld.clear();
     return ok(true);
+  }
+
+  async getCommitSeq(worldId: string): Promise<Result<number>> {
+    if (!isNonEmptyId(worldId)) {
+      return errFrom("INVALID_INPUT", "worldId must be a non-empty ID");
+    }
+    const world = this.worlds.get(worldId);
+    if (world === undefined) {
+      return ok(0);
+    }
+    return world.getCommitSeq(worldId);
   }
 
   async register(
@@ -1064,6 +1470,20 @@ export class FileJournalRouter implements JournalPort {
     return world.startExecution(check.value);
   }
 
+  async recordClosureVerified(
+    input: RecordClosureVerifiedInput,
+  ): Promise<Result<RecordClosureVerifiedResult>> {
+    const check = validateRecordClosureVerifiedInput(input);
+    if (!check.ok) {
+      return check;
+    }
+    const worldRes = await this.openWorld(check.value.worldId);
+    if (!worldRes.ok) {
+      return worldRes;
+    }
+    return worldRes.value.recordClosureVerified(check.value);
+  }
+
   async listUnfinished(worldId: string): Promise<Result<readonly string[]>> {
     if (!isNonEmptyId(worldId)) {
       return errFrom("INVALID_INPUT", "worldId must be a non-empty ID");
@@ -1086,13 +1506,16 @@ export class FileJournalRouter implements JournalPort {
     return world.listQuarantined(worldId);
   }
 
-  async releaseQuarantine(
-    _input: ReleaseQuarantineInput,
-  ): Promise<Result<ReleaseQuarantineResult>> {
-    return errFrom(
-      "UNSUPPORTED",
-      "releaseQuarantine requires ADR-0008 v2 closure/observation evidence contract and is scheduled for M2 03; existing quarantine causes are unchanged",
-    );
+  async releaseQuarantine(input: ReleaseQuarantineInput): Promise<Result<ReleaseQuarantineResult>> {
+    const check = validateReleaseQuarantineInput(input);
+    if (!check.ok) {
+      return check;
+    }
+    const worldRes = await this.openWorld(check.value.worldId);
+    if (!worldRes.ok) {
+      return worldRes;
+    }
+    return worldRes.value.releaseQuarantine(check.value);
   }
 
   async read(taskId: string): Promise<Result<readonly JournalEvent[]>> {

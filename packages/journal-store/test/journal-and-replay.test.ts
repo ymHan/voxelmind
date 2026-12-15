@@ -1,6 +1,11 @@
 import fs from "node:fs";
-import { SCHEMA_VERSION, computeSnapshotHash } from "@voxelmind/shared";
-import { FileJournal, createIsolatedTestLease, resolveStorePaths } from "@voxelmind/journal-store";
+import {
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  computeSnapshotHash,
+} from "@voxelmind/shared";
+import { FileJournal, resolveStorePaths } from "@voxelmind/journal-store";
+import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
 import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
@@ -52,7 +57,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     // Advance task revision to 2
     clock.advanceMs(1_000);
     const step = await journal.append(r1.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-obs",
       at: clock.now(),
       kind: "TASK",
@@ -104,7 +109,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     // Terminate task as FAILED, then check RECOVERY owner isolation & valid registration
     clock.advanceMs(1_000);
     const term = await journal.append(r1.value.taskId, 2, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-fail",
       at: clock.now(),
       kind: "TASK",
@@ -184,7 +189,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     // Transition REVALIDATING -> EXECUTING
     clock.advanceMs(1_000);
     const toExecEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-to-exec",
       at: clock.now(),
       kind: "TASK" as const,
@@ -201,7 +206,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
 
     // Reject WRITE_INTENT for operation not in stored BuildPlan
     const unlistedOp = await journal.append(taskId, execRev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-unlisted-intent",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -224,7 +229,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     const op0 = plan.operations[0];
     if (op0 === undefined) return;
     const orphanResult = await journal.append(taskId, execRev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-orphan-result",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -238,7 +243,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
 
     // Valid WRITE_INTENT matching stored BuildPlan
     const intentRes = await journal.append(taskId, execRev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-intent-0",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -262,7 +267,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
 
     // Duplicate WRITE_INTENT for same operationId -> WRITE_UNKNOWN
     const dupIntent = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-intent-dup",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -283,7 +288,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
 
     // Record WRITE_RESULT = UNKNOWN and terminate as PARTIAL
     const unkRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-res-0",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -299,7 +304,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     rev = unkRes.value.revision;
 
     const toPartial = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-partial",
       at: clock.now(),
       kind: "TASK",
@@ -316,7 +321,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
 
     // Re-entering from terminal phase must be rejected
     const terminalReentry = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-reenter",
       at: clock.now(),
       kind: "TASK",
@@ -328,38 +333,53 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     });
     expect(terminalReentry.ok).toBe(false);
 
-    // releaseQuarantine returns UNSUPPORTED and MUST NOT remove quarantine causes
+    // releaseQuarantine without trusted verifiers returns FORBIDDEN and MUST NOT remove quarantine causes
+    const snapRegion = createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
     const snapCells = [
       { position: { x: 0, y: 0, z: 0 }, block: MOCK_AIR_BLOCK },
       { position: { x: 1, y: 0, z: 0 }, block: MOCK_AIR_BLOCK },
     ];
+    const snapHash = computeSnapshotHash({ worldId, region: snapRegion, cells: snapCells });
+    const now = clock.now();
     const releaseRes = await journal.releaseQuarantine({
       worldId,
       closed: [
         {
+          evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+          worldId,
           operationId: op0.operationId,
           processing: "CLOSED",
           outcome: "NOT_APPLIED",
           closureEvidence: "ev-placeholder",
+          closedAt: now,
         },
       ],
       observations: [
         {
-          worldId,
-          region: createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }),
-          cells: snapCells,
-          hash: computeSnapshotHash({
+          snapshot: {
             worldId,
-            region: createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }),
+            region: snapRegion,
             cells: snapCells,
-          }),
-          observedAt: clock.now(),
+            hash: snapHash,
+            observedAt: now,
+          },
+          receipt: {
+            evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+            observationId: "obs-placeholder",
+            worldId,
+            region: snapRegion,
+            snapshotHash: snapHash,
+            startedAt: now,
+            observedAt: now,
+            startedAfterCommitSeq: 1,
+            adapterProvenance: "mock-obs-v2:" + "0".repeat(64),
+          },
         },
       ],
     });
     expect(releaseRes.ok).toBe(false);
     if (!releaseRes.ok) {
-      expect(releaseRes.error.code).toBe("UNSUPPORTED");
+      expect(releaseRes.error.code).toBe("FORBIDDEN");
     }
     expect(await journal.listQuarantined(worldId)).toEqual({
       ok: true,
@@ -481,7 +501,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
       hash: "0".repeat(64),
     };
     const badPlanRes = await j1.append(setup.taskId, setup.revision, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-bad-plan",
       at: clock.now(),
       kind: "PLAN",
@@ -508,7 +528,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
       { principalId: "op-1", expiresAt: "2026-12-15T00:10:00.000Z" },
     );
     const staleApprAdd = await j1.append(setup.taskId, setup.revision, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-stale-appr",
       at: clock.now(),
       kind: "APPROVAL",

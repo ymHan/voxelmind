@@ -1,6 +1,10 @@
-import { SCHEMA_VERSION } from "@voxelmind/shared";
 import {
-  EVENT_SCHEMA_VERSION_V1,
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  computeSnapshotHash,
+} from "@voxelmind/shared";
+import {
+  EVENT_SCHEMA_VERSION_V2,
   FILE_HEADER_SIZE,
   FILE_MAGIC,
   MAX_RECORD_BYTES,
@@ -15,11 +19,13 @@ import {
   encodeFileHeader,
   encodeRecordFrame,
   inspectFrameAtOffset,
+  type ClosureVerifiedCommitRecord,
   type RegisterCommitRecord,
+  type ReleaseQuarantineCommitRecord,
 } from "@voxelmind/journal-store";
 import { describe, expect, it } from "vitest";
 
-describe("Binary framing and record codec (ADR-0006)", () => {
+describe("Binary framing and record codec (ADR-0006 + ADR-0008 v2)", () => {
   it("matches independently computed binary frame and SHA-256 vector with multibyte Korean UTF-8 payload", () => {
     const fileHeader = encodeFileHeader();
     expect(fileHeader.byteLength).toBe(FILE_HEADER_SIZE);
@@ -63,7 +69,7 @@ describe("Binary framing and record codec (ADR-0006)", () => {
     }
   });
 
-  it("round-trips valid commit records and rejects invalid headers, markers, lengths, versions, UTF-8, JSON, unknown fields, and M2-03 types", () => {
+  it("round-trips valid v2 commit records (REGISTER, CLOSURE_VERIFIED, RELEASE_QUARANTINE) and rejects legacy v1, invalid headers/markers/lengths/UTF-8/unknown fields", () => {
     const regRecord: RegisterCommitRecord = {
       recordType: RECORD_TYPE_CODES.REGISTER,
       commitSeq: 1,
@@ -72,10 +78,10 @@ describe("Binary framing and record codec (ADR-0006)", () => {
       taskId: "task-1",
       expectedRevision: 0,
       resultingRevision: 1,
-      eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
       events: [
         {
-          schemaVersion: SCHEMA_VERSION,
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
           eventId: "sys-reg-1",
           taskId: "task-1",
           sequence: 1,
@@ -102,6 +108,135 @@ describe("Binary framing and record codec (ADR-0006)", () => {
     expect(decoded.ok).toBe(true);
     if (decoded.ok) {
       expect(decoded.value.record).toEqual(regRecord);
+    }
+
+    // Round-trip CLOSURE_VERIFIED (type 5)
+    const closedWrite = {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      worldId: "world-1",
+      operationId: "op-1",
+      processing: "CLOSED" as const,
+      outcome: "NOT_APPLIED" as const,
+      closureEvidence: "mock-closed-v2:" + "a".repeat(64),
+      closedAt: "2026-12-15T00:00:05.000Z",
+      causalSeq: 2,
+    };
+    const closureRecord: ClosureVerifiedCommitRecord = {
+      recordType: RECORD_TYPE_CODES.CLOSURE_VERIFIED,
+      commitSeq: 2,
+      recordedAt: "2026-12-15T00:00:05.000Z",
+      worldId: "world-1",
+      taskId: "task-1",
+      operationId: "op-1",
+      expectedRevision: 1,
+      resultingRevision: 2,
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+      events: [
+        {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: "sys-closure-2",
+          taskId: "task-1",
+          sequence: 2,
+          at: "2026-12-15T00:00:05.000Z",
+          kind: "CLOSURE_VERIFIED",
+          payload: {
+            worldId: "world-1",
+            operationId: "op-1",
+            closureCommitSeq: 2,
+            closed: closedWrite,
+          },
+        },
+      ],
+    };
+    const encClosure = encodeCommitRecord(closureRecord);
+    expect(encClosure.ok).toBe(true);
+    if (encClosure.ok) {
+      const decClosure = decodeSingleRecordBuffer(encClosure.value);
+      expect(decClosure.ok).toBe(true);
+      if (decClosure.ok) {
+        expect(decClosure.value.record).toEqual(closureRecord);
+      }
+    }
+
+    // Round-trip RELEASE_QUARANTINE (type 4)
+    const region = { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } };
+    const cells = [{ position: { x: 0, y: 0, z: 0 }, block: "minecraft:air" }];
+    const snapHash = computeSnapshotHash({ worldId: "world-1", region, cells });
+    const releaseRecord: ReleaseQuarantineCommitRecord = {
+      recordType: RECORD_TYPE_CODES.RELEASE_QUARANTINE,
+      commitSeq: 3,
+      recordedAt: "2026-12-15T00:00:06.000Z",
+      worldId: "world-1",
+      taskRevisions: [{ taskId: "task-1", expectedRevision: 2, resultingRevision: 3 }],
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+      events: [
+        {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: "sys-release-3-0",
+          taskId: "task-1",
+          sequence: 3,
+          at: "2026-12-15T00:00:06.000Z",
+          kind: "WORLD_GATE",
+          payload: {
+            action: "RELEASED",
+            worldId: "world-1",
+            closed: [closedWrite],
+            observations: [
+              {
+                snapshot: {
+                  worldId: "world-1",
+                  region,
+                  cells,
+                  hash: snapHash,
+                  observedAt: "2026-12-15T00:00:06.000Z",
+                },
+                receipt: {
+                  evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+                  observationId: "obs-1",
+                  worldId: "world-1",
+                  region,
+                  snapshotHash: snapHash,
+                  startedAt: "2026-12-15T00:00:06.000Z",
+                  observedAt: "2026-12-15T00:00:06.000Z",
+                  startedAfterCommitSeq: 2,
+                  adapterProvenance: "mock-obs-v2:" + "b".repeat(64),
+                  causalSeq: 3,
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const encRelease = encodeCommitRecord(releaseRecord);
+    expect(encRelease.ok).toBe(true);
+    if (encRelease.ok) {
+      const decRelease = decodeSingleRecordBuffer(encRelease.value);
+      expect(decRelease.ok).toBe(true);
+      if (decRelease.ok) {
+        expect(decRelease.value.record).toEqual(releaseRecord);
+      }
+    }
+
+    // Legacy v1 eventSchemaVersion is explicitly rejected with UNSUPPORTED (never auto-upgraded)
+    const { recordType: _ignoredType, ...regPayloadBody } = regRecord;
+    void _ignoredType;
+    const legacyV1Payload = Buffer.from(
+      JSON.stringify({
+        ...regPayloadBody,
+        eventSchemaVersion: "1",
+        events: [{ ...regRecord.events[0], schemaVersion: "1" }],
+      }),
+      "utf8",
+    );
+    const legacyFrame = encodeRecordFrame(RECORD_TYPE_CODES.REGISTER, legacyV1Payload);
+    expect(legacyFrame.ok).toBe(true);
+    if (legacyFrame.ok) {
+      const decLegacy = decodeSingleRecordBuffer(legacyFrame.value);
+      expect(decLegacy.ok).toBe(false);
+      if (!decLegacy.ok) {
+        expect(decLegacy.error.code).toBe("UNSUPPORTED");
+      }
     }
 
     // Invalid file headers
@@ -154,24 +289,6 @@ describe("Binary framing and record codec (ADR-0006)", () => {
     expect(unknownFrame.ok).toBe(true);
     if (unknownFrame.ok) {
       expect(decodeSingleRecordBuffer(unknownFrame.value).ok).toBe(false);
-    }
-
-    // Known M2-03 record types (4=RELEASE_QUARANTINE, 5=CLOSURE_VERIFIED) are valid frames
-    // but MUST be rejected at domain decode (never silently skipped!)
-    for (const futureType of [
-      RECORD_TYPE_CODES.RELEASE_QUARANTINE,
-      RECORD_TYPE_CODES.CLOSURE_VERIFIED,
-    ]) {
-      const payload = Buffer.from(JSON.stringify({ commitSeq: 2 }), "utf8");
-      const frame = encodeRecordFrame(futureType, payload);
-      expect(frame.ok).toBe(true);
-      if (frame.ok) {
-        const res = decodeSingleRecordBuffer(frame.value);
-        expect(res.ok).toBe(false);
-        if (!res.ok) {
-          expect(res.error.code).toBe("UNSUPPORTED");
-        }
-      }
     }
 
     // Bad checksum on complete frame

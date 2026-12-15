@@ -3,6 +3,18 @@ import { errFrom, isErrorCode, ok, type DomainError, type Result } from "./error
 export const SCHEMA_VERSION = "1" as const;
 export type SchemaVersion = typeof SCHEMA_VERSION;
 
+export const DESIGN_SCHEMA_VERSION = SCHEMA_VERSION;
+export type DesignSchemaVersion = typeof DESIGN_SCHEMA_VERSION;
+
+export const BUILD_PLAN_SCHEMA_VERSION = SCHEMA_VERSION;
+export type BuildPlanSchemaVersion = typeof BUILD_PLAN_SCHEMA_VERSION;
+
+export const EVIDENCE_CONTRACT_VERSION = "2" as const;
+export type EvidenceContractVersion = typeof EVIDENCE_CONTRACT_VERSION;
+
+export const JOURNAL_EVENT_SCHEMA_VERSION = "2" as const;
+export type JournalEventSchemaVersion = typeof JOURNAL_EVENT_SCHEMA_VERSION;
+
 export type BlockId = string;
 
 const BLOCK_ID_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;

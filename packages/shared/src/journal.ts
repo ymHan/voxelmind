@@ -11,16 +11,16 @@ import {
 import { errFrom, isErrorCode, ok, type ErrorCode, type Result } from "./errors.js";
 import { validateVec3, type Vec3 } from "./geometry.js";
 import {
+  JOURNAL_EVENT_SCHEMA_VERSION,
   hasOwn,
   isNonEmptyId,
   isPlainObject,
   isPositiveSafeInteger,
   isUtcIsoTimestamp,
-  SCHEMA_VERSION,
   validateBlockId,
   validateObjectKeys,
   type BlockId,
-  type SchemaVersion,
+  type JournalEventSchemaVersion,
 } from "./primitives.js";
 import {
   canTransitionTaskPhase,
@@ -38,7 +38,12 @@ import {
   type TaskError,
   type TaskPhase,
 } from "./task.js";
-import { validateClosedWrite, type ClosedWrite } from "./world-port.js";
+import {
+  validateClosedWrite,
+  validateVerifiedObservation,
+  type ClosedWrite,
+  type VerifiedObservation,
+} from "./world-port.js";
 
 export const JOURNAL_EVENT_KINDS = [
   "TASK",
@@ -49,6 +54,7 @@ export const JOURNAL_EVENT_KINDS = [
   "WRITE_RESULT",
   "SUMMARY",
   "RECONCILIATION",
+  "CLOSURE_VERIFIED",
   "WORLD_GATE",
 ] as const;
 
@@ -159,6 +165,13 @@ export type ReconciliationJournalPayload = Readonly<{
   reconciliation: Reconciliation;
 }>;
 
+export type ClosureVerifiedJournalPayload = Readonly<{
+  worldId: string;
+  operationId: string;
+  closureCommitSeq: number;
+  closed: ClosedWrite;
+}>;
+
 export type WorldGateJournalPayload =
   | Readonly<{
       action: "QUARANTINED";
@@ -170,11 +183,11 @@ export type WorldGateJournalPayload =
       action: "RELEASED";
       worldId: string;
       closed: readonly ClosedWrite[];
-      observations: readonly Snapshot[];
+      observations: readonly VerifiedObservation[];
     }>;
 
 type JournalEventBase<K extends JournalEventKind, P> = Readonly<{
-  schemaVersion: SchemaVersion;
+  schemaVersion: JournalEventSchemaVersion;
   eventId: string;
   taskId: string;
   sequence: number;
@@ -184,7 +197,7 @@ type JournalEventBase<K extends JournalEventKind, P> = Readonly<{
 }>;
 
 type JournalAppendBase<K extends AppendableJournalEventKind, P> = Readonly<{
-  schemaVersion: SchemaVersion;
+  schemaVersion: JournalEventSchemaVersion;
   eventId: string;
   at: string;
   kind: K;
@@ -200,6 +213,7 @@ export type JournalEvent =
   | JournalEventBase<"WRITE_RESULT", WriteResultJournalPayload>
   | JournalEventBase<"SUMMARY", SummaryJournalPayload>
   | JournalEventBase<"RECONCILIATION", ReconciliationJournalPayload>
+  | JournalEventBase<"CLOSURE_VERIFIED", ClosureVerifiedJournalPayload>
   | JournalEventBase<"WORLD_GATE", WorldGateJournalPayload>;
 
 export type JournalAppend =
@@ -229,10 +243,23 @@ export type StartExecutionResult = Readonly<{ executionId: string; revision: num
 
 export type QuarantinedWriteRef = Readonly<{ taskId: string; operationId: string }>;
 
+export type RecordClosureVerifiedInput = Readonly<{
+  worldId: string;
+  closed: ClosedWrite;
+}>;
+
+export type RecordClosureVerifiedResult = Readonly<{
+  closureCommitSeq: number;
+  taskId: string;
+  operationId: string;
+  revision: number;
+  sequence: number;
+}>;
+
 export type ReleaseQuarantineInput = Readonly<{
   worldId: string;
   closed: readonly ClosedWrite[];
-  observations: readonly Snapshot[];
+  observations: readonly VerifiedObservation[];
 }>;
 
 export type ReleaseQuarantineResult = Readonly<{ released: true }>;
@@ -249,6 +276,10 @@ export interface JournalPort {
     event: JournalAppend,
   ): Promise<Result<AppendEventResult>>;
   startExecution(input: StartExecutionInput): Promise<Result<StartExecutionResult>>;
+  getCommitSeq(worldId: string): Promise<Result<number>>;
+  recordClosureVerified(
+    input: RecordClosureVerifiedInput,
+  ): Promise<Result<RecordClosureVerifiedResult>>;
   listUnfinished(worldId: string): Promise<Result<readonly string[]>>;
   listQuarantined(worldId: string): Promise<Result<readonly QuarantinedWriteRef[]>>;
   releaseQuarantine(input: ReleaseQuarantineInput): Promise<Result<ReleaseQuarantineResult>>;
@@ -338,6 +369,33 @@ export function isStartExecutionInput(value: unknown): value is StartExecutionIn
   return validateStartExecutionInput(value).ok;
 }
 
+export function validateRecordClosureVerifiedInput(
+  value: unknown,
+  label = "recordClosureVerifiedInput",
+): Result<RecordClosureVerifiedInput> {
+  const objResult = validateObjectKeys(value, label, ["worldId", "closed"]);
+  if (!objResult.ok) {
+    return objResult;
+  }
+  const record = objResult.value;
+  if (!isNonEmptyId(record["worldId"])) {
+    return errFrom("INVALID_INPUT", `${label}.worldId must be a non-empty ID`);
+  }
+  const worldId = record["worldId"];
+  const closedRes = validateClosedWrite(record["closed"], `${label}.closed`);
+  if (!closedRes.ok) {
+    return closedRes;
+  }
+  if (closedRes.value.worldId !== worldId) {
+    return errFrom("INVALID_INPUT", `${label}.closed.worldId must match ${label}.worldId`);
+  }
+  return ok({ worldId, closed: closedRes.value });
+}
+
+export function isRecordClosureVerifiedInput(value: unknown): value is RecordClosureVerifiedInput {
+  return validateRecordClosureVerifiedInput(value).ok;
+}
+
 export function validateReleaseQuarantineInput(
   value: unknown,
   label = "releaseQuarantineInput",
@@ -362,6 +420,9 @@ export function validateReleaseQuarantineInput(
   for (let i = 0; i < rawClosed.length; i += 1) {
     const itemResult = validateClosedWrite(rawClosed[i], `${label}.closed[${i}]`);
     if (!itemResult.ok) return itemResult;
+    if (itemResult.value.worldId !== worldId) {
+      return errFrom("INVALID_INPUT", `${label}.closed[${i}].worldId must match ${label}.worldId`);
+    }
     if (seenClosedIds.has(itemResult.value.operationId)) {
       return errFrom(
         "INVALID_INPUT",
@@ -374,19 +435,25 @@ export function validateReleaseQuarantineInput(
 
   const rawObservations = record["observations"];
   if (!Array.isArray(rawObservations) || rawObservations.length === 0) {
-    return errFrom("INVALID_INPUT", `${label}.observations must be a non-empty array of Snapshot`);
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.observations must be a non-empty array of VerifiedObservation`,
+    );
   }
-  const observations: Snapshot[] = [];
+  const observations: VerifiedObservation[] = [];
   for (let i = 0; i < rawObservations.length; i += 1) {
-    const snapResult = validateSnapshot(rawObservations[i], `${label}.observations[${i}]`);
-    if (!snapResult.ok) return snapResult;
-    if (snapResult.value.worldId !== worldId) {
+    const obsResult = validateVerifiedObservation(
+      rawObservations[i],
+      `${label}.observations[${i}]`,
+    );
+    if (!obsResult.ok) return obsResult;
+    if (obsResult.value.snapshot.worldId !== worldId) {
       return errFrom(
         "INVALID_INPUT",
-        `${label}.observations[${i}].worldId must match ${label}.worldId`,
+        `${label}.observations[${i}].snapshot.worldId must match ${label}.worldId`,
       );
     }
-    observations.push(snapResult.value);
+    observations.push(obsResult.value);
   }
 
   return ok({ worldId, closed, observations });
@@ -810,6 +877,46 @@ function validateReconciliationPayload(
   return ok({ reconciliation: reconResult.value });
 }
 
+function validateClosureVerifiedPayload(
+  value: unknown,
+  label: string,
+): Result<ClosureVerifiedJournalPayload> {
+  const objResult = validateObjectKeys(value, label, [
+    "worldId",
+    "operationId",
+    "closureCommitSeq",
+    "closed",
+  ]);
+  if (!objResult.ok) return objResult;
+  const record = objResult.value;
+
+  if (!isNonEmptyId(record["worldId"])) {
+    return errFrom("INVALID_INPUT", `${label}.worldId must be a non-empty ID`);
+  }
+  if (!isNonEmptyId(record["operationId"])) {
+    return errFrom("INVALID_INPUT", `${label}.operationId must be a non-empty ID`);
+  }
+  if (!isPositiveSafeInteger(record["closureCommitSeq"])) {
+    return errFrom("INVALID_INPUT", `${label}.closureCommitSeq must be a positive safe integer`);
+  }
+  const closedRes = validateClosedWrite(record["closed"], `${label}.closed`);
+  if (!closedRes.ok) return closedRes;
+
+  if (closedRes.value.worldId !== record["worldId"]) {
+    return errFrom("INVALID_INPUT", `${label}.closed.worldId must match ${label}.worldId`);
+  }
+  if (closedRes.value.operationId !== record["operationId"]) {
+    return errFrom("INVALID_INPUT", `${label}.closed.operationId must match ${label}.operationId`);
+  }
+
+  return ok({
+    worldId: record["worldId"],
+    operationId: record["operationId"],
+    closureCommitSeq: record["closureCommitSeq"],
+    closed: closedRes.value,
+  });
+}
+
 function validateWorldGatePayload(value: unknown, label: string): Result<WorldGateJournalPayload> {
   const probe = validateObjectKeys(
     value,
@@ -877,8 +984,11 @@ export function validateJournalAppend(
   if (!objResult.ok) return objResult;
   const record = objResult.value;
 
-  if (record["schemaVersion"] !== SCHEMA_VERSION) {
-    return errFrom("INVALID_INPUT", `${label}.schemaVersion must be "${SCHEMA_VERSION}"`);
+  if (record["schemaVersion"] !== JOURNAL_EVENT_SCHEMA_VERSION) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.schemaVersion must be "${JOURNAL_EVENT_SCHEMA_VERSION}"`,
+    );
   }
   if (!isNonEmptyId(record["eventId"])) {
     return errFrom("INVALID_INPUT", `${label}.eventId must be a non-empty ID`);
@@ -888,7 +998,7 @@ export function validateJournalAppend(
   }
 
   const kind = record["kind"];
-  if (kind === "EXECUTION_STARTED" || kind === "WORLD_GATE") {
+  if (kind === "EXECUTION_STARTED" || kind === "WORLD_GATE" || kind === "CLOSURE_VERIFIED") {
     return errFrom(
       "INVALID_INPUT",
       `${label}.kind "${kind}" cannot be submitted via append; use dedicated atomic JournalPort method`,
@@ -906,37 +1016,79 @@ export function validateJournalAppend(
     case "TASK": {
       const p = validateTaskPhaseChangedPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "PLAN": {
       const p = validatePlanPayload(payload, undefined, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "APPROVAL": {
       const p = validateApprovalPayload(payload, undefined, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "WRITE_INTENT": {
       const p = validateWriteIntentPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "WRITE_RESULT": {
       const p = validateWriteResultPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "SUMMARY": {
       const p = validateSummaryPayload(payload, undefined, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
     case "RECONCILIATION": {
       const p = validateReconciliationPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
-      return ok({ schemaVersion: SCHEMA_VERSION, eventId, at, kind, payload: p.value });
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        at,
+        kind,
+        payload: p.value,
+      });
     }
   }
 }
@@ -958,8 +1110,11 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
   if (!objResult.ok) return objResult;
   const record = objResult.value;
 
-  if (record["schemaVersion"] !== SCHEMA_VERSION) {
-    return errFrom("INVALID_INPUT", `${label}.schemaVersion must be "${SCHEMA_VERSION}"`);
+  if (record["schemaVersion"] !== JOURNAL_EVENT_SCHEMA_VERSION) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.schemaVersion must be "${JOURNAL_EVENT_SCHEMA_VERSION}"`,
+    );
   }
   if (!isNonEmptyId(record["eventId"])) {
     return errFrom("INVALID_INPUT", `${label}.eventId must be a non-empty ID`);
@@ -990,7 +1145,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
         const p = validateTaskRegisteredPayload(payload, taskId, `${label}.payload`);
         if (!p.ok) return p;
         return ok({
-          schemaVersion: SCHEMA_VERSION,
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
           eventId,
           taskId,
           sequence,
@@ -1002,7 +1157,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateTaskPhaseChangedPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1015,7 +1170,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validatePlanPayload(payload, taskId, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1028,7 +1183,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateApprovalPayload(payload, taskId, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1041,7 +1196,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateExecutionStartedPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1054,7 +1209,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateWriteIntentPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1067,7 +1222,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateWriteResultPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1080,7 +1235,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateSummaryPayload(payload, taskId, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1093,7 +1248,20 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateReconciliationPayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId,
+        taskId,
+        sequence,
+        at,
+        kind,
+        payload: p.value,
+      });
+    }
+    case "CLOSURE_VERIFIED": {
+      const p = validateClosureVerifiedPayload(payload, `${label}.payload`);
+      if (!p.ok) return p;
+      return ok({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,
@@ -1106,7 +1274,7 @@ export function validateJournalEvent(value: unknown, label = "journalEvent"): Re
       const p = validateWorldGatePayload(payload, `${label}.payload`);
       if (!p.ok) return p;
       return ok({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence,

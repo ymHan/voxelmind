@@ -24,6 +24,7 @@ afterEach(() => {
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distEntryUrl = pathToFileURL(path.join(pkgRoot, "dist", "index.js")).href;
+const testingEntryUrl = pathToFileURL(path.join(pkgRoot, "dist", "testing.js")).href;
 const sharedDistUrl = pathToFileURL(path.resolve(pkgRoot, "..", "shared", "dist", "index.js")).href;
 
 function runChildCrashScenario(
@@ -36,8 +37,14 @@ function runChildCrashScenario(
   stderr: string;
 } {
   const workerScript = `
-    import { FileJournal, createIsolatedTestLease, createNodeStorageIo } from ${JSON.stringify(distEntryUrl)};
-    import { SCHEMA_VERSION, computeBuildPlanHash, computeSnapshotHash } from ${JSON.stringify(sharedDistUrl)};
+    import { FileJournal, createNodeStorageIo } from ${JSON.stringify(distEntryUrl)};
+    import { createIsolatedTestLease } from ${JSON.stringify(testingEntryUrl)};
+    import {
+      BUILD_PLAN_SCHEMA_VERSION,
+      JOURNAL_EVENT_SCHEMA_VERSION,
+      computeBuildPlanHash,
+      computeSnapshotHash,
+    } from ${JSON.stringify(sharedDistUrl)};
 
     const scenario = process.argv[1];
     const dataDir = process.argv[2];
@@ -100,7 +107,7 @@ function runChildCrashScenario(
     for (let i = 0; i < phases.length; i += 1) {
       tick();
       const r = await journal.append(taskId, rev, {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "c-phase-" + i,
         at: clock.now(),
         kind: "TASK",
@@ -130,7 +137,7 @@ function runChildCrashScenario(
       after: "minecraft:stone",
     };
     const planBase = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: BUILD_PLAN_SCHEMA_VERSION,
       kind: "BUILD",
       taskId,
       worldId,
@@ -146,7 +153,7 @@ function runChildCrashScenario(
     const plan = { ...planBase, hash: computeBuildPlanHash(planBase) };
     tick();
     const pRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-plan",
       at: clock.now(),
       kind: "PLAN",
@@ -157,7 +164,7 @@ function runChildCrashScenario(
 
     tick();
     const aRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-appr",
       at: clock.now(),
       kind: "APPROVAL",
@@ -207,7 +214,7 @@ function runChildCrashScenario(
 
     tick();
     const execPhase = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-exec",
       at: clock.now(),
       kind: "TASK",
@@ -218,7 +225,7 @@ function runChildCrashScenario(
 
     tick();
     const intentRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-intent",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -242,7 +249,7 @@ function runChildCrashScenario(
 
     tick();
     const unkRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-unknown",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -258,7 +265,7 @@ function runChildCrashScenario(
 
     tick();
     const partialRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "c-partial",
       at: clock.now(),
       kind: "TASK",

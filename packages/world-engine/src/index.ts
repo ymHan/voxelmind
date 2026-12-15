@@ -20,9 +20,13 @@ export {
   NFR01_MAX_OBSERVATION_AXIS,
   NFR01_MAX_OBSERVATION_VOLUME,
   observeWorld,
+  observeWorldWithEvidence,
   validateObservationRequest,
+  verifyObservationEvidence,
+  type ExpectedObservationEvidenceScope,
   type ObservationRequest,
   type ObserveWorldInput,
+  type ObserveWorldWithEvidenceInput,
 } from "./observation.js";
 
 export {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  SCHEMA_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   errFrom,
   isAppendableJournalEventKind,
   isNonEmptyId,
@@ -25,7 +25,13 @@ import {
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
-export const EVENT_SCHEMA_VERSION_V1 = SCHEMA_VERSION;
+export const EVENT_SCHEMA_VERSION_V2 = JOURNAL_EVENT_SCHEMA_VERSION;
+
+export type TaskRevisionTransition = Readonly<{
+  taskId: string;
+  expectedRevision: number;
+  resultingRevision: number;
+}>;
 
 export type RegisterCommitRecord = Readonly<{
   recordType: typeof RECORD_TYPE_CODES.REGISTER;
@@ -35,7 +41,7 @@ export type RegisterCommitRecord = Readonly<{
   taskId: string;
   expectedRevision: 0;
   resultingRevision: 1;
-  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V1;
+  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V2;
   events: readonly [Extract<JournalEvent, { kind: "TASK" }>];
 }>;
 
@@ -47,8 +53,10 @@ export type AppendCommitRecord = Readonly<{
   taskId: string;
   expectedRevision: number;
   resultingRevision: number;
-  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V1;
-  events: readonly [Exclude<JournalEvent, { kind: "EXECUTION_STARTED" | "WORLD_GATE" }>];
+  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V2;
+  events: readonly [
+    Exclude<JournalEvent, { kind: "EXECUTION_STARTED" | "WORLD_GATE" | "CLOSURE_VERIFIED" }>,
+  ];
 }>;
 
 export type StartExecutionCommitRecord = Readonly<{
@@ -60,12 +68,39 @@ export type StartExecutionCommitRecord = Readonly<{
   executionId: string;
   expectedRevision: number;
   resultingRevision: number;
-  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V1;
+  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V2;
   events: readonly [Extract<JournalEvent, { kind: "EXECUTION_STARTED" }>];
 }>;
 
+export type ClosureVerifiedCommitRecord = Readonly<{
+  recordType: typeof RECORD_TYPE_CODES.CLOSURE_VERIFIED;
+  commitSeq: number;
+  recordedAt: string;
+  worldId: string;
+  taskId: string;
+  operationId: string;
+  expectedRevision: number;
+  resultingRevision: number;
+  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V2;
+  events: readonly [Extract<JournalEvent, { kind: "CLOSURE_VERIFIED" }>];
+}>;
+
+export type ReleaseQuarantineCommitRecord = Readonly<{
+  recordType: typeof RECORD_TYPE_CODES.RELEASE_QUARANTINE;
+  commitSeq: number;
+  recordedAt: string;
+  worldId: string;
+  taskRevisions: readonly TaskRevisionTransition[];
+  eventSchemaVersion: typeof EVENT_SCHEMA_VERSION_V2;
+  events: readonly Extract<JournalEvent, { kind: "WORLD_GATE" }>[];
+}>;
+
 export type SupportedCommitRecord =
-  RegisterCommitRecord | AppendCommitRecord | StartExecutionCommitRecord;
+  | RegisterCommitRecord
+  | AppendCommitRecord
+  | StartExecutionCommitRecord
+  | ClosureVerifiedCommitRecord
+  | ReleaseQuarantineCommitRecord;
 
 function canonicalStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
@@ -142,6 +177,20 @@ export function computeEventContentDigestFromStored(event: JournalEvent): string
 }
 
 function serializeRecordPayload(record: SupportedCommitRecord): Buffer {
+  if (record.recordType === RECORD_TYPE_CODES.RELEASE_QUARANTINE) {
+    return Buffer.from(
+      JSON.stringify({
+        commitSeq: record.commitSeq,
+        recordedAt: record.recordedAt,
+        worldId: record.worldId,
+        taskRevisions: record.taskRevisions,
+        eventSchemaVersion: record.eventSchemaVersion,
+        events: record.events,
+      }),
+      "utf8",
+    );
+  }
+
   const basePayload = {
     commitSeq: record.commitSeq,
     recordedAt: record.recordedAt,
@@ -149,6 +198,9 @@ function serializeRecordPayload(record: SupportedCommitRecord): Buffer {
     taskId: record.taskId,
     ...(record.recordType === RECORD_TYPE_CODES.START_EXECUTION
       ? { executionId: record.executionId }
+      : {}),
+    ...(record.recordType === RECORD_TYPE_CODES.CLOSURE_VERIFIED
+      ? { operationId: record.operationId }
       : {}),
     expectedRevision: record.expectedRevision,
     resultingRevision: record.resultingRevision,
@@ -207,18 +259,158 @@ export function validateExactObjectKeys(
   return ok(value);
 }
 
+function validateReleaseQuarantinePayload(
+  rawPayload: unknown,
+): Result<ReleaseQuarantineCommitRecord> {
+  const obj = validateExactObjectKeys(rawPayload, "journalRecord", [
+    "commitSeq",
+    "recordedAt",
+    "worldId",
+    "taskRevisions",
+    "eventSchemaVersion",
+    "events",
+  ]);
+  if (!obj.ok) {
+    return obj;
+  }
+  const rec = obj.value;
+
+  if (!isPositiveSafeInteger(rec["commitSeq"])) {
+    return errFrom("JOURNAL_ERROR", "journalRecord.commitSeq must be a positive safe integer");
+  }
+  if (!isUtcIsoTimestamp(rec["recordedAt"])) {
+    return errFrom("JOURNAL_ERROR", "journalRecord.recordedAt must be a valid UTC ISO timestamp");
+  }
+  if (!isNonEmptyId(rec["worldId"])) {
+    return errFrom("JOURNAL_ERROR", "journalRecord.worldId must be a non-empty ID");
+  }
+  if (rec["eventSchemaVersion"] !== EVENT_SCHEMA_VERSION_V2) {
+    return errFrom(
+      "UNSUPPORTED",
+      `Unsupported journalRecord.eventSchemaVersion "${String(rec["eventSchemaVersion"])}" (expected "${EVENT_SCHEMA_VERSION_V2}")`,
+    );
+  }
+
+  const rawTaskRevisions = rec["taskRevisions"];
+  const rawEvents = rec["events"];
+  if (!Array.isArray(rawTaskRevisions) || rawTaskRevisions.length === 0) {
+    return errFrom("JOURNAL_ERROR", "RELEASE_QUARANTINE taskRevisions must be a non-empty array");
+  }
+  if (!Array.isArray(rawEvents) || rawEvents.length !== rawTaskRevisions.length) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      "RELEASE_QUARANTINE events length must match taskRevisions length",
+    );
+  }
+
+  const worldId = rec["worldId"];
+  const taskRevisions: TaskRevisionTransition[] = [];
+  const events: Extract<JournalEvent, { kind: "WORLD_GATE" }>[] = [];
+  const seenTaskIds = new Set<string>();
+  let referencePayloadDigest: string | undefined;
+
+  for (let i = 0; i < rawTaskRevisions.length; i += 1) {
+    const trObj = validateExactObjectKeys(rawTaskRevisions[i], `taskRevisions[${i}]`, [
+      "taskId",
+      "expectedRevision",
+      "resultingRevision",
+    ]);
+    if (!trObj.ok) {
+      return trObj;
+    }
+    const tr = trObj.value;
+    if (!isNonEmptyId(tr["taskId"])) {
+      return errFrom("JOURNAL_ERROR", `taskRevisions[${i}].taskId must be a non-empty ID`);
+    }
+    if (seenTaskIds.has(tr["taskId"])) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `Duplicate taskId "${tr["taskId"]}" in RELEASE_QUARANTINE taskRevisions`,
+      );
+    }
+    seenTaskIds.add(tr["taskId"]);
+
+    if (!isPositiveSafeInteger(tr["expectedRevision"])) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `taskRevisions[${i}].expectedRevision must be a positive safe integer`,
+      );
+    }
+    if (
+      !isPositiveSafeInteger(tr["resultingRevision"]) ||
+      tr["resultingRevision"] !== tr["expectedRevision"] + 1
+    ) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `taskRevisions[${i}].resultingRevision must equal expectedRevision + 1`,
+      );
+    }
+
+    const evRes = validateJournalEvent(rawEvents[i], `journalRecord.events[${i}]`);
+    if (!evRes.ok) {
+      return errFrom("JOURNAL_ERROR", evRes.error.message);
+    }
+    const ev = evRes.value;
+    if (ev.kind !== "WORLD_GATE" || ev.payload.action !== "RELEASED") {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE events[${i}] must be a WORLD_GATE(RELEASED) event`,
+      );
+    }
+    if (ev.taskId !== tr["taskId"]) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE events[${i}].taskId must match taskRevisions[${i}].taskId`,
+      );
+    }
+    if (ev.sequence !== tr["resultingRevision"]) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE events[${i}].sequence must match taskRevisions[${i}].resultingRevision`,
+      );
+    }
+    if (ev.payload.worldId !== worldId) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE events[${i}].payload.worldId must match journalRecord.worldId`,
+      );
+    }
+
+    const payloadDigest = computeCanonicalSha256(ev.payload);
+    if (referencePayloadDigest === undefined) {
+      referencePayloadDigest = payloadDigest;
+    } else if (payloadDigest !== referencePayloadDigest) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE events[${i}] payload differs from other tasks in the same atomic commit`,
+      );
+    }
+
+    taskRevisions.push({
+      taskId: tr["taskId"],
+      expectedRevision: tr["expectedRevision"],
+      resultingRevision: tr["resultingRevision"],
+    });
+    events.push(ev);
+  }
+
+  return ok({
+    recordType: RECORD_TYPE_CODES.RELEASE_QUARANTINE,
+    commitSeq: rec["commitSeq"],
+    recordedAt: rec["recordedAt"],
+    worldId,
+    taskRevisions,
+    eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+    events,
+  });
+}
+
 export function validateCommitPayload(
   recordType: RecordTypeCode,
   rawPayload: unknown,
 ): Result<SupportedCommitRecord> {
-  if (
-    recordType === RECORD_TYPE_CODES.RELEASE_QUARANTINE ||
-    recordType === RECORD_TYPE_CODES.CLOSURE_VERIFIED
-  ) {
-    return errFrom(
-      "UNSUPPORTED",
-      `Journal recordType ${recordType} (ADR-0008 quarantine/closure evidence) is not supported in M2 02 and cannot be skipped`,
-    );
+  if (recordType === RECORD_TYPE_CODES.RELEASE_QUARANTINE) {
+    return validateReleaseQuarantinePayload(rawPayload);
   }
 
   const requiredKeys =
@@ -234,16 +426,28 @@ export function validateCommitPayload(
           "eventSchemaVersion",
           "events",
         ]
-      : [
-          "commitSeq",
-          "recordedAt",
-          "worldId",
-          "taskId",
-          "expectedRevision",
-          "resultingRevision",
-          "eventSchemaVersion",
-          "events",
-        ];
+      : recordType === RECORD_TYPE_CODES.CLOSURE_VERIFIED
+        ? [
+            "commitSeq",
+            "recordedAt",
+            "worldId",
+            "taskId",
+            "operationId",
+            "expectedRevision",
+            "resultingRevision",
+            "eventSchemaVersion",
+            "events",
+          ]
+        : [
+            "commitSeq",
+            "recordedAt",
+            "worldId",
+            "taskId",
+            "expectedRevision",
+            "resultingRevision",
+            "eventSchemaVersion",
+            "events",
+          ];
 
   const obj = validateExactObjectKeys(rawPayload, "journalRecord", requiredKeys);
   if (!obj.ok) {
@@ -263,10 +467,10 @@ export function validateCommitPayload(
   if (!isNonEmptyId(rec["taskId"])) {
     return errFrom("JOURNAL_ERROR", "journalRecord.taskId must be a non-empty ID");
   }
-  if (rec["eventSchemaVersion"] !== EVENT_SCHEMA_VERSION_V1) {
+  if (rec["eventSchemaVersion"] !== EVENT_SCHEMA_VERSION_V2) {
     return errFrom(
-      "JOURNAL_ERROR",
-      `Unsupported journalRecord.eventSchemaVersion "${String(rec["eventSchemaVersion"])}"`,
+      "UNSUPPORTED",
+      `Unsupported journalRecord.eventSchemaVersion "${String(rec["eventSchemaVersion"])}" (expected "${EVENT_SCHEMA_VERSION_V2}")`,
     );
   }
 
@@ -316,7 +520,7 @@ export function validateCommitPayload(
       taskId,
       expectedRevision: 0,
       resultingRevision: 1,
-      eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
       events: [event],
     });
   }
@@ -331,7 +535,11 @@ export function validateCommitPayload(
     ) {
       return errFrom("JOURNAL_ERROR", "APPEND resultingRevision must equal expectedRevision + 1");
     }
-    if (event.kind === "EXECUTION_STARTED" || event.kind === "WORLD_GATE") {
+    if (
+      event.kind === "EXECUTION_STARTED" ||
+      event.kind === "WORLD_GATE" ||
+      event.kind === "CLOSURE_VERIFIED"
+    ) {
       return errFrom(
         "JOURNAL_ERROR",
         `APPEND record cannot carry non-appendable event kind "${event.kind}"`,
@@ -360,7 +568,64 @@ export function validateCommitPayload(
       taskId,
       expectedRevision: rec["expectedRevision"],
       resultingRevision: rec["resultingRevision"],
-      eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+      events: [event],
+    });
+  }
+
+  if (recordType === RECORD_TYPE_CODES.CLOSURE_VERIFIED) {
+    if (!isNonEmptyId(rec["operationId"])) {
+      return errFrom("JOURNAL_ERROR", "CLOSURE_VERIFIED operationId must be a non-empty ID");
+    }
+    if (!isPositiveSafeInteger(rec["expectedRevision"])) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        "CLOSURE_VERIFIED expectedRevision must be a positive safe integer",
+      );
+    }
+    if (
+      !isPositiveSafeInteger(rec["resultingRevision"]) ||
+      rec["resultingRevision"] !== rec["expectedRevision"] + 1
+    ) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        "CLOSURE_VERIFIED resultingRevision must equal expectedRevision + 1",
+      );
+    }
+    if (event.kind !== "CLOSURE_VERIFIED") {
+      return errFrom(
+        "JOURNAL_ERROR",
+        "CLOSURE_VERIFIED record must contain CLOSURE_VERIFIED event",
+      );
+    }
+    if (event.sequence !== rec["resultingRevision"]) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        "CLOSURE_VERIFIED event.sequence must match journalRecord.resultingRevision",
+      );
+    }
+    if (
+      event.payload.worldId !== worldId ||
+      event.payload.operationId !== rec["operationId"] ||
+      event.payload.closureCommitSeq !== commitSeq ||
+      event.payload.closed.worldId !== worldId ||
+      event.payload.closed.operationId !== rec["operationId"]
+    ) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        "CLOSURE_VERIFIED event payload fields must match record commitSeq/worldId/operationId",
+      );
+    }
+    return ok({
+      recordType: RECORD_TYPE_CODES.CLOSURE_VERIFIED,
+      commitSeq,
+      recordedAt,
+      worldId,
+      taskId,
+      operationId: rec["operationId"],
+      expectedRevision: rec["expectedRevision"],
+      resultingRevision: rec["resultingRevision"],
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
       events: [event],
     });
   }
@@ -406,7 +671,7 @@ export function validateCommitPayload(
     executionId: rec["executionId"],
     expectedRevision: rec["expectedRevision"],
     resultingRevision: rec["resultingRevision"],
-    eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+    eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
     events: [event],
   });
 }

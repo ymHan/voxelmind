@@ -3,7 +3,8 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
-      "@voxelmind/journal-store": ["./src/index.ts"]
+      "@voxelmind/journal-store": ["./src/index.ts"],
+      "@voxelmind/journal-store/testing": ["./src/testing.ts"]
     }
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]

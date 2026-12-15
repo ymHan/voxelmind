@@ -1,7 +1,12 @@
-import { SCHEMA_VERSION } from "@voxelmind/shared";
+import {
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  type VerifiedObservation,
+} from "@voxelmind/shared";
 import {
   InMemoryJournal,
   JOURNAL_PORT_CONFORMANCE_CASES,
+  JOURNAL_QUARANTINE_CONFORMANCE_CASES,
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
   MockWorldAdapter,
@@ -13,6 +18,34 @@ import {
   createTestTaskRequest,
 } from "@voxelmind/test-support";
 import { describe, expect, it } from "vitest";
+
+async function readObservation(
+  journal: InMemoryJournal,
+  world: MockWorldAdapter,
+  worldId: string,
+  region: ReturnType<typeof createTestRegion>,
+): Promise<VerifiedObservation> {
+  const seqRes = await journal.getCommitSeq(worldId);
+  if (!seqRes.ok) throw new Error(seqRes.error.message);
+  const readRes = await world.readWithEvidence(worldId, region, new AbortController().signal);
+  if (!readRes.ok) throw new Error(readRes.error.message);
+  const raw = readRes.value;
+  return {
+    snapshot: raw.snapshot,
+    receipt: {
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      observationId: raw.observationId,
+      worldId: raw.snapshot.worldId,
+      region: raw.snapshot.region,
+      snapshotHash: raw.snapshot.hash,
+      startedAt: raw.startedAt,
+      observedAt: raw.snapshot.observedAt,
+      startedAfterCommitSeq: seqRes.value,
+      adapterProvenance: raw.adapterProvenance,
+      ...(raw.causalSeq !== undefined ? { causalSeq: raw.causalSeq } : {}),
+    },
+  };
+}
 
 async function advanceToAwaitingApproval(
   journal: InMemoryJournal,
@@ -36,7 +69,7 @@ async function advanceToAwaitingApproval(
     const pair = steps[i];
     if (pair === undefined) continue;
     const res = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: `${taskId}-phase-${i}`,
       at: `2026-12-15T00:00:0${i + 1}.000Z`,
       kind: "TASK",
@@ -48,7 +81,7 @@ async function advanceToAwaitingApproval(
 
   const plan = createTestBuildPlan({ taskId, worldId });
   const planRes = await journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-plan`,
     at: "2026-12-15T00:00:10.000Z",
     kind: "PLAN",
@@ -59,7 +92,7 @@ async function advanceToAwaitingApproval(
 
   const approval = createTestApproval(plan, { principalId });
   const apprRes = await journal.append(taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: `${taskId}-approval`,
     at: "2026-12-15T00:00:11.000Z",
     kind: "APPROVAL",
@@ -76,6 +109,23 @@ describe("InMemoryJournal", () => {
       it(testCase.name, async () => {
         const journal = new InMemoryJournal();
         await testCase.run(journal);
+      });
+    }
+  });
+
+  describe("JournalPort ADR-0008 quarantine conformance suite", () => {
+    for (let i = 0; i < JOURNAL_QUARANTINE_CONFORMANCE_CASES.length; i += 1) {
+      const testCase = JOURNAL_QUARANTINE_CONFORMANCE_CASES[i];
+      if (testCase === undefined) continue;
+      it(testCase.name, async () => {
+        const clock = createTestClock("2026-12-15T01:00:00.000Z");
+        const world = new MockWorldAdapter({ clock });
+        const journal = new InMemoryJournal({
+          clock,
+          closureProofVerifier: world.control.verifyClosureProof,
+          observationProvenanceVerifier: world.control.verifyObservationProvenance,
+        });
+        await testCase.run({ journal, world, worldId: `mem-q-conf-${i}` });
       });
     }
   });
@@ -120,14 +170,14 @@ describe("InMemoryJournal", () => {
     journal.control.setBeforeAppendGate(gate);
 
     const p1 = journal.append(reg.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-a",
       at: "2026-12-15T00:00:01.000Z",
       kind: "TASK",
       payload: { eventType: "PHASE_CHANGED", fromPhase: "CREATED", toPhase: "OBSERVING" },
     });
     const p2 = journal.append(reg.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-b",
       at: "2026-12-15T00:00:01.000Z",
       kind: "TASK",
@@ -266,7 +316,7 @@ describe("InMemoryJournal", () => {
 
     // Skipping directly from CREATED to AWAITING_APPROVAL must be rejected
     const skipRes = await journal.append(reg.value.taskId, 1, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-skip",
       at: "2026-12-15T00:00:01.000Z",
       kind: "TASK",
@@ -300,8 +350,8 @@ describe("InMemoryJournal", () => {
     const world = new MockWorldAdapter({ clock });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: world.control.verifyClosureProof,
+      observationProvenanceVerifier: world.control.verifyObservationProvenance,
     });
 
     const reg = await journal.register(
@@ -334,7 +384,7 @@ describe("InMemoryJournal", () => {
     const { executionId } = start.value;
 
     const toExec = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-exec",
       at: clock.now(),
       kind: "TASK",
@@ -344,11 +394,9 @@ describe("InMemoryJournal", () => {
     if (!toExec.ok) return;
     rev = toExec.value.revision;
 
-    // Two unresolved causes on world-q:
-    // Cause 1: op-unknown (WRITE_INTENT + WRITE_RESULT UNKNOWN)
-    // Cause 2: op-missing-result (WRITE_INTENT with NO WRITE_RESULT)
+    // Cause 1 via normal execution: op-unknown (WRITE_INTENT + WRITE_RESULT UNKNOWN)
     const i1 = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-intent-1",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -367,7 +415,7 @@ describe("InMemoryJournal", () => {
     rev = i1.value.revision;
 
     const r1 = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-result-1",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -382,9 +430,10 @@ describe("InMemoryJournal", () => {
     if (!r1.ok) return;
     rev = r1.value.revision;
 
-    const i2 = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
-      eventId: "q-intent-2",
+    // Attempting to append a 2nd WRITE_INTENT while quarantined MUST be blocked
+    const blockedSecond = await journal.append(taskId, rev, {
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: "q-intent-blocked",
       at: clock.now(),
       kind: "WRITE_INTENT",
       payload: {
@@ -397,13 +446,24 @@ describe("InMemoryJournal", () => {
         planHash,
       },
     });
-    expect(i2.ok).toBe(true);
-    if (!i2.ok) return;
-    rev = i2.value.revision;
+    expect(blockedSecond.ok).toBe(false);
+    if (!blockedSecond.ok) {
+      expect(blockedSecond.error.code).toBe("WORLD_QUARANTINED");
+    }
+
+    // Seed 2nd cause via test-only fixture helper without relaxing WRITE_INTENT guard
+    journal.control.seedQuarantinedWrite({
+      taskId,
+      worldId: "world-q",
+      executionId,
+      operationId: "op-missing-result",
+      position: { x: 1, y: 0, z: 0 },
+      state: "MISSING_RESULT",
+    });
 
     // Terminate the task as PARTIAL: unfinished list becomes empty, but quarantine stays!
     const term = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "q-partial",
       at: clock.now(),
       kind: "TASK",
@@ -465,111 +525,66 @@ describe("InMemoryJournal", () => {
       new AbortController().signal,
     );
 
-    // Pre-closure snapshot (taken BEFORE closeWrite)
-    const preSnap = await world.read(
+    // Pre-closure observation (taken BEFORE closeWrite)
+    const preObs = await readObservation(
+      journal,
+      world,
       "world-q",
       createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }),
-      new AbortController().signal,
     );
-    expect(preSnap.ok).toBe(true);
-    if (!preSnap.ok) return;
 
     // Close only 1 of 2 causes -> release must fail
     clock.advanceMs(2_000);
     const c1 = world.control.closeWrite("world-q", "op-unknown", "NOT_APPLIED");
+    expect((await journal.recordClosureVerified({ worldId: "world-q", closed: c1 })).ok).toBe(true);
+
     const partialRelease = await journal.releaseQuarantine({
       worldId: "world-q",
-      closed: [
-        {
-          operationId: "op-unknown",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-      ],
-      observations: [preSnap.value],
+      closed: [c1],
+      observations: [preObs],
     });
     expect(partialRelease.ok).toBe(false);
 
-    // Close 2nd cause, but submit pre-closure snapshot -> must fail!
+    // Close 2nd cause, record CLOSURE_VERIFIED, but submit pre-closure observation -> must fail!
     clock.advanceMs(2_000);
     const c2 = world.control.closeWrite("world-q", "op-missing-result", "NOT_APPLIED");
+    expect((await journal.recordClosureVerified({ worldId: "world-q", closed: c2 })).ok).toBe(true);
+
     const staleObsRelease = await journal.releaseQuarantine({
       worldId: "world-q",
-      closed: [
-        {
-          operationId: "op-unknown",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-        {
-          operationId: "op-missing-result",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c2.closureEvidence,
-        },
-      ],
-      observations: [preSnap.value],
+      closed: [c1, c2],
+      observations: [preObs],
     });
     expect(staleObsRelease.ok).toBe(false);
 
     // Post-closure observation covering ONLY (0,0,0) -> missing (1,0,0) -> must fail!
     clock.advanceMs(1_000);
-    const partialCoordSnap = await world.read(
+    const partialCoordObs = await readObservation(
+      journal,
+      world,
       "world-q",
       createTestRegion({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }),
-      new AbortController().signal,
     );
-    expect(partialCoordSnap.ok).toBe(true);
-    if (!partialCoordSnap.ok) return;
 
     const missingCoordRelease = await journal.releaseQuarantine({
       worldId: "world-q",
-      closed: [
-        {
-          operationId: "op-unknown",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-        {
-          operationId: "op-missing-result",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c2.closureEvidence,
-        },
-      ],
-      observations: [partialCoordSnap.value],
+      closed: [c1, c2],
+      observations: [partialCoordObs],
     });
     expect(missingCoordRelease.ok).toBe(false);
 
     // Post-closure observation covering ALL affected coordinates -> succeeds atomically!
-    const fullPostSnap = await world.read(
+    const fullPostObs = await readObservation(
+      journal,
+      world,
       "world-q",
       createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }),
-      new AbortController().signal,
     );
-    expect(fullPostSnap.ok).toBe(true);
-    if (!fullPostSnap.ok) return;
 
     const released = await journal.releaseQuarantine({
       worldId: "world-q",
-      closed: [
-        {
-          operationId: "op-unknown",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c1.closureEvidence,
-        },
-        {
-          operationId: "op-missing-result",
-          processing: "CLOSED",
-          outcome: "NOT_APPLIED",
-          closureEvidence: c2.closureEvidence,
-        },
-      ],
-      observations: [fullPostSnap.value],
+      closed: [c1, c2],
+      observations: [fullPostObs],
     });
     expect(released).toEqual({ ok: true, value: { released: true } });
     expect(await journal.listQuarantined("world-q")).toEqual({ ok: true, value: [] });

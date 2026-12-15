@@ -23,7 +23,6 @@ export {
   WORLD_KEY_PATTERN,
   WORLD_KEY_PREFIX,
   computeWorldKey,
-  createIsolatedTestLease,
   detectLinuxFilesystemType,
   isUnsupportedFilesystemType,
   parseMountInfoForPath,
@@ -59,7 +58,7 @@ export {
 } from "./framing.js";
 
 export {
-  EVENT_SCHEMA_VERSION_V1,
+  EVENT_SCHEMA_VERSION_V2,
   computeAppendContentDigest,
   computeCanonicalSha256,
   computeRegistrationInputDigest,
@@ -69,9 +68,12 @@ export {
   encodeCommitRecord,
   validateCommitPayload,
   type AppendCommitRecord,
+  type ClosureVerifiedCommitRecord,
   type RegisterCommitRecord,
+  type ReleaseQuarantineCommitRecord,
   type StartExecutionCommitRecord,
   type SupportedCommitRecord,
+  type TaskRevisionTransition,
 } from "./codec.js";
 
 export { createNodeStorageIo } from "./storage.js";
@@ -82,3 +84,18 @@ export {
   type FileJournalOptions,
   type FileJournalRouterOptions,
 } from "./file-journal.js";
+
+export {
+  recoverWorldOnRestart,
+  type RecoverWorldOnRestartInput,
+  type RestartRecoveryReport,
+} from "./restart.js";
+
+export {
+  DEFAULT_NORMAL_RETENTION_DAYS,
+  RETENTION_EXCLUSION_REASONS,
+  evaluateTaskRetention,
+  type EvaluateTaskRetentionInput,
+  type RetentionExclusionReason,
+  type TaskRetentionDecision,
+} from "./retention.js";

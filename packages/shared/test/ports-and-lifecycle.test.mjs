@@ -1,13 +1,20 @@
 import {
   APPENDABLE_JOURNAL_EVENT_KINDS,
+  BUILD_PLAN_SCHEMA_VERSION,
+  DESIGN_SCHEMA_VERSION,
+  EVIDENCE_CONTRACT_VERSION,
   JOURNAL_EVENT_KINDS,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   MODEL_WORLD_STATE_ENCODING,
   NON_TERMINAL_TASK_PHASES,
+  OPERATION_ID_VERSION,
   SCHEMA_VERSION,
+  SNAPSHOT_HASH_VERSION,
   TASK_PHASES,
   TASK_PHASE_TRANSITIONS,
   TERMINAL_TASK_PHASES,
   canTransitionTaskPhase,
+  computeSnapshotHash,
   doesApprovalMatchPlan,
   isAppendableJournalEventKind,
   isApproval,
@@ -20,7 +27,9 @@ import {
   isLlmGenerateDesignOutput,
   isModelWorldState,
   isNonTerminalTaskPhase,
+  isObservationReceipt,
   isReconciliation,
+  isRecordClosureVerifiedInput,
   isRecoveryGuard,
   isReleaseQuarantineInput,
   isRevision,
@@ -32,6 +41,7 @@ import {
   isTaskView,
   isTerminalTaskPhase,
   isTokenUsage,
+  isVerifiedObservation,
   isWorldCapabilities,
   isWorldGate,
   isWriteReceipt,
@@ -46,8 +56,10 @@ import {
   validateLlmGenerateDesignInput,
   validateLlmGenerateDesignOutput,
   validateModelWorldState,
+  validateObservationReceipt,
   validateOwnershipVerificationResult,
   validateReconciliation,
+  validateRecordClosureVerifiedInput,
   validateRecoveryExclusion,
   validateRecoveryGuard,
   validateReleaseQuarantineInput,
@@ -60,6 +72,7 @@ import {
   validateTaskRegistration,
   validateTaskView,
   validateTokenUsage,
+  validateVerifiedObservation,
   validateWorldCapabilities,
   validateWorldGate,
   validateWriteDispatchResult,
@@ -73,14 +86,20 @@ const region = {
   max: { x: 1, y: 0, z: 0 },
 };
 
+const snapshotCells = [
+  { position: { x: 0, y: 0, z: 0 }, block: "minecraft:air" },
+  { position: { x: 1, y: 0, z: 0 }, block: "minecraft:air" },
+];
+const snapshotHash = computeSnapshotHash({
+  worldId: "creative-main",
+  region,
+  cells: snapshotCells,
+});
 const snapshot = {
   worldId: "creative-main",
   region,
-  cells: [
-    { position: { x: 0, y: 0, z: 0 }, block: "minecraft:air" },
-    { position: { x: 1, y: 0, z: 0 }, block: "minecraft:air" },
-  ],
-  hash: "snap-hash-1",
+  cells: snapshotCells,
+  hash: snapshotHash,
   observedAt: "2026-12-15T01:00:00Z",
 };
 
@@ -90,7 +109,7 @@ const plan = {
   taskId: "task-1",
   worldId: "creative-main",
   region,
-  snapshotHash: "snap-hash-1",
+  snapshotHash,
   policyVersion: "policy-v1",
   target: [
     { position: { x: 0, y: 0, z: 0 }, block: "minecraft:stone" },
@@ -112,17 +131,39 @@ const approval = {
   planHash: "plan-hash-1",
   worldId: "creative-main",
   region,
-  snapshotHash: "snap-hash-1",
+  snapshotHash,
   policyVersion: "policy-v1",
   principalId: "local-user",
   expiresAt: "2026-12-15T01:05:00Z",
 };
 
 const closedWrite = {
+  evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+  worldId: "creative-main",
   operationId: "task-1:op-0",
   processing: "CLOSED",
   outcome: "UNKNOWN",
   closureEvidence: "server-closed-ref-1",
+  closedAt: "2026-12-15T01:00:00Z",
+  causalSeq: 5,
+};
+
+const observationReceipt = {
+  evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+  observationId: "obs-1",
+  worldId: "creative-main",
+  region,
+  snapshotHash,
+  startedAt: "2026-12-15T01:00:00Z",
+  observedAt: "2026-12-15T01:00:00Z",
+  startedAfterCommitSeq: 3,
+  adapterProvenance: "mock-prov-v2:verified",
+  causalSeq: 6,
+};
+
+const verifiedObservation = {
+  snapshot,
+  receipt: observationReceipt,
 };
 
 describe("TaskPhase lifecycle and transitions", () => {
@@ -268,15 +309,26 @@ describe("WorldPort boundary contracts and write result combinations", () => {
     }
   });
 
-  it("validates ClosedWrite and WriteResolution and rejects inconsistent processing/outcome", () => {
+  it("validates ClosedWrite v2, ObservationReceipt, VerifiedObservation, and WriteResolution strictly", () => {
+    expect(SCHEMA_VERSION).toBe("1");
+    expect(DESIGN_SCHEMA_VERSION).toBe("1");
+    expect(BUILD_PLAN_SCHEMA_VERSION).toBe("1");
+    expect(SNAPSHOT_HASH_VERSION).toBe("1");
+    expect(OPERATION_ID_VERSION).toBe("1");
+    expect(EVIDENCE_CONTRACT_VERSION).toBe("2");
+    expect(JOURNAL_EVENT_SCHEMA_VERSION).toBe("2");
+
     expect(isClosedWrite(closedWrite)).toBe(true);
     expect(isWriteResolution(closedWrite)).toBe(true);
     expect(
       isWriteResolution({
+        evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+        worldId: "creative-main",
         operationId: "op-1",
         processing: "CLOSED",
         outcome: "APPLIED",
         closureEvidence: "close-1",
+        closedAt: "2026-12-15T01:00:00Z",
         ownershipEvidence: "own-1",
       }),
     ).toBe(true);
@@ -288,14 +340,14 @@ describe("WorldPort boundary contracts and write result combinations", () => {
     ).toBe(true);
 
     const invalidResolutions = [
-      { operationId: "op-1", processing: "CLOSED", outcome: "APPLIED" },
-      {
-        operationId: "op-1",
-        processing: "CLOSED",
-        outcome: "NOT_APPLIED",
-        closureEvidence: "close-1",
-        ownershipEvidence: "own-1",
-      },
+      // Missing v2 required fields (legacy v1 ClosedWrite must NOT be silently promoted)
+      { operationId: "op-1", processing: "CLOSED", outcome: "APPLIED", closureEvidence: "close-1" },
+      { ...closedWrite, evidenceVersion: "1" },
+      { ...closedWrite, worldId: "" },
+      { ...closedWrite, closedAt: "not-utc" },
+      { ...closedWrite, causalSeq: 0 },
+      { ...closedWrite, outcome: "NOT_APPLIED", ownershipEvidence: "own-1" },
+      { ...closedWrite, unknownExtra: true },
       { operationId: "op-1", processing: "PENDING", outcome: "APPLIED" },
       { operationId: "op-1", processing: "UNKNOWN", outcome: "NOT_APPLIED" },
       {
@@ -317,6 +369,38 @@ describe("WorldPort boundary contracts and write result combinations", () => {
     }
     expect(
       validateClosedWrite({ operationId: "op-1", processing: "PENDING", outcome: "UNKNOWN" }).ok,
+    ).toBe(false);
+
+    // ObservationReceipt & VerifiedObservation checks
+    expect(isObservationReceipt(observationReceipt)).toBe(true);
+    expect(isVerifiedObservation(verifiedObservation)).toBe(true);
+    expect(validateObservationReceipt({ ...observationReceipt, evidenceVersion: "1" }).ok).toBe(
+      false,
+    );
+    expect(
+      validateObservationReceipt({ ...observationReceipt, startedAfterCommitSeq: -1 }).ok,
+    ).toBe(false);
+    expect(
+      validateObservationReceipt({
+        ...observationReceipt,
+        startedAt: "2026-12-15T02:00:00Z",
+        observedAt: "2026-12-15T01:00:00Z",
+      }).ok,
+    ).toBe(false);
+    expect(validateObservationReceipt({ ...observationReceipt, adapterProvenance: "" }).ok).toBe(
+      false,
+    );
+    expect(
+      validateVerifiedObservation({
+        snapshot: { ...snapshot, hash: "0".repeat(64) },
+        receipt: { ...observationReceipt, snapshotHash: "0".repeat(64) },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateVerifiedObservation({
+        snapshot,
+        receipt: { ...observationReceipt, worldId: "other-world" },
+      }).ok,
     ).toBe(false);
   });
 });
@@ -578,10 +662,19 @@ describe("JournalPort contracts and bypass prevention", () => {
     expect(validateStartExecutionInput({ ...startInput, expectedRevision: 0 }).ok).toBe(false);
     expect(validateStartExecutionInput({ ...startInput, approvalId: "" }).ok).toBe(false);
 
+    const closureInput = { worldId: "creative-main", closed: closedWrite };
+    expect(isRecordClosureVerifiedInput(closureInput)).toBe(true);
+    expect(
+      validateRecordClosureVerifiedInput({
+        worldId: "other-world",
+        closed: closedWrite,
+      }).ok,
+    ).toBe(false);
+
     const releaseInput = {
       worldId: "creative-main",
       closed: [closedWrite],
-      observations: [snapshot],
+      observations: [verifiedObservation],
     };
     expect(isReleaseQuarantineInput(releaseInput)).toBe(true);
     expect(validateReleaseQuarantineInput({ ...releaseInput, closed: [] }).ok).toBe(false);
@@ -589,22 +682,47 @@ describe("JournalPort contracts and bypass prevention", () => {
     expect(
       validateReleaseQuarantineInput({
         ...releaseInput,
-        observations: [{ ...snapshot, worldId: "other-world" }],
+        closed: [{ ...closedWrite, worldId: "other-world" }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateReleaseQuarantineInput({
+        ...releaseInput,
+        observations: [
+          {
+            snapshot: {
+              ...snapshot,
+              worldId: "other-world",
+              hash: computeSnapshotHash({ worldId: "other-world", region, cells: snapshotCells }),
+            },
+            receipt: {
+              ...observationReceipt,
+              worldId: "other-world",
+              snapshotHash: computeSnapshotHash({
+                worldId: "other-world",
+                region,
+                cells: snapshotCells,
+              }),
+            },
+          },
+        ],
       }).ok,
     ).toBe(false);
   });
 
-  it("blocks EXECUTION_STARTED, WORLD_GATE, REGISTERED, and REVALIDATING via general append", () => {
-    expect(JOURNAL_EVENT_KINDS).toHaveLength(9);
+  it("blocks EXECUTION_STARTED, CLOSURE_VERIFIED, WORLD_GATE, REGISTERED, REVALIDATING, and v1 events via general append", () => {
+    expect(JOURNAL_EVENT_KINDS).toHaveLength(10);
     expect(APPENDABLE_JOURNAL_EVENT_KINDS).toHaveLength(7);
     expect(isJournalEventKind("EXECUTION_STARTED")).toBe(true);
+    expect(isJournalEventKind("CLOSURE_VERIFIED")).toBe(true);
     expect(isJournalEventKind("WORLD_GATE")).toBe(true);
     expect(isAppendableJournalEventKind("EXECUTION_STARTED")).toBe(false);
+    expect(isAppendableJournalEventKind("CLOSURE_VERIFIED")).toBe(false);
     expect(isAppendableJournalEventKind("WORLD_GATE")).toBe(false);
 
     const bypassAttempts = [
       {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-1",
         at: "2026-12-15T01:01:00Z",
         kind: "EXECUTION_STARTED",
@@ -619,7 +737,19 @@ describe("JournalPort contracts and bypass prevention", () => {
         },
       },
       {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: "ev-bypass-closure",
+        at: "2026-12-15T01:01:00Z",
+        kind: "CLOSURE_VERIFIED",
+        payload: {
+          worldId: "creative-main",
+          operationId: "task-1:op-0",
+          closureCommitSeq: 2,
+          closed: closedWrite,
+        },
+      },
+      {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-2",
         at: "2026-12-15T01:01:00Z",
         kind: "WORLD_GATE",
@@ -627,11 +757,11 @@ describe("JournalPort contracts and bypass prevention", () => {
           action: "RELEASED",
           worldId: "creative-main",
           closed: [closedWrite],
-          observations: [snapshot],
+          observations: [verifiedObservation],
         },
       },
       {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-3",
         at: "2026-12-15T01:01:00Z",
         kind: "TASK",
@@ -642,7 +772,7 @@ describe("JournalPort contracts and bypass prevention", () => {
         },
       },
       {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-4",
         at: "2026-12-15T01:01:00Z",
         kind: "TASK",
@@ -657,7 +787,7 @@ describe("JournalPort contracts and bypass prevention", () => {
         },
       },
       {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-5",
         at: "2026-12-15T01:01:00Z",
         kind: "TASK",
@@ -667,9 +797,21 @@ describe("JournalPort contracts and bypass prevention", () => {
           toPhase: "AWAITING_APPROVAL",
         },
       },
-      // Caller cannot supply sequence or taskId in JournalAppend
+      // Legacy v1 schemaVersion on JournalAppend must be rejected
       {
         schemaVersion: SCHEMA_VERSION,
+        eventId: "ev-legacy-v1",
+        at: "2026-12-15T01:01:00Z",
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: "CREATED",
+          toPhase: "OBSERVING",
+        },
+      },
+      // Caller cannot supply sequence or taskId in JournalAppend
+      {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-bypass-6",
         taskId: "task-1",
         sequence: 99,
@@ -694,7 +836,7 @@ describe("JournalPort contracts and bypass prevention", () => {
 
   it("validates appendable WRITE_INTENT and all four WRITE_RESULT outcomes strictly", () => {
     const writeIntent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-intent-1",
       at: "2026-12-15T01:01:01Z",
       kind: "WRITE_INTENT",
@@ -724,7 +866,7 @@ describe("JournalPort contracts and bypass prevention", () => {
     for (const payload of validResults) {
       expect(
         isJournalAppend({
-          schemaVersion: SCHEMA_VERSION,
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
           eventId: `ev-${payload.operationId}`,
           at: "2026-12-15T01:01:02Z",
           kind: "WRITE_RESULT",
@@ -754,7 +896,7 @@ describe("JournalPort contracts and bypass prevention", () => {
     for (const payload of invalidResults) {
       expect(
         validateJournalAppend({
-          schemaVersion: SCHEMA_VERSION,
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
           eventId: "ev-bad-result",
           at: "2026-12-15T01:01:02Z",
           kind: "WRITE_RESULT",
@@ -764,9 +906,9 @@ describe("JournalPort contracts and bypass prevention", () => {
     }
   });
 
-  it("validates stored JournalEvent including REGISTERED, EXECUTION_STARTED, and WORLD_GATE", () => {
+  it("validates stored JournalEvent v2 including REGISTERED, EXECUTION_STARTED, CLOSURE_VERIFIED, and WORLD_GATE", () => {
     const registeredEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-1",
       taskId: "task-1",
       sequence: 1,
@@ -783,7 +925,7 @@ describe("JournalPort contracts and bypass prevention", () => {
       },
     };
     const startedEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-2",
       taskId: "task-1",
       sequence: 2,
@@ -799,8 +941,22 @@ describe("JournalPort contracts and bypass prevention", () => {
         phase: "REVALIDATING",
       },
     };
+    const closureVerifiedEvent = {
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: "ev-3a",
+      taskId: "task-1",
+      sequence: 3,
+      at: "2026-12-15T01:01:05Z",
+      kind: "CLOSURE_VERIFIED",
+      payload: {
+        worldId: "creative-main",
+        operationId: "task-1:op-0",
+        closureCommitSeq: 3,
+        closed: closedWrite,
+      },
+    };
     const gateQuarantinedEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-3",
       taskId: "task-1",
       sequence: 3,
@@ -814,7 +970,7 @@ describe("JournalPort contracts and bypass prevention", () => {
       },
     };
     const gateReleasedEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "ev-4",
       taskId: "task-1",
       sequence: 4,
@@ -824,16 +980,20 @@ describe("JournalPort contracts and bypass prevention", () => {
         action: "RELEASED",
         worldId: "creative-main",
         closed: [closedWrite],
-        observations: [snapshot],
+        observations: [verifiedObservation],
       },
     };
 
     expect(isJournalEvent(registeredEvent)).toBe(true);
     expect(isJournalEvent(startedEvent)).toBe(true);
+    expect(isJournalEvent(closureVerifiedEvent)).toBe(true);
     expect(isJournalEvent(gateQuarantinedEvent)).toBe(true);
     expect(isJournalEvent(gateReleasedEvent)).toBe(true);
 
-    // Invalid JournalEvents
+    // Invalid JournalEvents (including legacy schemaVersion "1")
+    expect(validateJournalEvent({ ...registeredEvent, schemaVersion: SCHEMA_VERSION }).ok).toBe(
+      false,
+    );
     expect(validateJournalEvent({ ...registeredEvent, sequence: 0 }).ok).toBe(false);
     expect(validateJournalEvent({ ...registeredEvent, taskId: "" }).ok).toBe(false);
     expect(validateJournalEvent({ ...startedEvent, at: "not-utc" }).ok).toBe(false);
@@ -845,7 +1005,7 @@ describe("JournalPort contracts and bypass prevention", () => {
     ).toBe(false);
     expect(
       validateJournalEvent({
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: "ev-plan-mismatch",
         taskId: "task-other",
         sequence: 5,

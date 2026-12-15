@@ -179,17 +179,13 @@ describe("MockWorldAdapter", () => {
       expect(closedRes.value.processing).toBe("CLOSED");
       if (closedRes.value.processing === "CLOSED") {
         expect(closedRes.value.outcome).toBe("APPLIED");
+        expect(closedRes.value.worldId).toBe("world-a");
+        expect(closedRes.value.closedAt).toBe(closed.closedAt);
         expect(closedRes.value.closureEvidence).toBe(closed.closureEvidence);
-        expect(
-          world.control.verifyClosureEvidence(
-            "world-a",
-            "op-delayed",
-            closedRes.value.closureEvidence,
-          ),
-        ).toEqual({
+        expect(world.control.verifyClosureProof(closedRes.value)).toEqual({
           valid: true,
           closedAt: closed.closedAt,
-          closedSeq: closed.closedSeq,
+          ...(closed.causalSeq !== undefined ? { causalSeq: closed.causalSeq } : {}),
           worldId: "world-a",
           operationId: "op-delayed",
         });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  SCHEMA_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   canTransitionTaskPhase,
   computeSnapshotHash,
   doesApprovalMatchPlan,
@@ -9,7 +9,9 @@ import {
   isNonTerminalTaskPhase,
   isPositionInRegion,
   ok,
+  positionKey,
   validateJournalAppend,
+  validateRecordClosureVerifiedInput,
   validateReleaseQuarantineInput,
   validateRevision,
   validateStartExecutionInput,
@@ -17,10 +19,15 @@ import {
   type AppendEventResult,
   type Approval,
   type BuildPlan,
+  type ClosedWrite,
+  type ClosureProofVerifier,
   type JournalAppend,
   type JournalEvent,
   type JournalPort,
+  type ObservationProvenanceVerifier,
   type QuarantinedWriteRef,
+  type RecordClosureVerifiedInput,
+  type RecordClosureVerifiedResult,
   type RegisterTaskResult,
   type ReleaseQuarantineInput,
   type ReleaseQuarantineResult,
@@ -30,23 +37,32 @@ import {
   type TaskPhase,
   type TaskRegistration,
   type Vec3,
+  type VerifiedObservation,
 } from "@voxelmind/shared";
 import { createTestClock, type SignalGate, type TestClock } from "./clock.js";
 import { cloneVec3 } from "./fixtures/index.js";
-import { type ClosureEvidenceVerifier, type ObservationVerifier } from "./mock-world.js";
 
 export type JournalCommitFault = "FAIL_BEFORE_COMMIT" | "FAIL_AFTER_COMMIT_LOST_RESPONSE";
 
 export interface InMemoryJournalOptions {
   readonly clock?: TestClock;
-  readonly closureEvidenceVerifier?: ClosureEvidenceVerifier;
-  readonly observationVerifier?: ObservationVerifier;
+  readonly closureProofVerifier?: ClosureProofVerifier;
+  readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
 }
+
+export type SeedQuarantinedWriteInput = Readonly<{
+  taskId: string;
+  worldId: string;
+  executionId: string;
+  operationId: string;
+  position: Vec3;
+  state: "MISSING_RESULT" | "UNKNOWN";
+}>;
 
 export interface InMemoryJournalControl {
   readonly clock: TestClock;
-  setClosureEvidenceVerifier(verifier: ClosureEvidenceVerifier | undefined): void;
-  setObservationVerifier(verifier: ObservationVerifier | undefined): void;
+  setClosureProofVerifier(verifier: ClosureProofVerifier | undefined): void;
+  setObservationProvenanceVerifier(verifier: ObservationProvenanceVerifier | undefined): void;
   injectNextRegisterFailure(fault: JournalCommitFault | undefined): void;
   injectNextStartExecutionFailure(fault: JournalCommitFault | undefined): void;
   setBeforeAppendGate(gate: SignalGate | undefined): void;
@@ -54,6 +70,11 @@ export interface InMemoryJournalControl {
   isApprovalConsumed(taskId: string, approvalId: string): boolean;
   getTaskPhase(taskId: string): TaskPhase | undefined;
   getTaskRevision(taskId: string): number | undefined;
+  /**
+   * Test-only fixture helper for multi-cause quarantine scenarios (ADR-0008 / AT-10 Scenario D)
+   * without weakening the production WRITE_INTENT quarantine guard.
+   */
+  seedQuarantinedWrite(input: SeedQuarantinedWriteInput): void;
 }
 
 interface StoredApproval {
@@ -97,12 +118,21 @@ interface RegistrationEntry {
   readonly inputDigest: string;
 }
 
+interface VerifiedClosureRecord {
+  readonly closureCommitSeq: number;
+  readonly closed: ClosedWrite;
+  readonly closedDigest: string;
+  readonly revision: number;
+  readonly sequence: number;
+}
+
 interface QuarantinedCause {
   readonly worldId: string;
   readonly taskId: string;
   readonly operationId: string;
   readonly position: Vec3;
   state: "MISSING_RESULT" | "UNKNOWN";
+  verifiedClosure?: VerifiedClosureRecord;
 }
 
 function canonicalStringify(value: unknown): string {
@@ -130,16 +160,25 @@ function worldOpKey(worldId: string, operationId: string): string {
   return `${worldId}\u0000${operationId}`;
 }
 
+function observationCoversPosition(obs: VerifiedObservation, position: Vec3): boolean {
+  if (!isPositionInRegion(position, obs.snapshot.region)) {
+    return false;
+  }
+  const targetKey = positionKey(position);
+  return obs.snapshot.cells.some((cell) => positionKey(cell.position) === targetKey);
+}
+
 export class InMemoryJournal implements JournalPort {
   readonly control: InMemoryJournalControl;
 
   private readonly clock: TestClock;
-  private closureEvidenceVerifier: ClosureEvidenceVerifier | undefined;
-  private observationVerifier: ObservationVerifier | undefined;
+  private closureProofVerifier: ClosureProofVerifier | undefined;
+  private observationProvenanceVerifier: ObservationProvenanceVerifier | undefined;
   private readonly tasks = new Map<string, StoredTask>();
   private readonly registrations = new Map<string, RegistrationEntry>();
   private readonly issuedWorldOperationIds = new Set<string>();
   private readonly quarantinedCauses = new Map<string, QuarantinedCause>();
+  private readonly worldCommitSeq = new Map<string, number>();
   private nextRegisterFailure: JournalCommitFault | undefined;
   private nextStartExecutionFailure: JournalCommitFault | undefined;
   private beforeAppendGate: SignalGate | undefined;
@@ -150,16 +189,16 @@ export class InMemoryJournal implements JournalPort {
 
   constructor(options: InMemoryJournalOptions = {}) {
     this.clock = options.clock ?? createTestClock();
-    this.closureEvidenceVerifier = options.closureEvidenceVerifier;
-    this.observationVerifier = options.observationVerifier;
+    this.closureProofVerifier = options.closureProofVerifier;
+    this.observationProvenanceVerifier = options.observationProvenanceVerifier;
 
     this.control = {
       clock: this.clock,
-      setClosureEvidenceVerifier: (verifier) => {
-        this.closureEvidenceVerifier = verifier;
+      setClosureProofVerifier: (verifier) => {
+        this.closureProofVerifier = verifier;
       },
-      setObservationVerifier: (verifier) => {
-        this.observationVerifier = verifier;
+      setObservationProvenanceVerifier: (verifier) => {
+        this.observationProvenanceVerifier = verifier;
       },
       injectNextRegisterFailure: (fault) => {
         this.nextRegisterFailure = fault;
@@ -179,7 +218,39 @@ export class InMemoryJournal implements JournalPort {
       },
       getTaskPhase: (taskId) => this.tasks.get(taskId)?.phase,
       getTaskRevision: (taskId) => this.tasks.get(taskId)?.revision,
+      seedQuarantinedWrite: (input) => {
+        const task = this.tasks.get(input.taskId);
+        if (task === undefined || task.worldId !== input.worldId) {
+          throw new Error(
+            `Cannot seed quarantined write: task "${input.taskId}" does not belong to world "${input.worldId}"`,
+          );
+        }
+        const key = worldOpKey(input.worldId, input.operationId);
+        const pos = cloneVec3(input.position);
+        this.issuedWorldOperationIds.add(key);
+        task.intents.set(input.operationId, {
+          worldId: input.worldId,
+          executionId: input.executionId,
+          operationId: input.operationId,
+          position: pos,
+          hasResult: input.state === "UNKNOWN",
+        });
+        this.quarantinedCauses.set(key, {
+          worldId: input.worldId,
+          taskId: input.taskId,
+          operationId: input.operationId,
+          position: pos,
+          state: input.state,
+        });
+      },
     };
+  }
+
+  async getCommitSeq(worldId: string): Promise<Result<number>> {
+    if (!isNonEmptyId(worldId)) {
+      return errFrom("INVALID_INPUT", "worldId must be a non-empty ID");
+    }
+    return ok(this.worldCommitSeq.get(worldId) ?? 0);
   }
 
   async register(
@@ -263,12 +334,13 @@ export class InMemoryJournal implements JournalPort {
     // Synchronous atomic commit
     this.taskCounter += 1;
     this.internalEventCounter += 1;
+    this.bumpWorldCommitSeq(worldId);
     const taskId = `task-${this.taskCounter}`;
     const eventId = `reg-${this.internalEventCounter}`;
     const at = this.clock.now();
 
     const registeredEvent: JournalEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId,
       taskId,
       sequence: 1,
@@ -378,6 +450,7 @@ export class InMemoryJournal implements JournalPort {
     }
 
     // Synchronous atomic commit
+    this.bumpWorldCommitSeq(task.worldId);
     const nextSequence = task.sequence + 1;
     const nextRevision = task.revision + 1;
 
@@ -485,7 +558,8 @@ export class InMemoryJournal implements JournalPort {
       return errFrom("JOURNAL_ERROR", "Simulated startExecution failure before commit", true);
     }
 
-    // Synchronous atomic commit: consume approval + allocate executionId + record EXECUTION_STARTED + REVALIDATING + revision++
+    // Synchronous atomic commit
+    this.bumpWorldCommitSeq(task.worldId);
     this.executionCounter += 1;
     this.internalEventCounter += 1;
     const executionId = `exec-${this.executionCounter}`;
@@ -495,7 +569,7 @@ export class InMemoryJournal implements JournalPort {
     const nextRevision = task.revision + 1;
 
     const startedEvent: JournalEvent = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId,
       taskId: task.taskId,
       sequence: nextSequence,
@@ -529,6 +603,118 @@ export class InMemoryJournal implements JournalPort {
     }
 
     return ok({ executionId, revision: nextRevision });
+  }
+
+  async recordClosureVerified(
+    input: RecordClosureVerifiedInput,
+  ): Promise<Result<RecordClosureVerifiedResult>> {
+    const inputCheck = validateRecordClosureVerifiedInput(input);
+    if (!inputCheck.ok) {
+      return inputCheck;
+    }
+    const validInput = inputCheck.value;
+
+    if (this.closureProofVerifier === undefined) {
+      return errFrom(
+        "FORBIDDEN",
+        "Cannot record closure verification without a trusted ClosureProofVerifier",
+      );
+    }
+
+    const key = worldOpKey(validInput.worldId, validInput.closed.operationId);
+    const cause = this.quarantinedCauses.get(key);
+    if (cause === undefined) {
+      return errFrom(
+        "INVALID_INPUT",
+        `Operation "${validInput.closed.operationId}" on world "${validInput.worldId}" is not an active quarantine cause`,
+      );
+    }
+
+    const task = this.tasks.get(cause.taskId);
+    if (task === undefined || task.worldId !== validInput.worldId) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `Owning task "${cause.taskId}" for quarantined operation "${validInput.closed.operationId}" not found on world "${validInput.worldId}"`,
+      );
+    }
+
+    const verification = this.closureProofVerifier(validInput.closed);
+    if (
+      !verification.valid ||
+      verification.worldId !== validInput.worldId ||
+      verification.operationId !== validInput.closed.operationId ||
+      verification.closedAt !== validInput.closed.closedAt ||
+      (validInput.closed.causalSeq !== undefined &&
+        verification.causalSeq !== validInput.closed.causalSeq)
+    ) {
+      return errFrom(
+        "FORBIDDEN",
+        `Closure proof for operation "${validInput.closed.operationId}" on world "${validInput.worldId}" failed verification`,
+      );
+    }
+
+    const closedDigest = sha256Digest(validInput.closed);
+    if (cause.verifiedClosure !== undefined) {
+      if (cause.verifiedClosure.closedDigest === closedDigest) {
+        return ok({
+          closureCommitSeq: cause.verifiedClosure.closureCommitSeq,
+          taskId: task.taskId,
+          operationId: validInput.closed.operationId,
+          revision: cause.verifiedClosure.revision,
+          sequence: cause.verifiedClosure.sequence,
+        });
+      }
+      return errFrom(
+        "JOURNAL_ERROR",
+        `Conflicting CLOSURE_VERIFIED evidence already recorded for operation "${validInput.closed.operationId}"`,
+      );
+    }
+
+    const closureCommitSeq = this.bumpWorldCommitSeq(validInput.worldId);
+    this.internalEventCounter += 1;
+    const eventId = `closure-${this.internalEventCounter}`;
+    const nextSequence = task.sequence + 1;
+    const nextRevision = task.revision + 1;
+    const at = this.clock.now();
+
+    const closureEvent: JournalEvent = {
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId,
+      taskId: task.taskId,
+      sequence: nextSequence,
+      at,
+      kind: "CLOSURE_VERIFIED",
+      payload: {
+        worldId: validInput.worldId,
+        operationId: validInput.closed.operationId,
+        closureCommitSeq,
+        closed: structuredClone(validInput.closed),
+      },
+    };
+
+    cause.verifiedClosure = {
+      closureCommitSeq,
+      closed: structuredClone(validInput.closed),
+      closedDigest,
+      revision: nextRevision,
+      sequence: nextSequence,
+    };
+    task.sequence = nextSequence;
+    task.revision = nextRevision;
+    task.events.push(structuredClone(closureEvent));
+    task.eventIdIndex.set(eventId, {
+      digest: sha256Digest(closureEvent.payload),
+      revision: nextRevision,
+      sequence: nextSequence,
+    });
+
+    return ok({
+      closureCommitSeq,
+      taskId: task.taskId,
+      operationId: validInput.closed.operationId,
+      revision: nextRevision,
+      sequence: nextSequence,
+    });
   }
 
   async listUnfinished(worldId: string): Promise<Result<readonly string[]>> {
@@ -569,113 +755,134 @@ export class InMemoryJournal implements JournalPort {
       return errFrom("INVALID_INPUT", `World "${validInput.worldId}" has no quarantine causes`);
     }
 
-    if (this.closureEvidenceVerifier === undefined) {
+    if (this.closureProofVerifier === undefined) {
       return errFrom(
         "FORBIDDEN",
-        "Cannot release quarantine without a trusted closure evidence verifier",
+        "Cannot release quarantine without a trusted ClosureProofVerifier",
       );
     }
 
-    if (this.observationVerifier === undefined) {
+    if (this.observationProvenanceVerifier === undefined) {
       return errFrom(
         "FORBIDDEN",
-        "Cannot release quarantine without a trusted observation verifier",
+        "Cannot release quarantine without a trusted ObservationProvenanceVerifier",
       );
     }
 
-    const closedByOpId = new Map(validInput.closed.map((cw) => [cw.operationId, cw]));
+    const currentCommitSeq = this.worldCommitSeq.get(validInput.worldId) ?? 0;
 
-    // Verify all submitted closure evidence via trusted adapter registry
-    const verifiedClosures = new Map<
-      string,
-      Readonly<{ closedAtMs: number; closedSeq?: number }>
-    >();
+    // Validate all submitted ClosedWrite entries belong to this world and pass proof verification
+    const closedByOpId = new Map<string, ClosedWrite>();
     for (const cw of validInput.closed) {
-      const verification = this.closureEvidenceVerifier(
-        validInput.worldId,
-        cw.operationId,
-        cw.closureEvidence,
-      );
-      if (!verification.valid) {
+      if (cw.worldId !== validInput.worldId) {
         return errFrom(
           "FORBIDDEN",
-          `Closure evidence for operation "${cw.operationId}" on world "${validInput.worldId}" could not be verified`,
+          `ClosedWrite for operation "${cw.operationId}" belongs to world "${cw.worldId}", not "${validInput.worldId}"`,
         );
       }
-      verifiedClosures.set(cw.operationId, {
-        closedAtMs: Date.parse(verification.closedAt),
-        ...(verification.closedSeq !== undefined ? { closedSeq: verification.closedSeq } : {}),
-      });
+      const verification = this.closureProofVerifier(cw);
+      if (
+        !verification.valid ||
+        verification.worldId !== validInput.worldId ||
+        verification.operationId !== cw.operationId ||
+        verification.closedAt !== cw.closedAt ||
+        (cw.causalSeq !== undefined && verification.causalSeq !== cw.causalSeq)
+      ) {
+        return errFrom(
+          "FORBIDDEN",
+          `Closure proof for operation "${cw.operationId}" on world "${validInput.worldId}" could not be verified`,
+        );
+      }
+      closedByOpId.set(cw.operationId, cw);
     }
 
-    // Verify every submitted observation against trusted adapter origin AND canonical SHA-256 integrity
-    const verifiedObservations: Readonly<{
-      worldId: string;
-      region: ReleaseQuarantineInput["observations"][number]["region"];
-      observedAtMs: number;
-      observedSeq?: number;
-    }>[] = [];
-
-    for (let i = 0; i < input.observations.length; i += 1) {
-      const rawObservation = input.observations[i];
-      const validObservation = validInput.observations[i];
-      if (rawObservation === undefined || validObservation === undefined) {
+    // Validate every submitted VerifiedObservation (worldId, SHA-256 integrity, adapterProvenance, commitSeq bound)
+    const verifiedObservations: VerifiedObservation[] = [];
+    for (let i = 0; i < validInput.observations.length; i += 1) {
+      const obs = validInput.observations[i];
+      if (obs === undefined) {
         return errFrom("INVALID_INPUT", `observations[${i}] is missing`);
       }
-
-      const obsVerification = this.observationVerifier(rawObservation);
-      if (!obsVerification.valid || obsVerification.worldId !== validInput.worldId) {
+      if (
+        obs.snapshot.worldId !== validInput.worldId ||
+        obs.receipt.worldId !== validInput.worldId
+      ) {
         return errFrom(
           "FORBIDDEN",
-          `observations[${i}] could not be verified as a genuine observation for world "${validInput.worldId}"`,
+          `observations[${i}] belongs to world "${obs.receipt.worldId}", not "${validInput.worldId}"`,
         );
       }
-
-      if (computeSnapshotHash(validObservation) !== validObservation.hash) {
+      const recomputedHash = computeSnapshotHash(obs.snapshot);
+      if (recomputedHash !== obs.snapshot.hash || recomputedHash !== obs.receipt.snapshotHash) {
         return errFrom(
-          "INVALID_INPUT",
-          `observations[${i}].hash does not match canonical SHA-256 snapshot digest`,
+          "FORBIDDEN",
+          `observations[${i}] snapshot hash does not match canonical SHA-256 digest`,
         );
       }
-
-      verifiedObservations.push({
-        worldId: obsVerification.worldId,
-        region: obsVerification.region,
-        observedAtMs: Date.parse(obsVerification.observedAt),
-        ...(obsVerification.observedSeq !== undefined
-          ? { observedSeq: obsVerification.observedSeq }
-          : {}),
-      });
+      if (obs.receipt.startedAfterCommitSeq > currentCommitSeq) {
+        return errFrom(
+          "FORBIDDEN",
+          `observations[${i}].receipt.startedAfterCommitSeq (${obs.receipt.startedAfterCommitSeq}) exceeds current world commitSeq (${currentCommitSeq})`,
+        );
+      }
+      const provenance = this.observationProvenanceVerifier(obs.receipt);
+      if (
+        !provenance.valid ||
+        provenance.worldId !== validInput.worldId ||
+        provenance.observationId !== obs.receipt.observationId ||
+        (obs.receipt.causalSeq !== undefined && provenance.causalSeq !== obs.receipt.causalSeq)
+      ) {
+        return errFrom(
+          "FORBIDDEN",
+          `observations[${i}] failed trusted adapter provenance verification`,
+        );
+      }
+      verifiedObservations.push(obs);
     }
 
+    // Verify all 9 ADR-0008 conditions for every quarantined cause
     for (const cause of causes) {
-      const cw = closedByOpId.get(cause.operationId);
-      if (cw === undefined) {
+      const submittedClosed = closedByOpId.get(cause.operationId);
+      if (submittedClosed === undefined) {
         return errFrom(
           "INVALID_INPUT",
-          `Missing closure evidence for quarantined operation "${cause.operationId}"`,
+          `Missing ClosedWrite for quarantined operation "${cause.operationId}"`,
         );
       }
-      const closure = verifiedClosures.get(cause.operationId);
-      if (closure === undefined) {
+      if (cause.verifiedClosure === undefined) {
+        return errFrom(
+          "INVALID_INPUT",
+          `Quarantined operation "${cause.operationId}" has no prior persisted CLOSURE_VERIFIED record`,
+        );
+      }
+      if (sha256Digest(submittedClosed) !== cause.verifiedClosure.closedDigest) {
         return errFrom(
           "FORBIDDEN",
-          `Unverified closure metadata for operation "${cause.operationId}"`,
+          `Submitted ClosedWrite for operation "${cause.operationId}" does not match persisted CLOSURE_VERIFIED record`,
         );
       }
 
-      const hasPostClosureObservation = verifiedObservations.some((obs) => {
-        if (obs.worldId !== validInput.worldId || !isPositionInRegion(cause.position, obs.region)) {
+      const closureCommitSeq = cause.verifiedClosure.closureCommitSeq;
+      const closureCausalSeq = cause.verifiedClosure.closed.causalSeq;
+
+      const hasValidPostClosureObservation = verifiedObservations.some((obs) => {
+        if (!observationCoversPosition(obs, cause.position)) {
           return false;
         }
-        // Prefer deterministic adapter event sequence when both closure and observation carry it
-        if (obs.observedSeq !== undefined && closure.closedSeq !== undefined) {
-          return obs.observedSeq > closure.closedSeq && obs.observedAtMs >= closure.closedAtMs;
+        // Mandatory journal causal ordering: read MUST have started at or after CLOSURE_VERIFIED commitSeq
+        if (obs.receipt.startedAfterCommitSeq < closureCommitSeq) {
+          return false;
         }
-        // Conservative timestamp-only fallback: strictly greater than closedAt (same-ms cannot prove order)
-        return obs.observedAtMs > closure.closedAtMs;
+        // If adapter emits causalSeq on both closure and observation, require strictly greater causalSeq
+        if (closureCausalSeq !== undefined && obs.receipt.causalSeq !== undefined) {
+          if (obs.receipt.causalSeq <= closureCausalSeq) {
+            return false;
+          }
+        }
+        return true;
       });
-      if (!hasPostClosureObservation) {
+
+      if (!hasValidPostClosureObservation) {
         return errFrom(
           "INVALID_INPUT",
           `Affected coordinate (${cause.position.x},${cause.position.y},${cause.position.z}) for operation "${cause.operationId}" lacks a proven post-closure re-observation`,
@@ -684,6 +891,7 @@ export class InMemoryJournal implements JournalPort {
     }
 
     // Atomic world-level release commit
+    this.bumpWorldCommitSeq(validInput.worldId);
     const affectedTaskIds = new Set<string>();
     for (const cause of causes) {
       this.quarantinedCauses.delete(worldOpKey(cause.worldId, cause.operationId));
@@ -701,7 +909,7 @@ export class InMemoryJournal implements JournalPort {
       const nextSequence = task.sequence + 1;
       const nextRevision = task.revision + 1;
       const releaseEvent: JournalEvent = {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId,
         taskId,
         sequence: nextSequence,
@@ -736,6 +944,12 @@ export class InMemoryJournal implements JournalPort {
       return errFrom("INVALID_INPUT", `Task "${taskId}" does not exist`);
     }
     return ok(structuredClone(task.events));
+  }
+
+  private bumpWorldCommitSeq(worldId: string): number {
+    const next = (this.worldCommitSeq.get(worldId) ?? 0) + 1;
+    this.worldCommitSeq.set(worldId, next);
+    return next;
   }
 
   private hasUnfinishedTasks(worldId: string): boolean {
@@ -808,13 +1022,7 @@ export class InMemoryJournal implements JournalPort {
         return undefined;
       }
       case "WRITE_INTENT": {
-        if (task.executionId === undefined || event.payload.executionId !== task.executionId) {
-          return errFrom(
-            "INVALID_INPUT",
-            `WRITE_INTENT executionId must match active executionId on task "${task.taskId}"`,
-          );
-        }
-        if (event.payload.worldId !== task.worldId) {
+        if (task.worldId !== event.payload.worldId) {
           return errFrom("INVALID_INPUT", `WRITE_INTENT worldId does not match "${task.worldId}"`);
         }
         const key = worldOpKey(event.payload.worldId, event.payload.operationId);
@@ -822,6 +1030,24 @@ export class InMemoryJournal implements JournalPort {
           return errFrom(
             "WRITE_UNKNOWN",
             `operationId "${event.payload.operationId}" already has a WRITE_INTENT and cannot be reused`,
+          );
+        }
+        if (task.phase !== "EXECUTING") {
+          return errFrom(
+            "INVALID_INPUT",
+            `WRITE_INTENT requires task "${task.taskId}" to be in "EXECUTING" phase (current: "${task.phase}")`,
+          );
+        }
+        if (task.executionId === undefined || event.payload.executionId !== task.executionId) {
+          return errFrom(
+            "INVALID_INPUT",
+            `WRITE_INTENT executionId must match active executionId on task "${task.taskId}"`,
+          );
+        }
+        if (this.hasQuarantinedCauses(task.worldId)) {
+          return errFrom(
+            "WORLD_QUARANTINED",
+            `World "${task.worldId}" has unresolved write causes and cannot accept new WRITE_INTENT`,
           );
         }
         return undefined;

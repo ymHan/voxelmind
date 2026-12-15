@@ -11,9 +11,12 @@ import type {
   LlmGenerateDesignInput,
   LlmGenerateDesignOutput,
   LlmPort,
+  ObservationReceipt,
   Operation,
   OwnershipVerificationResult,
   QuarantinedWriteRef,
+  RecordClosureVerifiedInput,
+  RecordClosureVerifiedResult,
   RecoveryGuard,
   Region,
   RegisterTaskResult,
@@ -29,6 +32,7 @@ import type {
   TaskRequest,
   TaskService,
   TaskView,
+  VerifiedObservation,
   WorldCapabilities,
   WorldPort,
   WriteDispatch,
@@ -110,6 +114,12 @@ describe("Port and contract TypeScript conformance", () => {
     expectTypeOf<JournalPort["startExecution"]>().toEqualTypeOf<
       (input: StartExecutionInput) => Promise<Result<StartExecutionResult>>
     >();
+    expectTypeOf<JournalPort["getCommitSeq"]>().toEqualTypeOf<
+      (worldId: string) => Promise<Result<number>>
+    >();
+    expectTypeOf<JournalPort["recordClosureVerified"]>().toEqualTypeOf<
+      (input: RecordClosureVerifiedInput) => Promise<Result<RecordClosureVerifiedResult>>
+    >();
     expectTypeOf<JournalPort["listUnfinished"]>().toEqualTypeOf<
       (worldId: string) => Promise<Result<readonly string[]>>
     >();
@@ -128,9 +138,15 @@ describe("Port and contract TypeScript conformance", () => {
     // 1. TaskReceipt fixes phase to "CREATED"
     expectTypeOf<TaskReceipt["phase"]>().toEqualTypeOf<"CREATED">();
 
-    // 2. JournalAppend excludes EXECUTION_STARTED and WORLD_GATE
+    // 2. JournalAppend excludes EXECUTION_STARTED, CLOSURE_VERIFIED, and WORLD_GATE
     expectTypeOf<JournalAppend["kind"]>().not.toExtend<"EXECUTION_STARTED">();
+    expectTypeOf<JournalAppend["kind"]>().not.toExtend<"CLOSURE_VERIFIED">();
     expectTypeOf<JournalAppend["kind"]>().not.toExtend<"WORLD_GATE">();
+
+    // 3. ObservationReceipt & VerifiedObservation carry v2 evidence contract
+    expectTypeOf<ObservationReceipt["evidenceVersion"]>().toEqualTypeOf<"2">();
+    expectTypeOf<ClosedWrite["evidenceVersion"]>().toEqualTypeOf<"2">();
+    expectTypeOf<VerifiedObservation["receipt"]>().toEqualTypeOf<ObservationReceipt>();
 
     // Compile-time negative checks verified by `tsc -p tsconfig.typecheck.json --noEmit`
     const checkNegativeTypes = (
@@ -138,8 +154,19 @@ describe("Port and contract TypeScript conformance", () => {
       _plan: BuildPlan,
       _closed: ClosedWrite,
       startEvent: Extract<JournalEvent, { kind: "EXECUTION_STARTED" }>,
+      closureEvent: Extract<JournalEvent, { kind: "CLOSURE_VERIFIED" }>,
       gateEvent: Extract<JournalEvent, { kind: "WORLD_GATE" }>,
     ): void => {
+      const closureCandidate = {
+        schemaVersion: closureEvent.schemaVersion,
+        eventId: closureEvent.eventId,
+        at: closureEvent.at,
+        kind: closureEvent.kind,
+        payload: closureEvent.payload,
+      };
+      // @ts-expect-error CLOSURE_VERIFIED cannot be appended via JournalAppend
+      const badClosureAppend: JournalAppend = closureCandidate;
+      void badClosureAppend;
       const startCandidate = {
         schemaVersion: startEvent.schemaVersion,
         eventId: startEvent.eventId,

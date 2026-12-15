@@ -1,12 +1,16 @@
 import {
   canTransitionTaskPhase,
+  computeSnapshotHash,
   doesApprovalMatchPlan,
   errFrom,
   isNonTerminalTaskPhase,
+  isPositionInRegion,
   ok,
+  positionKey,
   verifyBuildPlanIntegrity,
   type Approval,
   type BuildPlan,
+  type ClosedWrite,
   type JournalAppend,
   type JournalEvent,
   type Operation,
@@ -15,12 +19,16 @@ import {
   type Result,
   type TaskPhase,
   type Vec3,
+  type VerifiedObservation,
 } from "@voxelmind/shared";
 import {
   computeAppendContentDigest,
+  computeCanonicalSha256,
   computeEventContentDigestFromStored,
   type AppendCommitRecord,
+  type ClosureVerifiedCommitRecord,
   type RegisterCommitRecord,
+  type ReleaseQuarantineCommitRecord,
   type StartExecutionCommitRecord,
   type SupportedCommitRecord,
 } from "./codec.js";
@@ -70,12 +78,21 @@ export interface IndexedRegistration {
   readonly inputDigest: string;
 }
 
+export interface IndexedVerifiedClosure {
+  readonly closureCommitSeq: number;
+  readonly closed: ClosedWrite;
+  readonly closedDigest: string;
+  readonly revision: number;
+  readonly sequence: number;
+}
+
 export interface IndexedQuarantineCause {
   readonly worldId: string;
   readonly taskId: string;
   readonly operationId: string;
   readonly position: Vec3;
   state: "MISSING_RESULT" | "UNKNOWN";
+  verifiedClosure?: IndexedVerifiedClosure;
 }
 
 export interface WorldJournalIndex {
@@ -133,6 +150,14 @@ export function listQuarantinedRefs(index: WorldJournalIndex): readonly Quaranti
   return refs;
 }
 
+export function observationCoversPosition(obs: VerifiedObservation, position: Vec3): boolean {
+  if (!isPositionInRegion(position, obs.snapshot.region)) {
+    return false;
+  }
+  const targetKey = positionKey(position);
+  return obs.snapshot.cells.some((cell) => positionKey(cell.position) === targetKey);
+}
+
 function sameVec3(a: Vec3, b: Vec3): boolean {
   return a.x === b.x && a.y === b.y && a.z === b.z;
 }
@@ -163,7 +188,10 @@ export function validateAppendAgainstIndex(
   index: WorldJournalIndex,
   task: IndexedTask,
   event: JournalAppend,
+  options?: Readonly<{ isReplay?: boolean }>,
 ): Result<true> {
+  const isReplay = options?.isReplay === true;
+
   switch (event.kind) {
     case "TASK": {
       if (event.payload.fromPhase !== task.phase) {
@@ -212,16 +240,40 @@ export function validateAppendAgainstIndex(
       return ok(true);
     }
     case "WRITE_INTENT": {
+      if (event.payload.worldId !== index.canonicalWorldId) {
+        return errFrom(
+          "INVALID_INPUT",
+          `WRITE_INTENT worldId does not match "${index.canonicalWorldId}"`,
+        );
+      }
+      if (
+        index.issuedWorldOperationIds.has(event.payload.operationId) ||
+        task.intents.has(event.payload.operationId)
+      ) {
+        return errFrom(
+          "WRITE_UNKNOWN",
+          `operationId "${event.payload.operationId}" already has a WRITE_INTENT and cannot be reused`,
+        );
+      }
+      if (task.phase !== "EXECUTING") {
+        return errFrom(
+          "INVALID_INPUT",
+          `WRITE_INTENT requires task "${task.taskId}" to be in "EXECUTING" phase (current: "${task.phase}")`,
+        );
+      }
       if (task.executionId === undefined || event.payload.executionId !== task.executionId) {
         return errFrom(
           "INVALID_INPUT",
           `WRITE_INTENT executionId must match active executionId on task "${task.taskId}"`,
         );
       }
-      if (event.payload.worldId !== index.canonicalWorldId) {
+      // On live append, ANY active quarantine cause blocks all new WRITE_INTENTs.
+      // During replay of existing committed logs, multiple distinct valid WRITE_INTENTs
+      // are all retained in quarantinedCauses so every cause must be closed before release.
+      if (!isReplay && hasQuarantinedCauses(index)) {
         return errFrom(
-          "INVALID_INPUT",
-          `WRITE_INTENT worldId does not match "${index.canonicalWorldId}"`,
+          "WORLD_QUARANTINED",
+          `World "${index.canonicalWorldId}" has unresolved write causes and cannot accept new WRITE_INTENT`,
         );
       }
       if (task.plan === undefined) {
@@ -248,15 +300,6 @@ export function validateAppendAgainstIndex(
         return errFrom(
           "INVALID_INPUT",
           `WRITE_INTENT operation "${event.payload.operationId}" does not match any operation in stored BuildPlan`,
-        );
-      }
-      if (
-        index.issuedWorldOperationIds.has(event.payload.operationId) ||
-        task.intents.has(event.payload.operationId)
-      ) {
-        return errFrom(
-          "WRITE_UNKNOWN",
-          `operationId "${event.payload.operationId}" already has a WRITE_INTENT and cannot be reused`,
         );
       }
       return ok(true);
@@ -471,7 +514,7 @@ export function applyRegisterRecordToIndex(
 }
 
 function toJournalAppend(
-  event: Exclude<JournalEvent, { kind: "EXECUTION_STARTED" | "WORLD_GATE" }>,
+  event: Exclude<JournalEvent, { kind: "EXECUTION_STARTED" | "WORLD_GATE" | "CLOSURE_VERIFIED" }>,
 ): Result<JournalAppend> {
   switch (event.kind) {
     case "TASK":
@@ -584,7 +627,7 @@ export function applyAppendRecordToIndex(
   const appendView = appendViewRes.value;
 
   if (isReplay) {
-    const domainCheck = validateAppendAgainstIndex(index, task, appendView);
+    const domainCheck = validateAppendAgainstIndex(index, task, appendView, { isReplay: true });
     if (!domainCheck.ok) {
       return errFrom(
         "JOURNAL_ERROR",
@@ -757,6 +800,262 @@ export function applyStartExecutionRecordToIndex(
   return ok(true);
 }
 
+export function applyClosureVerifiedRecordToIndex(
+  index: WorldJournalIndex,
+  record: ClosureVerifiedCommitRecord,
+  isReplay: boolean,
+): Result<true> {
+  if (record.worldId !== index.canonicalWorldId) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `CLOSURE_VERIFIED record worldId "${record.worldId}" does not match "${index.canonicalWorldId}"`,
+    );
+  }
+  if (record.commitSeq !== index.commitSeq + 1) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `Non-contiguous commitSeq ${record.commitSeq} (expected ${index.commitSeq + 1})`,
+    );
+  }
+  const task = index.tasks.get(record.taskId);
+  if (task === undefined) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `CLOSURE_VERIFIED references unknown taskId "${record.taskId}"`,
+    );
+  }
+  if (record.expectedRevision !== task.revision || record.resultingRevision !== task.revision + 1) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `CLOSURE_VERIFIED revision discontinuity on task "${record.taskId}"`,
+    );
+  }
+  const event = record.events[0];
+  if (event.sequence !== task.sequence + 1) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `CLOSURE_VERIFIED sequence discontinuity on task "${record.taskId}"`,
+    );
+  }
+  if (task.eventIdIndex.has(event.eventId)) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `Duplicate eventId "${event.eventId}" in CLOSURE_VERIFIED ${isReplay ? "replay" : "apply"}`,
+    );
+  }
+
+  const cause = index.quarantinedCauses.get(record.operationId);
+  if (cause === undefined || cause.taskId !== record.taskId) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `CLOSURE_VERIFIED references non-quarantined operation "${record.operationId}" on task "${record.taskId}"`,
+    );
+  }
+  if (cause.verifiedClosure !== undefined) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `Duplicate CLOSURE_VERIFIED record for operation "${record.operationId}"`,
+    );
+  }
+
+  const clonedClosed = structuredClone(event.payload.closed);
+  cause.verifiedClosure = {
+    closureCommitSeq: record.commitSeq,
+    closed: clonedClosed,
+    closedDigest: computeCanonicalSha256(clonedClosed),
+    revision: record.resultingRevision,
+    sequence: event.sequence,
+  };
+  task.sequence = event.sequence;
+  task.revision = record.resultingRevision;
+  task.events.push(structuredClone(event));
+  task.eventIdIndex.set(event.eventId, {
+    digest: computeEventContentDigestFromStored(event),
+    revision: record.resultingRevision,
+    sequence: event.sequence,
+  });
+  index.commitSeq = record.commitSeq;
+  return ok(true);
+}
+
+export function applyReleaseQuarantineRecordToIndex(
+  index: WorldJournalIndex,
+  record: ReleaseQuarantineCommitRecord,
+  isReplay: boolean,
+): Result<true> {
+  if (record.worldId !== index.canonicalWorldId) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `RELEASE_QUARANTINE record worldId "${record.worldId}" does not match "${index.canonicalWorldId}"`,
+    );
+  }
+  if (record.commitSeq !== index.commitSeq + 1) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      `Non-contiguous commitSeq ${record.commitSeq} (expected ${index.commitSeq + 1})`,
+    );
+  }
+  if (index.quarantinedCauses.size === 0) {
+    return errFrom("JOURNAL_ERROR", "RELEASE_QUARANTINE record found with no active quarantine");
+  }
+
+  const expectedAffectedTasks = new Set<string>();
+  for (const cause of index.quarantinedCauses.values()) {
+    expectedAffectedTasks.add(cause.taskId);
+  }
+  if (record.taskRevisions.length !== expectedAffectedTasks.size) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      "RELEASE_QUARANTINE taskRevisions set does not match active quarantined tasks",
+    );
+  }
+
+  for (let i = 0; i < record.taskRevisions.length; i += 1) {
+    const tr = record.taskRevisions[i];
+    const ev = record.events[i];
+    if (tr === undefined || ev === undefined) {
+      return errFrom("JOURNAL_ERROR", "RELEASE_QUARANTINE missing task revision or event entry");
+    }
+    if (!expectedAffectedTasks.has(tr.taskId)) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE references unaffected taskId "${tr.taskId}"`,
+      );
+    }
+    const task = index.tasks.get(tr.taskId);
+    if (task === undefined) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE references unknown taskId "${tr.taskId}"`,
+      );
+    }
+    if (tr.expectedRevision !== task.revision || tr.resultingRevision !== task.revision + 1) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE revision discontinuity on task "${tr.taskId}"`,
+      );
+    }
+    if (ev.sequence !== task.sequence + 1) {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `RELEASE_QUARANTINE sequence discontinuity on task "${tr.taskId}"`,
+      );
+    }
+    if (task.eventIdIndex.has(ev.eventId)) {
+      return errFrom("JOURNAL_ERROR", `Duplicate eventId "${ev.eventId}" in RELEASE_QUARANTINE`);
+    }
+  }
+
+  const firstEvent = record.events[0];
+  if (firstEvent === undefined || firstEvent.payload.action !== "RELEASED") {
+    return errFrom("JOURNAL_ERROR", "RELEASE_QUARANTINE missing WORLD_GATE(RELEASED) payload");
+  }
+
+  if (isReplay) {
+    const { closed, observations } = firstEvent.payload;
+    const closedByOp = new Map<string, ClosedWrite>();
+    for (const cw of closed) {
+      if (cw.worldId !== index.canonicalWorldId) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Logical corruption in RELEASE_QUARANTINE replay: ClosedWrite worldId mismatch`,
+        );
+      }
+      closedByOp.set(cw.operationId, cw);
+    }
+
+    for (const obs of observations) {
+      if (
+        obs.snapshot.worldId !== index.canonicalWorldId ||
+        obs.receipt.worldId !== index.canonicalWorldId
+      ) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          "Logical corruption in RELEASE_QUARANTINE replay: observation worldId mismatch",
+        );
+      }
+      const recomputedHash = computeSnapshotHash(obs.snapshot);
+      if (recomputedHash !== obs.snapshot.hash || recomputedHash !== obs.receipt.snapshotHash) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          "Logical corruption in RELEASE_QUARANTINE replay: observation SHA-256 hash mismatch",
+        );
+      }
+      if (obs.receipt.startedAfterCommitSeq >= record.commitSeq) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          "Logical corruption in RELEASE_QUARANTINE replay: observation startedAfterCommitSeq exceeds prior commitSeq",
+        );
+      }
+    }
+
+    for (const cause of index.quarantinedCauses.values()) {
+      if (cause.verifiedClosure === undefined) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Logical corruption in RELEASE_QUARANTINE replay: missing prior CLOSURE_VERIFIED for "${cause.operationId}"`,
+        );
+      }
+      const submitted = closedByOp.get(cause.operationId);
+      if (
+        submitted === undefined ||
+        computeCanonicalSha256(submitted) !== cause.verifiedClosure.closedDigest
+      ) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Logical corruption in RELEASE_QUARANTINE replay: ClosedWrite mismatch for "${cause.operationId}"`,
+        );
+      }
+      const closureSeq = cause.verifiedClosure.closureCommitSeq;
+      const closureCausal = cause.verifiedClosure.closed.causalSeq;
+      const covered = observations.some((obs) => {
+        if (!observationCoversPosition(obs, cause.position)) {
+          return false;
+        }
+        if (obs.receipt.startedAfterCommitSeq < closureSeq) {
+          return false;
+        }
+        if (closureCausal !== undefined && obs.receipt.causalSeq !== undefined) {
+          if (obs.receipt.causalSeq <= closureCausal) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (!covered) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Logical corruption in RELEASE_QUARANTINE replay: cause "${cause.operationId}" lacks valid post-closure observation`,
+        );
+      }
+    }
+  }
+
+  // Apply atomic world-level release to index
+  index.quarantinedCauses.clear();
+  for (let i = 0; i < record.taskRevisions.length; i += 1) {
+    const tr = record.taskRevisions[i];
+    const ev = record.events[i];
+    if (tr === undefined || ev === undefined) {
+      continue;
+    }
+    const task = index.tasks.get(tr.taskId);
+    if (task === undefined) {
+      continue;
+    }
+    task.sequence = ev.sequence;
+    task.revision = tr.resultingRevision;
+    task.events.push(structuredClone(ev));
+    task.eventIdIndex.set(ev.eventId, {
+      digest: computeEventContentDigestFromStored(ev),
+      revision: tr.resultingRevision,
+      sequence: ev.sequence,
+    });
+  }
+  index.commitSeq = record.commitSeq;
+  return ok(true);
+}
+
 export function applyCommitRecordToIndex(
   index: WorldJournalIndex,
   record: SupportedCommitRecord,
@@ -769,5 +1068,9 @@ export function applyCommitRecordToIndex(
       return applyAppendRecordToIndex(index, record, isReplay);
     case RECORD_TYPE_CODES.START_EXECUTION:
       return applyStartExecutionRecordToIndex(index, record, isReplay);
+    case RECORD_TYPE_CODES.CLOSURE_VERIFIED:
+      return applyClosureVerifiedRecordToIndex(index, record, isReplay);
+    case RECORD_TYPE_CODES.RELEASE_QUARANTINE:
+      return applyReleaseQuarantineRecordToIndex(index, record, isReplay);
   }
 }

@@ -1,13 +1,19 @@
-import { type Operation, type Snapshot } from "./contracts.js";
+import { validateSnapshot, type Operation, type Snapshot } from "./contracts.js";
 import { errFrom, ok, type Result } from "./errors.js";
-import { type Region } from "./geometry.js";
+import { isSameRegion, validateRegion, type Region } from "./geometry.js";
 import {
+  EVIDENCE_CONTRACT_VERSION,
   hasOwn,
   isNonEmptyId,
+  isNonNegativeSafeInteger,
+  isPositiveSafeInteger,
+  isUtcIsoTimestamp,
   validateBlockId,
   validateObjectKeys,
   type BlockId,
+  type EvidenceContractVersion,
 } from "./primitives.js";
+import { computeSnapshotHash, isSha256Hex } from "./snapshot-hash.js";
 
 export const WRITE_RECEIPT_OUTCOMES = ["APPLIED", "NOT_APPLIED", "UNKNOWN"] as const;
 export type WriteReceiptOutcome = (typeof WRITE_RECEIPT_OUTCOMES)[number];
@@ -45,19 +51,32 @@ export type UnknownWriteReceipt = Readonly<{
 
 export type WriteReceipt = AppliedWriteReceipt | NotAppliedWriteReceipt | UnknownWriteReceipt;
 
+/**
+ * ADR-0008 v2 ClosedWrite contract:
+ * Binds server processing closure to normalized worldId, operationId, UTC closedAt,
+ * adapter-verifiable closureEvidence, and optional adapter causalSeq.
+ */
 export type ClosedWrite =
   | Readonly<{
+      evidenceVersion: EvidenceContractVersion;
+      worldId: string;
       operationId: string;
       processing: "CLOSED";
       outcome: "APPLIED" | "UNKNOWN";
       closureEvidence: string;
+      closedAt: string;
+      causalSeq?: number;
       ownershipEvidence?: string;
     }>
   | Readonly<{
+      evidenceVersion: EvidenceContractVersion;
+      worldId: string;
       operationId: string;
       processing: "CLOSED";
       outcome: "NOT_APPLIED";
       closureEvidence: string;
+      closedAt: string;
+      causalSeq?: number;
     }>;
 
 export type UnclosedWriteResolution = Readonly<{
@@ -67,6 +86,69 @@ export type UnclosedWriteResolution = Readonly<{
 }>;
 
 export type WriteResolution = ClosedWrite | UnclosedWriteResolution;
+
+/**
+ * ADR-0008 v2 value-based observation provenance receipt.
+ * Survives defensive cloning, JSON serialization, and process restarts without WeakMap references.
+ * Note: SHA-256 hash match alone does NOT prove provenance; adapterProvenance must be verified
+ * by a trusted ObservationProvenanceVerifier.
+ */
+export type ObservationReceipt = Readonly<{
+  evidenceVersion: EvidenceContractVersion;
+  observationId: string;
+  worldId: string;
+  region: Region;
+  snapshotHash: string;
+  startedAt: string;
+  observedAt: string;
+  startedAfterCommitSeq: number;
+  adapterProvenance: string;
+  causalSeq?: number;
+}>;
+
+export type VerifiedObservation = Readonly<{
+  snapshot: Snapshot;
+  receipt: ObservationReceipt;
+}>;
+
+export type WorldReadWithEvidenceResult = Readonly<{
+  snapshot: Snapshot;
+  observationId: string;
+  startedAt: string;
+  adapterProvenance: string;
+  causalSeq?: number;
+}>;
+
+export type ClosureProofVerification =
+  | Readonly<{
+      valid: true;
+      worldId: string;
+      operationId: string;
+      closedAt: string;
+      causalSeq?: number;
+    }>
+  | Readonly<{
+      valid: false;
+      reason: string;
+    }>;
+
+export type ClosureProofVerifier = (closed: ClosedWrite) => ClosureProofVerification;
+
+export type ObservationProvenanceVerification =
+  | Readonly<{
+      valid: true;
+      worldId: string;
+      observationId: string;
+      causalSeq?: number;
+    }>
+  | Readonly<{
+      valid: false;
+      reason: string;
+    }>;
+
+export type ObservationProvenanceVerifier = (
+  receipt: ObservationReceipt,
+) => ObservationProvenanceVerification;
 
 export type WriteDispatchResult = Readonly<{ issued: true }>;
 export type WriteDispatch = (send: () => undefined) => Result<WriteDispatchResult>;
@@ -82,6 +164,11 @@ export type OwnershipVerificationResult = Readonly<{ owned: boolean }>;
 export interface WorldPort {
   capabilities(): WorldCapabilities;
   read(worldId: string, region: Region, signal: AbortSignal): Promise<Result<Snapshot>>;
+  readWithEvidence?(
+    worldId: string,
+    region: Region,
+    signal: AbortSignal,
+  ): Promise<Result<WorldReadWithEvidenceResult>>;
   apply(
     worldId: string,
     operation: Operation,
@@ -239,13 +326,32 @@ export function validateClosedWrite(value: unknown, label = "closedWrite"): Resu
   const objResult = validateObjectKeys(
     value,
     label,
-    ["operationId", "processing", "outcome", "closureEvidence"],
-    ["ownershipEvidence"],
+    [
+      "evidenceVersion",
+      "worldId",
+      "operationId",
+      "processing",
+      "outcome",
+      "closureEvidence",
+      "closedAt",
+    ],
+    ["causalSeq", "ownershipEvidence"],
   );
   if (!objResult.ok) {
     return objResult;
   }
   const record = objResult.value;
+
+  if (record["evidenceVersion"] !== EVIDENCE_CONTRACT_VERSION) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.evidenceVersion must be "${EVIDENCE_CONTRACT_VERSION}"`,
+    );
+  }
+  if (!isNonEmptyId(record["worldId"])) {
+    return errFrom("INVALID_INPUT", `${label}.worldId must be a non-empty ID`);
+  }
+  const worldId = record["worldId"];
 
   if (!isNonEmptyId(record["operationId"])) {
     return errFrom("INVALID_INPUT", `${label}.operationId must be a non-empty ID`);
@@ -269,6 +375,19 @@ export function validateClosedWrite(value: unknown, label = "closedWrite"): Resu
   }
   const closureEvidence = record["closureEvidence"];
 
+  if (!isUtcIsoTimestamp(record["closedAt"])) {
+    return errFrom("INVALID_INPUT", `${label}.closedAt must be a valid UTC ISO 8601 timestamp`);
+  }
+  const closedAt = record["closedAt"];
+
+  let causalSeq: number | undefined;
+  if (hasOwn(record, "causalSeq")) {
+    if (!isPositiveSafeInteger(record["causalSeq"])) {
+      return errFrom("INVALID_INPUT", `${label}.causalSeq must be a positive safe integer`);
+    }
+    causalSeq = record["causalSeq"];
+  }
+
   if (outcome === "NOT_APPLIED") {
     if (hasOwn(record, "ownershipEvidence")) {
       return errFrom(
@@ -277,10 +396,14 @@ export function validateClosedWrite(value: unknown, label = "closedWrite"): Resu
       );
     }
     return ok({
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      worldId,
       operationId,
       processing: "CLOSED",
       outcome,
       closureEvidence,
+      closedAt,
+      ...(causalSeq !== undefined ? { causalSeq } : {}),
     });
   }
 
@@ -289,19 +412,27 @@ export function validateClosedWrite(value: unknown, label = "closedWrite"): Resu
       return errFrom("INVALID_INPUT", `${label}.ownershipEvidence must be a non-empty ID`);
     }
     return ok({
+      evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+      worldId,
       operationId,
       processing: "CLOSED",
       outcome,
       closureEvidence,
+      closedAt,
+      ...(causalSeq !== undefined ? { causalSeq } : {}),
       ownershipEvidence: record["ownershipEvidence"],
     });
   }
 
   return ok({
+    evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+    worldId,
     operationId,
     processing: "CLOSED",
     outcome,
     closureEvidence,
+    closedAt,
+    ...(causalSeq !== undefined ? { causalSeq } : {}),
   });
 }
 
@@ -313,16 +444,16 @@ export function validateWriteResolution(
   value: unknown,
   label = "writeResolution",
 ): Result<WriteResolution> {
-  const objResult = validateObjectKeys(
+  const probeResult = validateObjectKeys(
     value,
     label,
     ["operationId", "processing", "outcome"],
-    ["closureEvidence", "ownershipEvidence"],
+    ["evidenceVersion", "worldId", "closureEvidence", "closedAt", "causalSeq", "ownershipEvidence"],
   );
-  if (!objResult.ok) {
-    return objResult;
+  if (!probeResult.ok) {
+    return probeResult;
   }
-  const record = objResult.value;
+  const record = probeResult.value;
 
   const processing = record["processing"];
   if (processing === "CLOSED") {
@@ -336,6 +467,11 @@ export function validateWriteResolution(
     );
   }
 
+  const strictUnclosed = validateObjectKeys(value, label, ["operationId", "processing", "outcome"]);
+  if (!strictUnclosed.ok) {
+    return strictUnclosed;
+  }
+
   if (!isNonEmptyId(record["operationId"])) {
     return errFrom("INVALID_INPUT", `${label}.operationId must be a non-empty ID`);
   }
@@ -344,19 +480,6 @@ export function validateWriteResolution(
     return errFrom(
       "INVALID_INPUT",
       `${label}.outcome must be "UNKNOWN" when processing is "${processing}"`,
-    );
-  }
-
-  if (hasOwn(record, "closureEvidence")) {
-    return errFrom(
-      "INVALID_INPUT",
-      `${label}.closureEvidence is forbidden when processing is "${processing}"`,
-    );
-  }
-  if (hasOwn(record, "ownershipEvidence")) {
-    return errFrom(
-      "INVALID_INPUT",
-      `${label}.ownershipEvidence is forbidden when processing is "${processing}"`,
     );
   }
 
@@ -369,6 +492,175 @@ export function validateWriteResolution(
 
 export function isWriteResolution(value: unknown): value is WriteResolution {
   return validateWriteResolution(value).ok;
+}
+
+export function validateObservationReceipt(
+  value: unknown,
+  label = "observationReceipt",
+): Result<ObservationReceipt> {
+  const objResult = validateObjectKeys(
+    value,
+    label,
+    [
+      "evidenceVersion",
+      "observationId",
+      "worldId",
+      "region",
+      "snapshotHash",
+      "startedAt",
+      "observedAt",
+      "startedAfterCommitSeq",
+      "adapterProvenance",
+    ],
+    ["causalSeq"],
+  );
+  if (!objResult.ok) {
+    return objResult;
+  }
+  const record = objResult.value;
+
+  if (record["evidenceVersion"] !== EVIDENCE_CONTRACT_VERSION) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.evidenceVersion must be "${EVIDENCE_CONTRACT_VERSION}"`,
+    );
+  }
+  if (!isNonEmptyId(record["observationId"])) {
+    return errFrom("INVALID_INPUT", `${label}.observationId must be a non-empty ID`);
+  }
+  if (!isNonEmptyId(record["worldId"])) {
+    return errFrom("INVALID_INPUT", `${label}.worldId must be a non-empty ID`);
+  }
+  const regionResult = validateRegion(record["region"], `${label}.region`);
+  if (!regionResult.ok) {
+    return regionResult;
+  }
+  if (!isSha256Hex(record["snapshotHash"])) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.snapshotHash must be a 64-character lowercase SHA-256 hex digest`,
+    );
+  }
+  if (!isUtcIsoTimestamp(record["startedAt"])) {
+    return errFrom("INVALID_INPUT", `${label}.startedAt must be a valid UTC ISO 8601 timestamp`);
+  }
+  if (!isUtcIsoTimestamp(record["observedAt"])) {
+    return errFrom("INVALID_INPUT", `${label}.observedAt must be a valid UTC ISO 8601 timestamp`);
+  }
+  if (Date.parse(record["observedAt"]) < Date.parse(record["startedAt"])) {
+    return errFrom("INVALID_INPUT", `${label}.observedAt must not precede ${label}.startedAt`);
+  }
+  if (!isNonNegativeSafeInteger(record["startedAfterCommitSeq"])) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.startedAfterCommitSeq must be a non-negative safe integer`,
+    );
+  }
+  if (!isNonEmptyId(record["adapterProvenance"])) {
+    return errFrom("INVALID_INPUT", `${label}.adapterProvenance must be a non-empty ID`);
+  }
+
+  let causalSeq: number | undefined;
+  if (hasOwn(record, "causalSeq")) {
+    if (!isPositiveSafeInteger(record["causalSeq"])) {
+      return errFrom("INVALID_INPUT", `${label}.causalSeq must be a positive safe integer`);
+    }
+    causalSeq = record["causalSeq"];
+  }
+
+  return ok({
+    evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+    observationId: record["observationId"],
+    worldId: record["worldId"],
+    region: regionResult.value,
+    snapshotHash: record["snapshotHash"],
+    startedAt: record["startedAt"],
+    observedAt: record["observedAt"],
+    startedAfterCommitSeq: record["startedAfterCommitSeq"],
+    adapterProvenance: record["adapterProvenance"],
+    ...(causalSeq !== undefined ? { causalSeq } : {}),
+  });
+}
+
+export function isObservationReceipt(value: unknown): value is ObservationReceipt {
+  return validateObservationReceipt(value).ok;
+}
+
+/**
+ * Validates structural and cryptographic hash consistency between Snapshot and ObservationReceipt.
+ * Does NOT by itself trust adapterProvenance authenticity: callers MUST additionally verify
+ * receipt.adapterProvenance via a trusted ObservationProvenanceVerifier.
+ */
+export function validateVerifiedObservation(
+  value: unknown,
+  label = "verifiedObservation",
+): Result<VerifiedObservation> {
+  const objResult = validateObjectKeys(value, label, ["snapshot", "receipt"]);
+  if (!objResult.ok) {
+    return objResult;
+  }
+  const record = objResult.value;
+
+  const snapResult = validateSnapshot(record["snapshot"], `${label}.snapshot`);
+  if (!snapResult.ok) {
+    return snapResult;
+  }
+  const receiptResult = validateObservationReceipt(record["receipt"], `${label}.receipt`);
+  if (!receiptResult.ok) {
+    return receiptResult;
+  }
+
+  const snapshot = snapResult.value;
+  const receipt = receiptResult.value;
+
+  if (!isSha256Hex(snapshot.hash)) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.snapshot.hash must be a 64-character lowercase SHA-256 hex digest`,
+    );
+  }
+
+  const recomputedHash = computeSnapshotHash({
+    worldId: snapshot.worldId,
+    region: snapshot.region,
+    cells: snapshot.cells,
+  });
+  if (snapshot.hash !== recomputedHash) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.snapshot.hash does not match recomputed canonical SHA-256 digest`,
+    );
+  }
+  if (snapshot.hash !== receipt.snapshotHash) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.receipt.snapshotHash does not match ${label}.snapshot.hash`,
+    );
+  }
+  if (snapshot.worldId !== receipt.worldId) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.receipt.worldId does not match ${label}.snapshot.worldId`,
+    );
+  }
+  if (!isSameRegion(snapshot.region, receipt.region)) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.receipt.region does not match ${label}.snapshot.region`,
+    );
+  }
+  if (snapshot.observedAt !== receipt.observedAt) {
+    return errFrom(
+      "INVALID_INPUT",
+      `${label}.receipt.observedAt does not match ${label}.snapshot.observedAt`,
+    );
+  }
+
+  return ok({ snapshot, receipt });
+}
+
+export function isVerifiedObservation(value: unknown): value is VerifiedObservation {
+  return validateVerifiedObservation(value).ok;
 }
 
 export function validateRecoveryGuard(

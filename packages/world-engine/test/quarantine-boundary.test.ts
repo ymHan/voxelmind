@@ -1,9 +1,10 @@
 import {
-  SCHEMA_VERSION,
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
   computeSnapshotHash,
   ok,
-  type Snapshot,
-  type WorldPort,
+  type ClosedWrite,
+  type VerifiedObservation,
   type WriteDispatch,
 } from "@voxelmind/shared";
 import {
@@ -11,6 +12,8 @@ import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
   MockWorldAdapter,
+  createMockClosureProofVerifier,
+  createMockObservationProvenanceVerifier,
   createTestApproval,
   createTestBuildPlan,
   createTestClock,
@@ -19,7 +22,7 @@ import {
   createTestRegion,
   createTestTaskRequest,
 } from "@voxelmind/test-support";
-import { observeWorld } from "@voxelmind/world-engine";
+import { observeWorldWithEvidence, verifyObservationEvidence } from "@voxelmind/world-engine";
 import { describe, expect, it } from "vitest";
 
 const allowDispatch: WriteDispatch = (send) => {
@@ -27,44 +30,16 @@ const allowDispatch: WriteDispatch = (send) => {
   return ok({ issued: true });
 };
 
-/**
- * Test-assembly decorator that records the genuine raw Snapshot emitted by WorldPort.read()
- * without modifying WorldEngine's defensive copy or weakening MockWorldAdapter's WeakMap check.
- */
-function createObservationCaptureBridge(world: WorldPort): {
-  port: WorldPort;
-  getLastRawSnapshot: () => Snapshot | undefined;
-} {
-  let lastRaw: Snapshot | undefined;
-  const port: WorldPort = {
-    capabilities: () => world.capabilities(),
-    read: async (worldId, region, signal) => {
-      const result = await world.read(worldId, region, signal);
-      if (result.ok) {
-        lastRaw = result.value;
-      }
-      return result;
-    },
-    apply: (worldId, op, dispatch, signal, recovery) =>
-      world.apply(worldId, op, dispatch, signal, recovery),
-    resolve: (worldId, opId, signal) => world.resolve(worldId, opId, signal),
-    verifyOwnership: (worldId, op, evidence, signal) =>
-      world.verifyOwnership(worldId, op, evidence, signal),
-  };
-  return {
-    port,
-    getLastRawSnapshot: () => lastRaw,
-  };
-}
-
-describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap observation provenance", () => {
-  it("reproduces WeakMap rejection on cloned Snapshot and resolves cleanly in test assembly without weakening provenance", async () => {
+describe("ADR-0008 integration boundary: value-based observeWorldWithEvidence() across defensive copy and JSON serialization", () => {
+  it("verifies and releases quarantine through observeWorldWithEvidence() after defensive copy and JSON round-trip without WeakMap", async () => {
     const clock = createTestClock("2026-12-15T10:00:00.000Z");
-    const world = new MockWorldAdapter({ clock });
+    const world = new MockWorldAdapter({ clock, provenanceSecret: "shared-boundary-secret-v2" });
     const journal = new InMemoryJournal({
       clock,
-      closureEvidenceVerifier: world.control.verifyClosureEvidence,
-      observationVerifier: world.control.verifyObservation,
+      closureProofVerifier: createMockClosureProofVerifier("shared-boundary-secret-v2"),
+      observationProvenanceVerifier: createMockObservationProvenanceVerifier(
+        "shared-boundary-secret-v2",
+      ),
     });
 
     const worldId = "boundary-world";
@@ -97,7 +72,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
       const pair = phases[i];
       if (pair === undefined) continue;
       const r = await journal.append(taskId, rev, {
-        schemaVersion: SCHEMA_VERSION,
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: `b-phase-${i}`,
         at: clock.now(),
         kind: "TASK",
@@ -122,7 +97,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
       operations: [op],
     });
     const planRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "b-plan",
       at: clock.now(),
       kind: "PLAN",
@@ -133,7 +108,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
     rev = planRes.value.revision;
 
     const apprRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "b-appr",
       at: clock.now(),
       kind: "APPROVAL",
@@ -161,7 +136,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
     const { executionId } = startRes.value;
 
     const execPhase = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "b-exec",
       at: clock.now(),
       kind: "TASK",
@@ -172,7 +147,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
     rev = execPhase.value.revision;
 
     const intentRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "b-intent",
       at: clock.now(),
       kind: "WRITE_INTENT",
@@ -195,7 +170,7 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
     expect(applied).toEqual(ok({ operationId: op.operationId, outcome: "UNKNOWN" }));
 
     const resultRes = await journal.append(taskId, rev, {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: "b-res",
       at: clock.now(),
       kind: "WRITE_RESULT",
@@ -208,77 +183,83 @@ describe("Step 05 integration boundary: observeWorld() defensive copy vs WeakMap
     });
     expect(resultRes.ok).toBe(true);
 
-    // Close write at T
+    // Close write and persist CLOSURE_VERIFIED
     const closed = world.control.closeWrite(worldId, op.operationId, "NOT_APPLIED");
-    const closedWrite = {
-      operationId: op.operationId,
-      processing: "CLOSED" as const,
-      outcome: "NOT_APPLIED" as const,
-      closureEvidence: closed.closureEvidence,
-    };
+    const closureRec = await journal.recordClosureVerified({ worldId, closed });
+    expect(closureRec.ok).toBe(true);
+    if (!closureRec.ok) return;
 
-    // Observe through world-engine using test-assembly capture bridge
-    const bridge = createObservationCaptureBridge(world);
-    const observed = await observeWorld({
-      world: bridge.port,
-      worldId,
-      region,
-      policy,
-      signal: new AbortController().signal,
-    });
-    expect(observed.ok).toBe(true);
-    if (!observed.ok) return;
-
-    const verifiedNormalizedSnap = observed.value;
-    const rawAdapterSnap = bridge.getLastRawSnapshot();
-    expect(rawAdapterSnap).toBeDefined();
-    if (rawAdapterSnap === undefined) return;
-
-    // 1. Reproduces boundary issue: verifySnapshotIntegrity returns a fresh defensive copy
-    expect(verifiedNormalizedSnap).not.toBe(rawAdapterSnap);
-    expect(verifiedNormalizedSnap.hash).toBe(rawAdapterSnap.hash);
-
-    const directRelease = await journal.releaseQuarantine({
-      worldId,
-      closed: [closedWrite],
-      observations: [verifiedNormalizedSnap],
-    });
-    expect(directRelease.ok).toBe(false);
-    if (!directRelease.ok) {
-      expect(directRelease.error.code).toBe("FORBIDDEN");
-    }
-
-    // 2. Forged snapshot with matching SHA-256 hash is STILL rejected
-    const forgedSnap: Snapshot = {
-      worldId,
-      region,
-      cells: [{ position: pos, block: MOCK_AIR_BLOCK }],
-      hash: computeSnapshotHash({
+    // 1. Forged VerifiedObservation with matching canonical SHA-256 hash is STILL rejected
+    const forgedCells = [{ position: pos, block: MOCK_AIR_BLOCK }];
+    const forgedHash = computeSnapshotHash({ worldId, region, cells: forgedCells });
+    const forgedObs: VerifiedObservation = {
+      snapshot: {
         worldId,
         region,
-        cells: [{ position: pos, block: MOCK_AIR_BLOCK }],
-      }),
-      observedAt: clock.now(),
+        cells: forgedCells,
+        hash: forgedHash,
+        observedAt: clock.now(),
+      },
+      receipt: {
+        evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+        observationId: "obs-forged",
+        worldId,
+        region,
+        snapshotHash: forgedHash,
+        startedAt: clock.now(),
+        observedAt: clock.now(),
+        startedAfterCommitSeq: closureRec.value.closureCommitSeq,
+        adapterProvenance: "mock-obs-v2:" + "0".repeat(64),
+      },
     };
     const forgedRelease = await journal.releaseQuarantine({
       worldId,
-      closed: [closedWrite],
-      observations: [forgedSnap],
+      closed: [closed],
+      observations: [forgedObs],
     });
     expect(forgedRelease.ok).toBe(false);
     if (!forgedRelease.ok) {
       expect(forgedRelease.error.code).toBe("FORBIDDEN");
     }
 
-    // 3. Test assembly confirms normalized verification succeeded and submits trusted raw receipt
-    expect(rawAdapterSnap.hash).toBe(verifiedNormalizedSnap.hash);
-    expect(rawAdapterSnap.observedAt).toBe(verifiedNormalizedSnap.observedAt);
-    const bridgedRelease = await journal.releaseQuarantine({
+    // 2. Official value-based world-engine pipeline: observeWorldWithEvidence -> JSON round-trip -> verifyObservationEvidence -> releaseQuarantine
+    const commitSeqRes = await journal.getCommitSeq(worldId);
+    expect(commitSeqRes.ok).toBe(true);
+    if (!commitSeqRes.ok) return;
+
+    const observed = await observeWorldWithEvidence({
+      world,
       worldId,
-      closed: [closedWrite],
-      observations: [rawAdapterSnap],
+      region,
+      policy,
+      startedAfterCommitSeq: commitSeqRes.value,
+      signal: new AbortController().signal,
     });
-    expect(bridgedRelease).toEqual(ok({ released: true }));
+    expect(observed.ok).toBe(true);
+    if (!observed.ok) return;
+
+    // Serialize and deserialize both ClosedWrite and VerifiedObservation (destroying all object identity)
+    const serializedClosed = JSON.parse(JSON.stringify(closed)) as ClosedWrite;
+    const serializedObs = JSON.parse(JSON.stringify(observed.value)) as VerifiedObservation;
+    expect(serializedObs).not.toBe(observed.value);
+    expect(serializedObs.snapshot).not.toBe(observed.value.snapshot);
+
+    // Re-verify deserialized observation through world-engine
+    const reVerified = verifyObservationEvidence(serializedObs, {
+      worldId,
+      region,
+      expectedStartedAfterCommitSeq: commitSeqRes.value,
+    });
+    expect(reVerified.ok).toBe(true);
+    if (!reVerified.ok) return;
+
+    // Release quarantine directly with the deserialized value-based evidence (no WeakMap bridge!)
+    const released = await journal.releaseQuarantine({
+      worldId,
+      closed: [serializedClosed],
+      observations: [reVerified.value],
+    });
+    expect(released).toEqual(ok({ released: true }));
     expect(await journal.listQuarantined(worldId)).toEqual(ok([]));
     expect(world.control.getIssuedCount(worldId)).toBe(1);
   });

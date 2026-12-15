@@ -6,12 +6,12 @@ import {
   FileJournal,
   WORLD_KEY_PATTERN,
   computeWorldKey,
-  createIsolatedTestLease,
   isUnsupportedFilesystemType,
   parseMountInfoForPath,
   resolveDataDir,
   resolveStorePaths,
 } from "@voxelmind/journal-store";
+import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupTempDir, createFaultInjectableIo, makeTempDataDir } from "./helpers.js";

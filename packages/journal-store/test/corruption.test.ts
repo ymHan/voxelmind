@@ -1,19 +1,23 @@
 import fs from "node:fs";
-import { SCHEMA_VERSION } from "@voxelmind/shared";
 import {
-  EVENT_SCHEMA_VERSION_V1,
+  EVIDENCE_CONTRACT_VERSION,
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  computeSnapshotHash,
+} from "@voxelmind/shared";
+import {
+  EVENT_SCHEMA_VERSION_V2,
   FILE_HEADER_SIZE,
   FILE_MODE,
   FileJournal,
   MAX_RECORD_BYTES,
   RECORD_HEADER_SIZE,
   RECORD_TYPE_CODES,
-  createIsolatedTestLease,
   encodeCommitRecord,
   encodeRecordFrame,
   resolveStorePaths,
   type AppendCommitRecord,
 } from "@voxelmind/journal-store";
+import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -72,7 +76,7 @@ async function createBaselineWorld(worldId: string): Promise<{
   let rev = started.value.revision;
 
   const toExec = await journal.append(setup.taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: "base-exec",
     at: clock.now(),
     kind: "TASK",
@@ -84,7 +88,7 @@ async function createBaselineWorld(worldId: string): Promise<{
   const op0 = setup.plan.operations[0];
   if (op0 === undefined) throw new Error("missing op0");
   const intent = await journal.append(setup.taskId, rev, {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
     eventId: "base-intent",
     at: clock.now(),
     kind: "WRITE_INTENT",
@@ -134,10 +138,10 @@ describe("ADR-0006 Corruption categories A through H", () => {
       taskId: base.taskId,
       expectedRevision: base.lastRevision,
       resultingRevision: base.lastRevision + 1,
-      eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+      eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
       events: [
         {
-          schemaVersion: SCHEMA_VERSION,
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
           eventId: "ev-tail-partial",
           taskId: base.taskId,
           sequence: base.lastRevision + 1,
@@ -344,7 +348,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
       return c;
     });
 
-    // Type G: formatVersion = 2, recordVersion = 2, unknown recordType = 99, M2-03 CLOSURE_VERIFIED
+    // Type G: formatVersion = 2, recordVersion = 2, unknown recordType = 99, legacy v1 eventSchemaVersion
     await mutateAndExpectCorrupt((b) => {
       const c = Buffer.from(b);
       c.writeUInt16BE(2, 4);
@@ -361,12 +365,38 @@ describe("ADR-0006 Corruption categories A through H", () => {
       return c;
     });
     await mutateAndExpectCorrupt((b) => {
-      const futureFrame = encodeRecordFrame(
-        RECORD_TYPE_CODES.CLOSURE_VERIFIED,
-        Buffer.from(JSON.stringify({ commitSeq: base.lastRevision + 1 }), "utf8"),
+      const legacyV1Frame = encodeRecordFrame(
+        RECORD_TYPE_CODES.APPEND,
+        Buffer.from(
+          JSON.stringify({
+            commitSeq: base.lastRevision + 1,
+            recordedAt: "2026-12-15T00:01:00.000Z",
+            worldId,
+            taskId: base.taskId,
+            expectedRevision: base.lastRevision,
+            resultingRevision: base.lastRevision + 1,
+            eventSchemaVersion: "1",
+            events: [
+              {
+                schemaVersion: "1",
+                eventId: "legacy-v1-event",
+                taskId: base.taskId,
+                sequence: base.lastRevision + 1,
+                at: "2026-12-15T00:01:00.000Z",
+                kind: "TASK",
+                payload: {
+                  eventType: "PHASE_CHANGED",
+                  fromPhase: "EXECUTING",
+                  toPhase: "EVALUATING",
+                },
+              },
+            ],
+          }),
+          "utf8",
+        ),
       );
-      if (!futureFrame.ok) throw new Error(futureFrame.error.message);
-      return Buffer.concat([b, futureFrame.value]);
+      if (!legacyV1Frame.ok) throw new Error(legacyV1Frame.error.message);
+      return Buffer.concat([b, legacyV1Frame.value]);
     });
   });
 
@@ -374,7 +404,10 @@ describe("ADR-0006 Corruption categories A through H", () => {
     const worldId = "corrupt-type-f";
     const base = await createBaselineWorld(worldId);
 
-    const appendForgedRecord = async (rawPayloadObj: Record<string, unknown>, typeCode: 2 | 3) => {
+    const appendForgedRecord = async (
+      rawPayloadObj: Record<string, unknown>,
+      typeCode: 2 | 3 | 4 | 5,
+    ) => {
       const copyDir = trackDir();
       fs.cpSync(base.dataDir, copyDir, { recursive: true });
       const copyPaths = resolveStorePaths(copyDir, worldId);
@@ -416,10 +449,10 @@ describe("ADR-0006 Corruption categories A through H", () => {
         taskId: base.taskId,
         expectedRevision: base.lastRevision,
         resultingRevision: base.lastRevision + 1,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [
           {
-            schemaVersion: SCHEMA_VERSION,
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
             eventId: "forged-skip-seq",
             taskId: base.taskId,
             sequence: base.lastRevision + 1,
@@ -441,10 +474,10 @@ describe("ADR-0006 Corruption categories A through H", () => {
         taskId: base.taskId,
         expectedRevision: base.lastRevision,
         resultingRevision: base.lastRevision + 1,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [
           {
-            schemaVersion: SCHEMA_VERSION,
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
             eventId: "forged-bad-phase",
             taskId: base.taskId,
             sequence: base.lastRevision + 1,
@@ -466,10 +499,10 @@ describe("ADR-0006 Corruption categories A through H", () => {
         taskId: base.taskId,
         expectedRevision: 1,
         resultingRevision: 2,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION_V1,
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
         events: [
           {
-            schemaVersion: SCHEMA_VERSION,
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
             eventId: "forged-rev-reg",
             taskId: base.taskId,
             sequence: 2,
@@ -480,6 +513,77 @@ describe("ADR-0006 Corruption categories A through H", () => {
         ],
       },
       RECORD_TYPE_CODES.APPEND,
+    );
+
+    // 4. Forged RELEASE_QUARANTINE without prior CLOSURE_VERIFIED (even with freshly recomputed binary checksum)
+    const region = { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 0, z: 0 } };
+    const cells = [
+      { position: { x: 0, y: 0, z: 0 }, block: "minecraft:air" },
+      { position: { x: 1, y: 0, z: 0 }, block: "minecraft:air" },
+    ];
+    const hash = computeSnapshotHash({ worldId, region, cells });
+    await appendForgedRecord(
+      {
+        commitSeq: base.lastRevision + 1,
+        recordedAt: "2026-12-15T00:01:00.000Z",
+        worldId,
+        taskRevisions: [
+          {
+            taskId: base.taskId,
+            expectedRevision: base.lastRevision,
+            resultingRevision: base.lastRevision + 1,
+          },
+        ],
+        eventSchemaVersion: EVENT_SCHEMA_VERSION_V2,
+        events: [
+          {
+            schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+            eventId: "forged-release-no-closure",
+            taskId: base.taskId,
+            sequence: base.lastRevision + 1,
+            at: "2026-12-15T00:01:00.000Z",
+            kind: "WORLD_GATE",
+            payload: {
+              action: "RELEASED",
+              worldId,
+              closed: [
+                {
+                  evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+                  worldId,
+                  operationId: base.opId,
+                  processing: "CLOSED",
+                  outcome: "NOT_APPLIED",
+                  closureEvidence: "forged-proof",
+                  closedAt: "2026-12-15T00:01:00.000Z",
+                },
+              ],
+              observations: [
+                {
+                  snapshot: {
+                    worldId,
+                    region,
+                    cells,
+                    hash,
+                    observedAt: "2026-12-15T00:01:00.000Z",
+                  },
+                  receipt: {
+                    evidenceVersion: EVIDENCE_CONTRACT_VERSION,
+                    observationId: "obs-forged",
+                    worldId,
+                    region,
+                    snapshotHash: hash,
+                    startedAt: "2026-12-15T00:01:00.000Z",
+                    observedAt: "2026-12-15T00:01:00.000Z",
+                    startedAfterCommitSeq: base.lastRevision,
+                    adapterProvenance: "forged-prov",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      RECORD_TYPE_CODES.RELEASE_QUARANTINE,
     );
   });
 
