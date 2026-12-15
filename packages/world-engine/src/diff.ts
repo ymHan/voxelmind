@@ -54,7 +54,11 @@ function classifyChange(before: BlockId, after: BlockId): CellChangeKind {
 
 /**
  * Pure deterministic diff between two verified Snapshots of the same world and region.
- * Uses an O(N) coordinate index and returns changed cells in canonical (y, x, z) order
+ *
+ * Complexity (S = cells per snapshot):
+ * - O(S log S) per snapshot for verifySnapshotIntegrity (canonical sort + SHA-256 check)
+ * - O(S) for coordinate-indexed comparison (avoids O(S^2) nested lookup)
+ * Total: O(S log S), space O(S). Returns changed cells in canonical (y, x, z) order
  * without mutating inputs or converting changes into write operations.
  */
 export function diffSnapshots(before: Snapshot, after: Snapshot): Result<SnapshotDiff> {

@@ -23,11 +23,14 @@ import {
 /**
  * Pure, deterministic BUILD plan compiler.
  *
- * Complexity:
+ * Complexity (S = snapshot cells, T = target cells, M = operations, M <= T):
+ * - O(S log S) for Snapshot SHA-256 integrity verification (canonical cell sorting)
  * - O(S) to index snapshot cells by coordinate key
  * - O(T log T) to canonically sort target cells in numeric (y, x, z) order
  * - O(T) to derive minimal non-destructive air->solid operations
- * Total: O(S + T log T), zero I/O, zero clocks/randomness, zero mutation of inputs.
+ * - O(T log T + M) to serialize and hash the resulting BuildPlan
+ * Total: O(S log S + T log T + M), space O(S + T + M).
+ * Zero I/O, zero clocks/randomness, zero mutation of inputs.
  */
 export function compileBuildPlan(input: CompileBuildPlanInput): Result<BuildPlan> {
   const checked = validateCompileInput(input);
