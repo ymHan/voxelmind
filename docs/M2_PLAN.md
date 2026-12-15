@@ -1,16 +1,16 @@
 # VoxelMind M2 상세 설계 및 12단계 개발 계획
 
-- 상태: 설계 초안 (M2 01/12 완료 산출물, 구현 전) / 작성일: 2026-12-15
+- 상태: 설계 기준선 확정 (M2 01-B 완료, ADR-0006~0008 채택 — 제품 구현 전) / 작성일: 2026-12-15 / 확정일: 2026-12-15
 - 기준 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [INTERFACES.md](INTERFACES.md), [SECURITY.md](SECURITY.md), [M1_VERIFICATION.md](M1_VERIFICATION.md)
-- 관련 ADR: 채택 [ADR-0001](adr/0001-monorepo-typescript.md)~[0005](adr/0005-durable-start-world-quarantine.md), 제안 [ADR-0006](adr/0006-durable-journal-storage.md), [ADR-0007](adr/0007-world-lock-and-service-ownership.md), [ADR-0008](adr/0008-observation-and-closure-evidence.md)
+- 관련 ADR: 채택 [ADR-0001](adr/0001-monorepo-typescript.md)~[0008](adr/0008-observation-and-closure-evidence.md)
 
-> 이 문서는 M2(“서버 없는 전체 흐름과 CLI”)의 **설계 기준과 12단계 구현 계획**을 정의한다. 실제 제품 코드 구현, 외부 의존성 설치, ADR 채택은 후속 단계와 사용자 검토를 거쳐 진행한다. M1 기준선(5개 패키지, 26개 테스트 파일, 175건, 정식 `Snapshot`/`BuildPlan` SHA-256 및 `operationId` 규약)은 전 단계에서 보존한다.
+> 이 문서는 M2(“서버 없는 전체 흐름과 CLI”)의 **확정된 설계 기준선과 12단계 구현 계획**을 정의한다. 설계 채택과 제품 구현을 구분하며, 실제 제품 코드·신규 패키지·외부 의존성 구현은 M2 02단계부터 진행한다. M1 기준선(5개 패키지, 26개 테스트 파일, 175건, 정식 `Snapshot`/`BuildPlan` SHA-256 및 `operationId` 규약)은 전 단계에서 보존한다.
 
 ---
 
 ## 1. 단일 저장 조정자 및 멱등성 설계
 
-상세 저장 포맷·저장 위치·보존 정책은 [ADR-0006](adr/0006-durable-journal-storage.md)(제안)을 따른다. 모든 영속 쓰기는 정규화된 세계별 **단일 저장 조정자(Single Storage Coordinator)** 의 직렬화 큐를 통과하며, 오직 조정자만 `commitSeq`, 작업별 `sequence`, `revision`을 단조 발급한다.
+상세 저장 포맷·저장 위치·`drvfs` 거절·손상 유형 A~H·`fsync` 불명(`STORE_UNCERTAIN`) 처리·보존 정책은 [ADR-0006](adr/0006-durable-journal-storage.md)(채택)을 따른다. 모든 영속 쓰기는 `@voxelmind/journal-store`의 정규화된 세계별 **단일 저장 조정자(Single Storage Coordinator)** 직렬화 큐를 통과하며, 오직 조정자만 `commitSeq`, 작업별 `sequence`, `revision`을 단조 발급한다. `fsync` 실패 등 커밋 결과 불명 시에는 즉시 `STORE_UNCERTAIN`으로 전환해 신규 쓰기·실행 발행·동일 `sequence`/`revision` 재발급을 금지하고 안전 재개방·로그 재생·멱등성 키 대조로 확정한다.
 
 ### 1.1 `JournalPort` 메서드별 처리 순서와 커밋 경계
 
@@ -183,29 +183,29 @@ sequenceDiagram
 
 ### 4.1 15개 장애 시점별 대응표
 
-| #   | 장애 발생 지점                      | 영속 저장된 상태                                           | 재시작 시 복원 상태                                 | `INTERRUPTED` 처리 | 세계 격리                        | 추가 쓰기 허용                  | 필요 종결 증거              | 재관찰 필요              | 예상 오류 코드                                      | 후속 테스트 방법                                          |
-| --- | ----------------------------------- | ---------------------------------------------------------- | --------------------------------------------------- | ------------------ | -------------------------------- | ------------------------------- | --------------------------- | ------------------------ | --------------------------------------------------- | --------------------------------------------------------- |
-| 1   | 작업 등록 커밋 전 종료              | 기록 없음 (또는 끝 불완전 꼬리)                            | 작업 없음                                           | 아니오             | 아니오                           | 예                              | 없음                        | 아니오                   | `JOURNAL_ERROR`(당시)                               | `register` `fsync` 전 중단 주입                           |
-| 2   | 작업 등록 커밋 후 응답 유실         | `REGISTERED`(`CREATED`, rev 1)                             | `CREATED` → 재시작 시 `INTERRUPTED`                 | 예 (재시작 시)     | 아니오                           | 재시작 대조 후 예               | 없음                        | 아니오                   | 재요청 시 기존 ID 복원                              | `FAIL_AFTER_COMMIT` + 동일 `requestId` 재요청             |
-| 3   | 승인 저장 직전 종료                 | `AWAITING_APPROVAL`, 계획 있음, 승인 없음                  | `AWAITING_APPROVAL` → `INTERRUPTED`                 | 예                 | 아니오                           | 예 (새 작업)                    | 없음                        | 아니오                   | `APPROVAL_REQUIRED`                                 | `APPROVAL` append 전 중단                                 |
-| 4   | 승인 저장 직후 종료                 | `AWAITING_APPROVAL`, 미소비 승인 있음                      | `AWAITING_APPROVAL` → `INTERRUPTED`                 | 예                 | 아니오                           | 예 (새 작업; 구 승인 사용 불가) | 없음                        | 아니오                   | `INVALID_INPUT`                                     | `APPROVAL` 직후 종료 후 `execute` 거절 확인               |
-| 5   | 실행 시작 커밋 전 종료              | `AWAITING_APPROVAL`, 미소비 승인 (꼬리 배제)               | `AWAITING_APPROVAL` → `INTERRUPTED`                 | 예                 | 아니오                           | 예 (새 작업)                    | 없음                        | 아니오                   | `JOURNAL_ERROR`(당시)                               | `startExecution` 전 강제 종료(`AT-09`)                    |
-| 6   | 실행 시작 커밋 직후 종료            | 소비 승인 + `EXECUTION_STARTED` (`REVALIDATING`), 의도 0건 | `REVALIDATING` → `INTERRUPTED`                      | 예                 | 아니오                           | 예 (대조 후 새 작업)            | 없음                        | 대조 읽기 권장           | `INTERRUPTED`                                       | `startExecution` 직후 종료(`AT-09`)                       |
-| 7   | `WRITE_INTENT` 저장 전 종료         | `EXECUTING`, 이전 op 결과 확정, 현 op 의도 없음            | `EXECUTING` → `INTERRUPTED`                         | 예                 | 아니오 (미발행)                  | 대조 후 예                      | 없음                        | 대조 읽기                | `INTERRUPTED`                                       | N번째 의도 직전 중단                                      |
-| 8   | `WRITE_INTENT` 저장 후 발행 전 종료 | `WRITE_INTENT` 있음, `WRITE_RESULT` 없음                   | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재        | 예                 | **예 (`QUARANTINED`)**           | **금지 (`WORLD_QUARANTINED`)**  | 해당 `operationId` `CLOSED` | **필수** (종결 이후)     | `WORLD_QUARANTINED`                                 | 의도 저장 후 `dispatch` 전 종료(`AT-10`)                  |
-| 9   | 실제 쓰기 발행 후 응답 전 종료      | `WRITE_INTENT` 있음, `WRITE_RESULT` 없음                   | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재        | 예                 | **예 (`QUARANTINED`)**           | **금지 (`WORLD_QUARANTINED`)**  | 해당 `operationId` `CLOSED` | **필수** (종결 이후)     | `WORLD_QUARANTINED`                                 | `send()` 직후 프로세스 강제 종료(`AT-04`, `AT-10`)        |
-| 10  | 쓰기 성공 후 결과 기록 전 종료      | `WRITE_INTENT` 있음, 세계 변경됨, `WRITE_RESULT` 없음      | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재        | 예                 | **예 (`QUARANTINED`)**           | **금지 (`WORLD_QUARANTINED`)**  | 해당 `operationId` `CLOSED` | **필수** (종결 이후)     | `WORLD_QUARANTINED` / `OWNERSHIP_UNPROVEN`(복구 시) | 적용 후 `WRITE_RESULT` `fsync` 전 종료(`AT-04`)           |
-| 11  | `UNKNOWN` 기록 직후 종료            | `WRITE_RESULT(UNKNOWN)` 영속 저장                          | 비종결이면 `INTERRUPTED`, 종결이어도 격리 원인 복원 | 비종결 시 예       | **예 (`QUARANTINED`)**           | **금지 (`WORLD_QUARANTINED`)**  | 해당 `operationId` `CLOSED` | **필수** (종결 이후)     | `WORLD_QUARANTINED`                                 | `UNKNOWN` 저장 직후(및 `PARTIAL` 종결 후) 재시작(`AT-10`) |
-| 12  | 최종 평가 도중 종료                 | `EVALUATING`, 모든 의도 결과 확정(또는 미확인 존재)        | `EVALUATING` → `INTERRUPTED`                        | 예                 | 미확인 존재 시 예, 없으면 아니오 | 미확인 없으면 대조 후 예        | 미확인 시 `CLOSED`          | 대조 읽기 (격리 시 필수) | `INTERRUPTED`                                       | `EVALUATING` 중 읽기 전/후 중단                           |
-| 13  | 격리 해제 커밋 도중 종료            | `RELEASE_QUARANTINE` 미커밋 (꼬리 배제) 또는 커밋 완료     | 미커밋 시 격리 유지, 커밋 시 해제 유지              | 아니오             | 미커밋 시 **예**, 커밋 시 아니오 | 미커밋 시 **금지**              | 재검증 필요                 | 미커밋 시 재제출 가능    | `WORLD_QUARANTINED` / `JOURNAL_ERROR`               | `releaseQuarantine` `fsync` 전·후 중단                    |
-| 14  | 저널 마지막 레코드 부분 기록        | 마지막 커밋 앞까지 유효 + EOF 불완전 바이트                | 불완전 꼬리 배제·절단 후 마지막 유효 상태로 복원    | 미완료 존재 시 예  | 격리 원인 존재 시 예             | 원인 없으면 예                  | 원인 시 `CLOSED`            | 원인 시 필수             | 없음(복구 감사 로그)                                | 파일 끝 1B~N-1B 절단 테스트                               |
-| 15  | 저널 중간 레코드 손상               | 중간 체크섬·시퀀스·스키마 불일치                           | 해당 세계 **읽기 전용 격리(`CORRUPTED`)**           | 자동 쓰기 중단     | **읽기 전용 차단**               | **금지 (`JOURNAL_ERROR`)**      | 수동 백업/복구 필요         | 해당 없음                | `JOURNAL_ERROR`                                     | 파일 중간 1비트 변조 테스트                               |
+| #   | 장애 발생 지점                                                            | 영속 저장된 상태                                                         | 재시작 시 복원 상태                                                                                      | `INTERRUPTED` 처리                  | 세계 격리                                  | 추가 쓰기 허용                                    | 필요 종결 증거                        | 재관찰 필요                    | 예상 오류 코드                                      | 후속 테스트 방법                                                                                          |
+| --- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------ | ------------------------------------------------- | ------------------------------------- | ------------------------------ | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 1   | 작업 등록 커밋 전 종료                                                    | 기록 없음 (또는 끝 불완전 꼬리)                                          | 작업 없음                                                                                                | 아니오                              | 아니오                                     | 예                                                | 없음                                  | 아니오                         | `JOURNAL_ERROR`(당시)                               | `register` `fsync` 전 중단 주입                                                                           |
+| 2   | 작업 등록 커밋 후 응답 유실                                               | `REGISTERED`(`CREATED`, rev 1)                                           | `CREATED` → 재시작 시 `INTERRUPTED`                                                                      | 예 (재시작 시)                      | 아니오                                     | 재시작 대조 후 예                                 | 없음                                  | 아니오                         | 재요청 시 기존 ID 복원                              | `FAIL_AFTER_COMMIT` + 동일 `requestId` 재요청                                                             |
+| 3   | 승인 저장 직전 종료                                                       | `AWAITING_APPROVAL`, 계획 있음, 승인 없음                                | `AWAITING_APPROVAL` → `INTERRUPTED`                                                                      | 예                                  | 아니오                                     | 예 (새 작업)                                      | 없음                                  | 아니오                         | `APPROVAL_REQUIRED`                                 | `APPROVAL` append 전 중단                                                                                 |
+| 4   | 승인 저장 직후 종료                                                       | `AWAITING_APPROVAL`, 미소비 승인 있음                                    | `AWAITING_APPROVAL` → `INTERRUPTED`                                                                      | 예                                  | 아니오                                     | 예 (새 작업; 구 승인 사용 불가)                   | 없음                                  | 아니오                         | `INVALID_INPUT`                                     | `APPROVAL` 직후 종료 후 `execute` 거절 확인                                                               |
+| 5   | 실행 시작 커밋 전 종료                                                    | `AWAITING_APPROVAL`, 미소비 승인 (꼬리 배제)                             | `AWAITING_APPROVAL` → `INTERRUPTED`                                                                      | 예                                  | 아니오                                     | 예 (새 작업)                                      | 없음                                  | 아니오                         | `JOURNAL_ERROR`(당시)                               | `startExecution` 전 강제 종료(`AT-09`)                                                                    |
+| 6   | 실행 시작 커밋 직후 종료                                                  | 소비 승인 + `EXECUTION_STARTED` (`REVALIDATING`), 의도 0건               | `REVALIDATING` → `INTERRUPTED`                                                                           | 예                                  | 아니오                                     | 예 (대조 후 새 작업)                              | 없음                                  | 대조 읽기 권장                 | `INTERRUPTED`                                       | `startExecution` 직후 종료(`AT-09`)                                                                       |
+| 7   | `WRITE_INTENT` 저장 전 종료                                               | `EXECUTING`, 이전 op 결과 확정, 현 op 의도 없음                          | `EXECUTING` → `INTERRUPTED`                                                                              | 예                                  | 아니오 (미발행)                            | 대조 후 예                                        | 없음                                  | 대조 읽기                      | `INTERRUPTED`                                       | N번째 의도 직전 중단                                                                                      |
+| 8   | `WRITE_INTENT` 저장 후 발행 전 종료                                       | `WRITE_INTENT` 있음, `WRITE_RESULT` 없음                                 | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재                                                             | 예                                  | **예 (`QUARANTINED`)**                     | **금지 (`WORLD_QUARANTINED`)**                    | 해당 `operationId` `CLOSED`           | **필수** (종결 이후)           | `WORLD_QUARANTINED`                                 | 의도 저장 후 `dispatch` 전 종료(`AT-10`)                                                                  |
+| 9   | 실제 쓰기 발행 후 응답 전 종료                                            | `WRITE_INTENT` 있음, `WRITE_RESULT` 없음                                 | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재                                                             | 예                                  | **예 (`QUARANTINED`)**                     | **금지 (`WORLD_QUARANTINED`)**                    | 해당 `operationId` `CLOSED`           | **필수** (종결 이후)           | `WORLD_QUARANTINED`                                 | `send()` 직후 프로세스 강제 종료(`AT-04`, `AT-10`)                                                        |
+| 10  | 쓰기 성공 후 결과 기록 전 종료                                            | `WRITE_INTENT` 있음, 세계 변경됨, `WRITE_RESULT` 없음                    | `EXECUTING` → `INTERRUPTED` + 격리 원인 등재                                                             | 예                                  | **예 (`QUARANTINED`)**                     | **금지 (`WORLD_QUARANTINED`)**                    | 해당 `operationId` `CLOSED`           | **필수** (종결 이후)           | `WORLD_QUARANTINED` / `OWNERSHIP_UNPROVEN`(복구 시) | 적용 후 `WRITE_RESULT` `fsync` 전 종료(`AT-04`)                                                           |
+| 11  | `UNKNOWN` 기록 직후 종료                                                  | `WRITE_RESULT(UNKNOWN)` 영속 저장                                        | 비종결이면 `INTERRUPTED`, 종결이어도 격리 원인 복원                                                      | 비종결 시 예                        | **예 (`QUARANTINED`)**                     | **금지 (`WORLD_QUARANTINED`)**                    | 해당 `operationId` `CLOSED`           | **필수** (종결 이후)           | `WORLD_QUARANTINED`                                 | `UNKNOWN` 저장 직후(및 `PARTIAL` 종결 후) 재시작(`AT-10`)                                                 |
+| 12  | 최종 평가 도중 종료                                                       | `EVALUATING`, 모든 의도 결과 확정(또는 미확인 존재)                      | `EVALUATING` → `INTERRUPTED`                                                                             | 예                                  | 미확인 존재 시 예, 없으면 아니오           | 미확인 없으면 대조 후 예                          | 미확인 시 `CLOSED`                    | 대조 읽기 (격리 시 필수)       | `INTERRUPTED`                                       | `EVALUATING` 중 읽기 전/후 중단                                                                           |
+| 13  | 격리 해제 커밋 도중 종료                                                  | `RELEASE_QUARANTINE` 미커밋 (꼬리 배제) 또는 커밋 완료                   | 미커밋 시 격리 유지, 커밋 시 해제 유지                                                                   | 아니오                              | 미커밋 시 **예**, 커밋 시 아니오           | 미커밋 시 **금지**                                | 재검증 필요                           | 미커밋 시 재제출 가능          | `WORLD_QUARANTINED` / `JOURNAL_ERROR`               | `releaseQuarantine` `fsync` 전·후 중단                                                                    |
+| 14  | 저널 마지막 레코드 부분 기록 (A) / 완전한 마지막 레코드 체크섬 불일치 (B) | A: 유효 접두의 물리적 미완료 꼬리 / B: 전체 길이 도달 후 SHA-256 불일치  | A: 배타 잠금 확인·증거 백업 후 절단 복구 / B: **자동 절단 금지**, `READ_ONLY_CORRUPTED`                  | A: 미완료 존재 시 예 / B: 쓰기 중단 | A: 원인 존재 시 예 / B: **읽기 전용 차단** | A: 원인 없으면 예 / B: **금지 (`JOURNAL_ERROR`)** | A: 원인 시 `CLOSED` / B: 수동 복구    | A: 원인 시 필수 / B: 해당 없음 | A: 복구 감사 로그 / B: `JOURNAL_ERROR`              | A: 1B~`END1` 직전 절단 / B: 마지막 레코드 1비트 변조 ([ADR-0006](adr/0006-durable-journal-storage.md) §4) |
+| 15  | 저널 중간 레코드 손상 (C~H) 및 `fsync` 결과 불명                          | C~H: 중간 손상·길이/마커/버전/시퀀스 위반·회귀 / `fsync` 실패: 커밋 불명 | C~H: 즉시 `READ_ONLY_CORRUPTED` / `fsync` 실패: `STORE_UNCERTAIN` → 안전 재개방·로그 재생·멱등성 키 대조 | 자동 쓰기·발행 즉시 중단            | **읽기 전용 또는 불확실 차단**             | **금지 (`JOURNAL_ERROR`)**                        | 손상 시 수동 복구 / 불명 시 재생 확정 | 해당 없음 / 원인 복원 시 필수  | `JOURNAL_ERROR`                                     | 중간 1비트 변조·`highWaterCommitSeq` 회귀·`fsync` 오류 주입                                               |
 
 ### 4.2 서비스 재시작 초기화 10단계 순서
 
-1. **서비스 잠금 및 세계별 OS 배타 잠금 획득** (`WorldLockPort`, [ADR-0007](adr/0007-world-lock-and-service-ownership.md)).
-2. **저장소 메타데이터 및 `world.journal` 헤더 무결성 확인**.
-3. **커밋 로그 순차 재생**: EOF 불완전 꼬리는 안전 백업 후 절단(`ftruncate`+`fsync`); 중간 손상은 즉시 읽기 전용(`JOURNAL_ERROR`) 전환.
+1. **서비스 잠금 및 세계별 OS 배타 잠금 획득** (`WorldLockPort`, 프로세스 수명 1:1 커널 FD, [ADR-0007](adr/0007-world-lock-and-service-ownership.md)).
+2. **저장소 메타데이터(`store.meta.json`, `world.meta.json`의 `highWaterCommitSeq`) 및 `world.journal` 헤더 무결성 확인** (`drvfs` 경로 거절 포함).
+3. **커밋 로그 순차 재생**: 명확히 물리적 미완료 꼬리(유형 A)만 배타 잠금 확인·원본 꼬리 백업(`fsync`+dir `fsync`) 후 절단(`ftruncate`+`fsync`); 완전한 마지막 레코드 체크섬 불일치(유형 B) 및 중간/논리/버전/회귀 손상(유형 C~H)은 **자동 절단·수정 금지** 및 즉시 `READ_ONLY_CORRUPTED`(`JOURNAL_ERROR`) 전환.
 4. **멱등성 인덱스 복원**: `(principalId, requestId)` 등록 맵과 `(taskId, eventId)` 이벤트 맵 복원.
 5. **`commitSeq`, 작업별 `sequence`·`revision`, 소비된 `approvalId` 복원**.
 6. **미완료 작업(`listUnfinished`) 열거**.
@@ -220,30 +220,33 @@ sequenceDiagram
 
 ## 5. 로컬 작업 서비스와 CLI 경계 설계
 
-상세 OS 잠금과 IPC 규격은 [ADR-0007](adr/0007-world-lock-and-service-ownership.md)(제안)을 따른다.
+상세 OS 잠금(프로세스 내 직접 커널 FD 수명 일치 원칙, 외부 헬퍼 배제)과 IPC 규격은 [ADR-0007](adr/0007-world-lock-and-service-ownership.md)(채택)을 따른다.
 
 ```mermaid
 flowchart TD
   CLI["apps/cli: CLI 클라이언트"] --> IPC["로컬 UDS IPC (0700/0600 + 세션 토큰)"]
   MCP["apps/mcp-server (M5 예정)"] -. 동일 IPC .-> IPC
-  IPC --> Svc["apps/cli: 로컬 서비스 진입점"]
+  IPC --> Svc["apps/cli: 로컬 서비스 진입점 (의존성 조립)"]
   Svc --> Core["packages/agent-core (TaskService 구현)"]
+  Svc -. JournalPort 주입 .-> Journal["packages/journal-store (@voxelmind/journal-store)"]
+  Svc -. 경량 시뮬레이션 어댑터 주입 .-> Sim["경량 시뮬레이션 어댑터 (test-support 분리)"]
   Core --> Design["packages/design-engine (LlmPort 주입)"]
   Core --> World["packages/world-engine (WorldPort 주입)"]
   Core --> Voxel["packages/voxel-engine"]
   Core --> Build["packages/build-engine (검증·실행·복구)"]
-  Core --> Lock["WorldLockPort (OS 배타 잠금)"]
-  Core --> Journal["FileJournal (JournalPort 구현)"]
+  Core --> Lock["WorldLockPort (프로세스 수명 1:1 OS 커널 잠금)"]
+  Core --> JournalPort["JournalPort (@voxelmind/shared)"]
 ```
 
 - **서비스·클라이언트 진입점 분리**: `apps/cli` 안에 CLI 명령 파서(클라이언트)와 로컬 서비스 진입점을 분리한다. 클라이언트 프로세스는 저널 파일·어댑터·`agent-core`를 직접 인스턴스화하지 않는다.
+- **저장소 조립 경계**: `agent-core`는 `@voxelmind/shared`의 `JournalPort`에만 의존하며 `@voxelmind/journal-store`를 직접 참조하지 않는다. 서비스 진입점이 `WorldLock` 획득 후 `FileJournal`을 생성·주입한다.
 - **승인 전달 방식**: CLI 클라이언트가 `get(taskId)`로 미리보기(영역, 좌표별 `before`/`after`, 전체 `target`, 블록 수, 한도, 복구 제한)를 출력하고, 사용자의 명시적 확인(`taskId` + `planHash` 대조)을 받은 뒤 신뢰된 로컬 승인 발급 엔드포인트로 `approvalId`를 영속 발급받아 `execute(taskId, approvalId)`를 호출한다.
 - **응답 유실 및 다중 CLI 동시 요청**:
   - `prepare`/`prepareRecovery` 응답 유실 시 CLI는 동일 `requestId`로 재요청해 기존 `taskId`를 받는다.
   - `execute` 응답 유실 시 동일 `(taskId, approvalId)` 재요청은 주체·소비 승인 일치 검증 후 기존 `executionId`와 상태를 반환한다.
   - 두 CLI가 동시에 새 작업을 등록하면 하나만 `CREATED`, 다른 하나는 `BUSY`; 진행 중 작업의 `get`/`cancel`은 허용된다.
 - **민감정보 노출 방지**: 오류 메시지·로그·`TaskView`·저널에 API 키·세션 토큰·자격정보·공급자 원문을 남기지 않는다.
-- **M2 CLI 모의 데모 조립 경계**: `@voxelmind/test-support`는 테스트 전용(`private`)이므로 `apps/cli`·`packages/agent-core`의 제품 `dependencies`에 넣지 않는다. M2 CLI 데모는 별도 경량 시뮬레이션 어댑터 패키지 또는 테스트 하네스(`devDependencies`)로 분리해 제품 코드의 테스트 구현 의존을 원천 차단한다.
+- **M2 CLI 모의 데모 조립 경계**: `@voxelmind/test-support`는 테스트 전용(`private`)이므로 `apps/cli`·`packages/agent-core`의 제품 `dependencies`에 넣지 않는다. CLI 데모는 테스트 장애 주입 `control` API가 없는 **별도의 경량 시뮬레이션 어댑터**로 분리해 서비스 조립부에서만 주입한다.
 
 ---
 
@@ -275,60 +278,60 @@ flowchart TD
 
 > **의존성과 안전성 순서 원칙**: ① 영속 저널(02) → 재시작·격리(03) → OS 잠금·로컬 서비스(04) → 준비·승인·원자적 시작(05~06)을 모두 검증한 **이후에만** 실제 블록 쓰기 실행 엔진(07)을 활성화한다. ② 02~03단계는 격리된 임시 디렉터리 저장소로 저널·격리 자체를 검증하고, 04단계부터 프로세스 간 OS 배타 잠금과 실제 재시작 소유권을 결합한다.
 
-### 01단계 — 영속성 및 실행 안전 계약 설계 (현재 단계)
+### 01단계 (01/12 · 01-B) — 영속성 및 실행 안전 계약 설계 확정 (완료)
 
-- **목적**: `Q-04` 저장소, OS 배타 잠금, 관찰·종결 인과 증명, 크래시 복구, 시간·예산, 로컬 서비스·CLI 경계와 M2 12단계 계획을 확정한다.
+- **목적**: `Q-04` 저장소, OS 배타 잠금, 관찰·종결 인과 증명, 6계층 버전 정책, 크래시·`fsync` 불명 복구, 시간·예산, 로컬 서비스·CLI 경계와 M2 12단계 계획을 확정한다.
 - **선행 조건**: M1 최종 `PASS`(5개 패키지, 26파일, 175건).
-- **구현 범위**: ADR 초안 3건(`0006`~`0008`), `docs/M2_PLAN.md`, `docs/adr/README.md`, `docs/ROADMAP.md` 갱신.
-- **제외 범위**: 제품 코드 변경, 외부 패키지 설치, ADR 자동 채택, 실제 데이터 파일 생성.
+- **구현 범위**: [ADR-0006](adr/0006-durable-journal-storage.md)~[0008](adr/0008-observation-and-closure-evidence.md) 검토·보완·채택, `docs/M2_PLAN.md`, `docs/adr/README.md`, `docs/ROADMAP.md`, `docs/REQUIREMENTS.md`, `docs/INTERFACES.md`, `docs/ARCHITECTURE.md` 정합성 갱신.
+- **제외 범위**: 제품 코드 변경, 신규 패키지 생성, 외부 패키지 설치, 실제 데이터 파일 생성.
 - **관련 패키지**: 문서 중심 (기존 5개 패키지 기준선 무변경 검증).
-- **관련 공개 계약**: `JournalPort`, `WorldPort`, `TaskService`, `ClosedWrite`, `Snapshot` 검토.
-- **신규/수정 파일**: `docs/adr/0006-*.md`, `0007-*.md`, `0008-*.md`, `docs/M2_PLAN.md`, `docs/adr/README.md`, `docs/ROADMAP.md`.
-- **필수 테스트**: M1 기준선 175건 재실행, 문서 링크·정합성 감사.
-- **장애 주입 사례**: 설계 단계 15종 장애 대응표 정의.
-- **완료 조건**: 5개 품질 명령(캐시 우회) 통과, 제품 코드 변경 0건, 사용자 검토 목록 정리.
+- **관련 공개 계약**: `JournalPort`, `WorldPort`, `TaskService`, `ClosedWrite`, `ObservationReceipt`, 6계층 버전 정책 확정.
+- **신규/수정 파일**: `docs/adr/0006-*.md`, `0007-*.md`, `0008-*.md`, `docs/M2_PLAN.md`, `docs/adr/README.md`, `docs/ROADMAP.md`, `docs/REQUIREMENTS.md`, `docs/INTERFACES.md`, `docs/ARCHITECTURE.md`.
+- **필수 테스트**: M1 기준선 175건 재실행, 문서 상대 링크·ADR 일관성 감사.
+- **장애 주입 사례**: 손상 유형 A~H, `fsync` 7개 실패 지점, 잠금 장애 9종, 크래시 15종 대응표 확정.
+- **완료 조건**: 5개 품질 명령(캐시 우회) 통과, 제품 코드 변경 0건, ADR-0006~0008 채택 완료.
 - **관련 AT/NFR**: `AT-01~11`, `NFR-01~08` 설계 추적성 확보.
 
-### 02단계 — 파일 기반 영속 저널 (`FileJournal`)
+### 02단계 — 파일 기반 영속 저널 (`@voxelmind/journal-store`)
 
-- **목적**: [ADR-0006](adr/0006-durable-journal-storage.md) 채택 후 `JournalPort`의 append-only 프레이밍 파일 구현체를 구축한다.
-- **선행 조건**: 01단계 완료 및 ADR-0006 검토·채택(및 ADR-0008 계약 옵션 확정).
-- **구현 범위**: `VMJ1`/`REC1`/`END1` 프레이밍, SHA-256 체크섬, `fsync`/디렉터리 `fsync`, `worldKey` 경로 격리, 단일 저장 조정자, `register`/`append`/`startExecution`/`read`/`listUnfinished`/`listQuarantined`, EOF 불완전 꼬리 배제, 중간 손상 읽기 전용 전환.
-- **제외 범위**: OS 배타 잠금(04단계), 실제 실행 엔진(07단계), 자동 배경 삭제.
-- **관련 패키지**: `@voxelmind/shared`(계약 보완 시), 신규 영속 저장소 모듈(예: `packages/agent-core` 내부 저장 어댑터 또는 전용 패키지 `@voxelmind/journal-store`).
+- **목적**: [ADR-0006](adr/0006-durable-journal-storage.md)에 따라 신규 제품 패키지 `packages/journal-store`(`@voxelmind/journal-store`)에 `JournalPort`의 append-only 프레이밍 파일 구현체를 구축한다.
+- **선행 조건**: 01-B 완료 (`ADR-0006` 채택 완료).
+- **구현 범위**: `packages/journal-store` 패키지 구성(`dependencies`: `@voxelmind/shared`, `devDependencies`: `@voxelmind/test-support`), `VMJ1`/`REC1`/`END1` 프레이밍, SHA-256 체크섬, `fsync`/디렉터리 `fsync`, `worldKey` 경로 격리, `drvfs` 경로 거절, 단일 저장 조정자, `register`/`append`/`startExecution`/`read`/`listUnfinished`/`listQuarantined`, 손상 유형 A~H 처리(B는 자동 절단 금지), `fsync` 실패 `STORE_UNCERTAIN` 전환·안전 재개방·재생.
+- **제외 범위**: 실제 프로세스 간 OS 배타 잠금(04단계), `ADR-0008` v2 격리 해제 커밋(03단계), 실행 엔진(07단계), 실제 compaction 구현. **단, 02단계의 격리된 임시 디렉터리 테스트는 실제 서비스에서 OS 잠금 없이 실행하는 근거로 사용하지 않는다.**
+- **관련 패키지**: `@voxelmind/journal-store`(신규), `@voxelmind/shared`, `@voxelmind/test-support`(devDep).
 - **관련 공개 계약**: `JournalPort`, `JournalEvent`, `JournalAppend`, `StartExecutionInput`.
-- **신규/수정 예정 파일**: 파일 저널 코덱·리더·라이터·조정자 구현 및 적합성·장애 테스트.
-- **필수 테스트**: 기존 `JOURNAL_PORT_CONFORMANCE_CASES` 전체 통과 + 임시 디렉터리 영속 재오픈 검증.
-- **장애 주입 사례**: 레코드 끝 1B~N-1B 절단, 중간 1비트 변조, `fsync` 전/후 실패, `worldId` 경로 이탈 문자열(`../`), 동일 `requestId`/`eventId` 충돌.
-- **완료 조건**: 적합성 테스트 + 파일 내구성·손상 테스트 전부 통과, `Q-04` 구현 근거 확보.
+- **신규/수정 예정 파일**: `packages/journal-store/{package.json,tsconfig.json,tsconfig.typecheck.json,src/**,test/**}`.
+- **필수 테스트**: 기존 `JOURNAL_PORT_CONFORMANCE_CASES` 전원 통과 + 임시 디렉터리 영속 재오픈·인덱스 재구축 검증.
+- **장애 주입 사례**: 손상 유형 A(1B~`END1` 직전 절단 + 백업 보존), B(완전한 마지막 레코드 1비트 변조 → 자동 절단 금지·`READ_ONLY_CORRUPTED`), C~G(중간 손상·비정상 길이·잘못된 마커·시퀀스 불연속·미지 버전), H(`highWaterCommitSeq` 회귀), `write` 부분 실패·`fsync` 실패(`STORE_UNCERTAIN` + 번호 미재발급 + 재개방 재생), `ENOSPC`, `drvfs`/경로 이탈 차단.
+- **완료 조건**: 적합성 테스트 + 손상 A~H + `STORE_UNCERTAIN` 테스트 전부 통과, M1 기존 175건 보존.
 - **관련 AT/NFR**: `AT-09`, `AT-11`, `NFR-07`, `NFR-08`.
 
-### 03단계 — 재시작 복원 및 영속 세계 격리 해제
+### 03단계 — 재시작 복원, 영속 세계 격리 및 증거 계약 v2
 
-- **목적**: [ADR-0008](adr/0008-observation-and-closure-evidence.md) 채택에 따라 방어적 복사·직렬화·재시작 이후에도 유효한 종결 증거·`ObservationReceipt` 검증과 `releaseQuarantine` 단일 커밋을 구현한다.
-- **선행 조건**: 02단계 완료, ADR-0008 계약 옵션 확정.
-- **구현 범위**: `ClosedWrite`·`ObservationReceipt` 검증, 종결 확인 커밋(`C_i`) 선행 기록, 재관찰(`startedAfterCommitSeq >= C_i`) 검증, `releaseQuarantine` 원자 커밋, 재시작 시 `INTERRUPTED` 영속 등록·종결 작업 격리 복원·보존 제외 정책.
-- **제외 범위**: OS 잠금(04단계), 실제 블록 실행기(07단계).
-- **관련 패키지**: `@voxelmind/shared`, `@voxelmind/test-support`, `@voxelmind/world-engine`, 영속 저널 패키지.
-- **관련 공개 계약**: `JournalPort.releaseQuarantine`, `WorldPort.resolve`, `ClosedWrite`, `ObservationReceipt`(신규).
-- **신규/수정 예정 파일**: `packages/shared/src/{world-port,journal}.ts`, `packages/test-support/src/{mock-world,in-memory-journal}.ts`, 파일 저널 재시작·격리 해제 모듈 및 테스트.
-- **필수 테스트**: `observeWorld` 방어적 복사 경유 정상 해제, 재시작 후 이전 관찰 차단 및 신규 재관찰 해제, 다중 원인 부분 충족 거절.
-- **장애 주입 사례**: 동일 ms 선후 역전, 위조 `Snapshot`(유효 SHA-256), 타 세계 증거, `releaseQuarantine` 커밋 중 종료, 종결 작업의 `UNKNOWN` 쓰기 후 재시작, 보존 정리 시 격리 레코드 보호.
-- **완료 조건**: `AT-10` 핵심 격리·재시작 시나리오 및 회귀 테스트 통과, 추가 쓰기 0회.
+- **목적**: [ADR-0008](adr/0008-observation-and-closure-evidence.md)(옵션 1)에 따라 6계층 독립 버전(`EVIDENCE_CONTRACT_VERSION = "2"`, `JOURNAL_EVENT_SCHEMA_VERSION = "2"` — M1 `Design`/`BuildPlan`/`Snapshot` 해시/`operationId` 버전 `"1"` 불변)을 반영하고, 재시작 대조·미완료 작업 처리·영속 세계 격리·`releaseQuarantine` 단일 커밋을 구현한다.
+- **선행 조건**: 02단계 완료 (`ADR-0008` 채택 완료).
+- **구현 범위**: `@voxelmind/shared`에 `ClosedWrite` v2(`worldId`, `closedAt`, `evidenceVersion`, `causalSeq?`), `ObservationReceipt`, `VerifiedObservation`, `CLOSURE_VERIFIED` 이벤트 및 검증기 구현; `MockWorldAdapter`/`InMemoryJournal`/`FileJournal`에서 `WeakMap` 제거 및 9대 격리 해제 조건(`startedAfterCommitSeq >= max(C_i)` 및 선행 시작 읽기 거절 포함) 적용; 재시작 시 `INTERRUPTED` 영속 기록·종결 작업 격리 복원·보존 제외 규칙 검증.
+- **제외 범위**: 실제 프로세스 간 OS 배타 잠금(04단계), 블록 실행 엔진(07단계).
+- **관련 패키지**: `@voxelmind/shared`, `@voxelmind/journal-store`, `@voxelmind/world-engine`, `@voxelmind/test-support`.
+- **관련 공개 계약**: `JournalPort.releaseQuarantine`, `WorldPort.resolve`, `ClosedWrite`, `ObservationReceipt`, `VerifiedObservation`, `EVIDENCE_CONTRACT_VERSION`, `JOURNAL_EVENT_SCHEMA_VERSION`.
+- **신규/수정 예정 파일**: `packages/shared/src/{primitives,world-port,journal}.ts`, `packages/world-engine/src/observation.ts`, `packages/journal-store/src/{quarantine,restart}.ts`, `packages/test-support/src/{mock-world,in-memory-journal,conformance}.ts` 및 관련 테스트.
+- **필수 테스트**: `observeWorld` 방어적 복사 경유 정상 해제, JSON 직렬화·재시작 후 종결 이전 관찰 차단 및 신규 재관찰 해제, **종결 이전 시작→종결 이후 완료 읽기 거절**, 다중 원인 부분 충족 거절, M1 `BuildPlan`/`Snapshot`/`operationId` 고정 벡터 무변경 확인.
+- **장애 주입 사례**: 동일 ms 선후 역전, 선행 시작 읽기 중 지연 적용, 위조 `ObservationReceipt`/유효 SHA-256 `Snapshot`, 타 세계 증거, `releaseQuarantine` 커밋 전/후 종료, 종결 작업의 `UNKNOWN` 쓰기 후 재시작, 보존 정리 시 격리·복구 레코드 보호.
+- **완료 조건**: `AT-10` 격리·재시작·인과 순서 시나리오 및 회귀 테스트 전부 통과, 추가 쓰기 0회, M1 해시 벡터 불변.
 - **관련 AT/NFR**: `AT-04`, `AT-10`, `NFR-05`, `NFR-08`.
 
 ### 04단계 — 로컬 작업 서비스 기반과 세계별 OS 배타 잠금
 
-- **목적**: [ADR-0007](adr/0007-world-lock-and-service-ownership.md)에 따라 세계별 OS 배타 잠금(`WorldLockPort`), `worldId` 정규화, 로컬 UDS IPC 서버·클라이언트 골격, 재시작 초기화 파이프라인을 구축한다.
-- **선행 조건**: 02~03단계 완료, ADR-0007 검토·채택.
-- **구현 범위**: `WorldLockPort`(Linux/WSL 커널 `flock`/추상 소켓), `0700`/`0600` 런타임 디렉터리·권한 검증, 세션 토큰·호출 주체(`principalId`) 바인딩, NDJSON UDS 서버/클라이언트, 재시작 10단계 초기화.
+- **목적**: [ADR-0007](adr/0007-world-lock-and-service-ownership.md)에 따라 프로세스 수명 1:1 커널 잠금(`WorldLockPort`), `worldId` 정규화, 로컬 UDS IPC 서버·클라이언트 골격, `WorldLock` 선행 획득 기반 재시작 10단계 초기화를 구축한다.
+- **선행 조건**: 02~03단계 완료 + **M2 04단계 진입 전 필수 PoC** (Node.js 24 WSL `ext4` 환경에서 프로세스 내 직접 `flock(2)` 커널 잠금 바인딩 검증; 외부 헬퍼 프로세스 방식 배제).
+- **구현 범위**: `WorldLockPort`(프로세스 내 직접 커널 `flock` FD 보유), `FileJournal` 오픈 시 `WorldLockLease` 필수 강제, 세계 레지스트리 정규화, `0700`/`0600` 런타임 디렉터리·권한·`O_NOFOLLOW`·`drvfs` 거절 검증, 세션 토큰·호출 주체(`principalId`) 바인딩, NDJSON UDS 서버/클라이언트, 재시작 10단계 초기화.
 - **제외 범위**: 계획 생성·실행 로직(05~07단계), MCP 서버(M5).
-- **관련 패키지**: `@voxelmind/agent-core`(신규), `apps/cli`(서비스/IPC 경계 기초).
-- **관련 공개 계약**: `TaskService`, `WorldGate`.
+- **관련 패키지**: `@voxelmind/agent-core`(신규; `JournalPort`만 의존, `@voxelmind/journal-store` 직접 참조 금지), `apps/cli`(서비스 조립부·IPC 경계 기초).
+- **관련 공개 계약**: `TaskService`, `WorldGate`, `JournalPort`.
 - **신규/수정 예정 파일**: `packages/agent-core/package.json`, `world-lock.ts`, `world-registry.ts`, `service-bootstrap.ts`, 로컬 IPC 서버/클라이언트 및 다중 프로세스 테스트.
-- **필수 테스트**: 동일 `worldKey` 중복 서비스 기동 차단, 타 세계 독립 기동, 다중 클라이언트 동시 연결, 권한/심볼릭 링크 거부.
-- **장애 주입 사례**: 자식 프로세스 서비스 `SIGKILL` 강제 종료 후 stale 삭제 없이 즉시 잠금 재획득 및 재시작 `INTERRUPTED` 복원, `worldId` 별칭 우회 시도.
-- **완료 조건**: 프로세스 간 OS 배타 잠금 및 재시작 복구 통합 테스트 통과.
+- **필수 테스트**: 동일 `worldKey` 중복 서비스 기동 차단, 타 세계 독립 기동, OS 잠금 획득 전 저널 복원 시도 차단, 다중 클라이언트 동시 연결, 권한/심볼릭 링크/`drvfs` 거부.
+- **장애 주입 사례**: 서비스 프로세스 `SIGKILL` 강제 종료 후 stale 삭제 없이 즉시 잠금 재획득 및 재시작 `INTERRUPTED` 복원, 두 서비스 동시 기동 경합, 잠금 획득 직후 프로세스 종료, 기존 서비스 생존 중 신규 기동, `worldId` 별칭 우회 시도.
+- **완료 조건**: 프로세스 간 OS 배타 잠금 및 9종 잠금 장애 시나리오 통합 테스트 통과.
 - **관련 AT/NFR**: `AT-08`, `AT-09`, `NFR-05`, `NFR-08`.
 
 ### 05단계 — 작업 준비 생명주기 (`design-engine` + `prepare`/`get`/`cancel`)
@@ -445,11 +448,16 @@ flowchart TD
 
 ---
 
-## 8. M2 02단계 진입 전 확정해야 할 설계 검토 결정 목록
+## 8. 확정된 설계 기준선 요약 및 후속 검증 항목
 
-아래 항목은 현재 **제안 상태**이며, 02단계 구현 착수 전 사용자 또는 설계 검토로 확정해야 한다.
+### 8.1 M2 01-B에서 채택 확정된 설계 기준선
 
-1. **[ADR-0006](adr/0006-durable-journal-storage.md) 채택 여부 (`Q-04`)**: append-only 프레이밍 파일 저널 채택, 기본 저장 위치(`~/.local/share/voxelmind`), `drvfs` 경로 정책(경고 vs 거절), 정상 종결 작업 기본 보존 기간(30일 제안) 및 명시적 `prune` 방식.
-2. **[ADR-0007](adr/0007-world-lock-and-service-ownership.md) 채택 여부**: `WorldLockPort`의 1차 Linux/WSL 구현 방식(`/usr/bin/flock` 상주 헬퍼 vs Linux Abstract UDS vs 경량 네이티브 바인딩), 런타임 디렉터리 기본값, M2 CLI 데모용 모의 어댑터 분리 방식(경량 시뮬레이션 패키지 vs 테스트 하네스).
-3. **[ADR-0008](adr/0008-observation-and-closure-evidence.md) 채택 및 계약 호환 전략**: `ClosedWrite`·`ObservationReceipt`·`ReleaseQuarantineInput` 확장을 **옵션 1(정식 필수 필드 승격, M1 테스트 동시 갱신)** 으로 갈지, **옵션 2(선택 필드 하위 호환, 파일 저널에서 필수 강제)** 로 갈지 선택.
-4. **신규 패키지 구획**: 영속 파일 저널 구현을 `packages/agent-core` 내부 모듈로 둘지, 별도 `@voxelmind/journal-store` 패키지로 분리할지 최종 확인([ARCHITECTURE.md](ARCHITECTURE.md) §2 모듈 표와 정합 유지).
+1. **[ADR-0006](adr/0006-durable-journal-storage.md) (채택, `Q-04` 설계 해소)**: `@voxelmind/journal-store`(`packages/journal-store`)에 append-only 프레이밍·SHA-256·`fsync` 파일 저널 구현, 기본 경로 `~/.local/share/voxelmind`(테스트 임시 디렉터리, `drvfs` 거절), 손상 유형 A~H 분리(B 자동 절단 금지), `fsync` 불명 `STORE_UNCERTAIN`, 정상 종결 30일·명시적 정리·미완료/격리/복구 영구 제외.
+2. **[ADR-0007](adr/0007-world-lock-and-service-ownership.md) (채택)**: 정규화 `worldKey`별 OS 배타 잠금(`WorldLockPort`), Linux/WSL `flock` 커널 잠금 + 프로세스 수명 1:1 FD 직접 일치(외부 헬퍼 배제), `0700`/`0600` UDS IPC + 세션 토큰, 다중 CLI·향후 MCP 공용 서비스, `@voxelmind/test-support` 비의존 + CLI 데모용 경량 시뮬레이션 어댑터 분리.
+3. **[ADR-0008](adr/0008-observation-and-closure-evidence.md) (채택, 옵션 1)**: `ClosedWrite` v2 + `ObservationReceipt` + `VerifiedObservation` 필수 계약 확장(`WeakMap` 제거), 6계층 독립 버전(`EVIDENCE_CONTRACT_VERSION = "2"`, `JOURNAL_EVENT_SCHEMA_VERSION = "2"`; M1 `Design`/`BuildPlan`/`Snapshot` 해시/`operationId` `"1"` 불변), 9대 격리 해제 조건 및 선행 시작 읽기 거절.
+
+### 8.2 남은 구현·후속 검증 항목 (M2 02단계 차단 아님)
+
+1. **M2 04단계 진입 전 필수 검증**: Node.js 24 WSL `ext4` 환경에서 프로세스 내 직접 `flock(2)` 커널 잠금 바인딩(경량 N-API 애드온 등, 보조 비교: Linux 인-프로세스 Abstract UDS) PoC 검증 및 `SIGKILL`·`drvfs` 테스트.
+2. **명시적 Compaction 명령(`voxelmind journal prune`) 구현 시점**: M2 02단계는 보존 제외 정책 및 append-only 저장 검증에 집중하고, 새 파일 작성→`fsync`→원자 `rename`→디렉터리 `fsync` 기반 compaction 명령은 M2 11단계 CLI 또는 운영 유틸리티 단계에서 연결.
+3. **M3/M4 미결정 항목**: `Q-01`(실제 Minecraft 서버/어댑터), `Q-02`(실제 LLM 공급자/금액 한도), `Q-03`(실제 세계 조건부 쓰기/단독 편집 충족 방식)은 기존 로드맵대로 M3~M4 진입 시 결정.

@@ -10,9 +10,9 @@ ADR은 선택의 근거와 대안, 비용, 재검토 조건을 기록한다.
 | [0003](0003-single-process-execution.md)         | 단일 작업 서비스·순차 실행·세계별 잠금        | 채택 | 2026-11-20 |
 | [0004](0004-cli-before-mcp.md)                   | CLI 검증 후 같은 서비스를 MCP에 연결          | 채택 | 2026-11-20 |
 | [0005](0005-durable-start-world-quarantine.md)   | 영속 실행 시작과 결과 불명 쓰기의 세계 격리   | 채택 | 2026-11-20 |
-| [0006](0006-durable-journal-storage.md)          | 영속 저널 저장소 및 데이터 관리 (`Q-04`)      | 제안 | -          |
-| [0007](0007-world-lock-and-service-ownership.md) | 세계별 OS 배타 잠금과 로컬 작업 서비스 소유권 | 제안 | -          |
-| [0008](0008-observation-and-closure-evidence.md) | 관찰 출처 및 종결 인과 순서 증명              | 제안 | -          |
+| [0006](0006-durable-journal-storage.md)          | 영속 저널 저장소 및 데이터 관리 (`Q-04`)      | 채택 | 2026-12-15 |
+| [0007](0007-world-lock-and-service-ownership.md) | 세계별 OS 배타 잠금과 로컬 작업 서비스 소유권 | 채택 | 2026-12-15 |
+| [0008](0008-observation-and-closure-evidence.md) | 관찰 출처, 종결 인과 순서 및 계약 버전 정책   | 채택 | 2026-12-15 |
 
 - **관찰된 기준선:** 설정과 파일에서 확인한 현황이다. 과거 승인 절차를 추정하지 않는다.
 - **제안:** 이번 설계에서 선택한 구현 기준 후보다. 기존의 승인된 결정으로 표현하지 않는다.

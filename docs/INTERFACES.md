@@ -534,7 +534,7 @@ releaseQuarantine은 현재 격리 원인 전체에 해당하는 종결 증거�
 미완료 작업과 격리 원인을 복원하는 기록은 보존 기간이 지나도 삭제 대상에서 제외한다.
 메모리 구현은 테스트 전용이다. 내부 진행 이벤트의 구독 상태와 영속 결과 저장은 독립적으로 처리한다.
 
-> **M2 설계 제안 메모 (2026-12-15, 미채택)**: 위 본문은 M1 기준선 계약(`@voxelmind/shared`, `schemaVersion: "1"`)을 유지한다. `ClosedWrite`의 `worldId`·`closedAt`·`causalSeq?` 확장과 방어적 복사·재시작 이후에도 검증 가능한 `ObservationReceipt`·`VerifiedObservation` 도입은 [ADR-0008](adr/0008-observation-and-closure-evidence.md)(제안) 및 [M2 상세 계획](M2_PLAN.md)에서 제안 중이며, 검토·채택 전까지 확정 계약에 반영하지 않는다.
+> **M2 계약 보완 채택 메모 (2026-12-15)**: 위 본문은 M1 구현 기준선(`@voxelmind/shared`, `SCHEMA_VERSION = "1"`)을 보존한다. [ADR-0008](adr/0008-observation-and-closure-evidence.md)(채택)에 따라 M2 02~03단계에서 `Design`·`BuildPlan`·`Snapshot` 해시·`operationId` 규약 버전(`"1"`)은 변경하지 않고, 증거 계약(`EVIDENCE_CONTRACT_VERSION = "2"`, `ClosedWrite`에 `worldId`·`closedAt`·`causalSeq?`, `ObservationReceipt`, `VerifiedObservation`)과 저널 이벤트 계약(`JOURNAL_EVENT_SCHEMA_VERSION = "2"`, `CLOSURE_VERIFIED`, `WORLD_GATE`)을 독립 버전으로 확장한다. 제품 코드 반영은 M2 02~03단계에서 수행한다.
 
 ## 7. 계약 검증
 

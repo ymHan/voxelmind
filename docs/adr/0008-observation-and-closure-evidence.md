@@ -1,144 +1,125 @@
-# ADR-0008: 관찰 출처 및 종결 인과 순서 증명
+# ADR-0008: 관찰 출처, 종결 인과 순서 증명 및 계약 버전 정책
 
-- 상태: 제안
+- 상태: 채택
 - 작성일: 2026-12-15
-- 검토일: 미정 (사용자·설계 검토 대기)
-- 적용 범위: M2 영속 세계 격리 해제(`releaseQuarantine`), M2~M3 `WorldPort`·`JournalPort`·대조 조정자 계약 보완
+- 검토일: 2026-12-15
+- 채택 범위: M2~M3 `ClosedWrite`·`ObservationReceipt`·`VerifiedObservation`·`ReleaseQuarantineInput`의 정식 필수 계약 확장(옵션 1), 6계층 독립 버전 정책, 방어적 복사·직렬화·재시작 이후 검증 가능한 종결·재관찰 인과 순서 규칙 (실제 TypeScript 계약 반영은 M2 02~03단계)
 - 연결: [ADR-0002](0002-provider-world-boundaries.md), [ADR-0005](0005-durable-start-world-quarantine.md), [ADR-0006](0006-durable-journal-storage.md), [INTERFACES.md](../INTERFACES.md), [M1_VERIFICATION.md](../M1_VERIFICATION.md)
-
-## 상태
-
-**제안 (Proposed)** — M1 04~06단계 검증에서 실증된 `ClosedWrite`·`Snapshot`·`releaseQuarantine` 계약 한계를 해소하기 위한 설계 초안이다. 이번 단계에서는 제품 계약 코드(`packages/shared`)나 기존 M1 해시 규약을 변경하지 않는다.
 
 ## 맥락
 
-M1 검증([quarantine-ordering-regression.test.ts](../../packages/test-support/test/quarantine-ordering-regression.test.ts), [quarantine-boundary.test.ts](../../packages/world-engine/test/quarantine-boundary.test.ts), [ROADMAP.md](../ROADMAP.md))에서 다음 7가지 계약 한계가 구체적으로 확인되었다.
+M1 검증([quarantine-ordering-regression.test.ts](../../packages/test-support/test/quarantine-ordering-regression.test.ts), [quarantine-boundary.test.ts](../../packages/world-engine/test/quarantine-boundary.test.ts))에서 확인된 7가지 한계(`ClosedWrite`의 `worldId`·`closedAt` 부재, `Snapshot` 출처 증명 부재, `WeakMap` 객체 참조 의존, 방어적 복사 시 참조 소실, 직렬화·재시작 후 검증 불가, 동일 밀리초 선후 모호성)를 제품 계약 수준에서 해소해야 한다.
 
-1. **`ClosedWrite`에 `worldId` 부재**: `ClosedWrite`만으로는 증거가 어느 정규화 세계에 결합되었는지 자족적으로 표현할 수 없다.
-2. **`ClosedWrite`에 `closedAt` 부재**: 처리 종결 시점 메타데이터가 계약에 없다.
-3. **`Snapshot`에 관찰 발급 출처 증명 부재**: `Snapshot`은 순수 상태 데이터이며, 호출자가 임의로 생성한 `Snapshot`도 정식 SHA-256을 계산해 넣으면 해시 무결성 검사를 통과한다.
-4. **`WeakMap` 객체 동일성 검증의 한계**: M1 `MockWorldAdapter`는 `WeakMap<Snapshot, RecordedObservation>`으로 출처를 검증했으나, 이는 단일 프로세스 메모리 참조에만 의존한다.
-5. **방어적 복사 이후 출처 소실**: `world-engine`의 `observeWorld()` → `verifySnapshotIntegrity()`가 새 방어적 복사본 `Snapshot`을 반환하면 `WeakMap` 조회가 실패함이 재현되었다.
-6. **직렬화·프로세스 재시작 이후 검증 불가**: JSON 직렬화나 서비스 재시작을 거치면 `WeakMap`과 메모리 발급 레지스트리가 소멸한다.
-7. **동일 밀리초 선후 모호성**: `observedAt >= closedAt` 비교는 같은 밀리초 안에서 종결 직전에 수행된 관찰을 종결 이후 재관찰로 오판한다.
+또한 현재 `@voxelmind/shared`의 `SCHEMA_VERSION = "1"`이 `Design`, `BuildPlan`, `JournalEvent`에 공유되어 있어, 공통 상수를 무작정 `"2"`로 올리면 M1에서 확정된 `BuildPlan` 정식 SHA-256 해시가 전부 바뀌는 부작용이 생긴다. 따라서 M2 01-B에서 **옵션 1(정식 필수 계약 확장)** 과 **계약별 독립 버전 정책**, 그리고 **종결 이전 시작 → 종결 이후 완료된 읽기의 거절 규칙**을 함께 확정한다.
 
-## 결정 제안
+## 채택된 결정
 
-**방식 D — 어댑터 발급 값 기반 증거(`ClosureEvidence`·`ObservationReceipt`) + 단일 서비스 조정자의 영속 인과 순서 기록 조합**을 제안한다.
+### 1. 옵션 1 채택: 정식 필수 증거 계약 확장 (`WeakMap` 제거)
 
-### 1. 핵심 불변식
+- 제품 계약에서 `WeakMap` 기반 객체 동일성 검증을 제거하고, 방어적 복사·JSON 직렬화·프로세스 재시작 이후에도 검증 가능한 **값 기반 필수 증거 계약**을 채택한다.
+- **종결 증거 (`ClosedWrite`)**:
+  - 발급 주체: 신뢰된 `WorldPort.resolve(worldId, operationId, signal)` 어댑터.
+  - 필수 필드: `evidenceVersion: "2"`, 정규화 `worldId`, `operationId`, `processing: "CLOSED"`, `outcome` (`APPLIED` | `NOT_APPLIED` | `UNKNOWN`), `closureEvidence`(어댑터 검증 가능 불투명 참조), `closedAt`(UTC ISO 8601), 선택적 `causalSeq?: number`, 선택적 `ownershipEvidence?: string`(`NOT_APPLIED` 시 금지).
+- **관찰 영수증 (`ObservationReceipt`) 및 `VerifiedObservation`**:
+  - 발급 주체: 신뢰된 `WorldPort.read()` 경계 + 로컬 작업 서비스의 대조 조정자(Reconciler). **클라이언트가 임의로 구성해 제출한 영수증이나 `Snapshot`은 전면 거절**한다.
+  - 필수 필드 (`ObservationReceipt`):
+    - `evidenceVersion: "2"`
+    - `observationId: string` (관찰 호출별 고유 ID)
+    - `worldId: string` (정규화 세계 ID)
+    - `region: Region` (관찰 영역)
+    - `snapshotHash: string` (`Snapshot` 정식 SHA-256 해시와 일치 필수)
+    - `startedAt: string` (`WorldPort.read()` 호출 시작 UTC 시각)
+    - `observedAt: string` (`Snapshot.observedAt`과 일치 필수)
+    - `startedAfterCommitSeq: number` (**`read()` 호출을 시작하기 직전** 저널에서 확인된 영속 `commitSeq` 하한)
+    - `adapterProvenance: string` (어댑터가 검증할 수 있는 출처 참조; 단순 `snapshotHash`와 분리)
+    - `causalSeq?: number` (어댑터가 제공 가능한 읽기 시작/선형화 시점의 단조 인과 순서)
+  - `VerifiedObservation`: `{ snapshot: Snapshot; receipt: ObservationReceipt }` — `world-engine`의 `observeWorld()` → `verifySnapshotIntegrity()`가 `Snapshot`을 방어적 복사·정규화해도 `snapshot.hash === receipt.snapshotHash`, `worldId`, `region`, `observedAt` 값 대조로 출처와 무결성이 그대로 유지된다.
 
-1. **신뢰 경계**: 클라이언트가 제출한 `Snapshot`이나 `ClosedWrite` 문자열만으로 격리를 해제하지 않는다. 오직 로컬 서비스의 신뢰된 대조 조정자(Reconciler)가 직접 `WorldPort.resolve()`와 `WorldPort.read()`를 호출해 획득한 검증 결과만 사용한다.
-2. **기존 M1 해시 규약 불변**: `Snapshot`, `BuildPlan`의 정식 SHA-256 해시 규약(버전 1)과 `operationId` 생성 규약은 변경하지 않는다. 출처·인과 메타데이터는 `Snapshot` 해시 입력에 섞지 않고 별도 영수증(`ObservationReceipt`)으로 결합한다.
-3. **인과 순서 이중 보장**:
-   - **조정자 영속 순서(필수, 재시작 생존)**: 조정자가 `WorldPort.resolve(worldId, operationId)`로 `CLOSED`를 확인하고 어댑터 검증을 마친 **종결 확인 기록(`CLOSURE_VERIFIED` 또는 `RECONCILIATION`)을 저널에 먼저 영속 커밋(`commitSeq = C_i`)** 한다. 그 **이후에 시작된** `WorldPort.read()` 결과(`startedAfterCommitSeq >= max(C_i)`)만 해당 원인의 종결 이후 재관찰로 인정한다.
-   - **어댑터 인과 순서(지원 시 추가 강제)**: 어댑터가 단조 `causalSeq`(또는 서버 인과 토큰)를 제공하는 경우 `receipt.causalSeq > closure.causalSeq`를 함께 강제한다.
-   - **단순 시각 비교 금지**: `observedAt >= closedAt`는 인과 순서 증명으로 절대 사용하지 않는다. 시각 비교는 보조 이상 탐지(예: 명백한 역행 검사)로만 쓰고, 순서는 영속 커밋 순서와 어댑터 `causalSeq`로 확정한다.
-4. **방어적 복사·직렬화·재시작 생존**:
-   - `ObservationReceipt`는 객체 참조(`WeakMap`)가 아닌 **값 기반 불변 구조**(`worldId`, `region`, `snapshotHash`, `observedAt`, `startedAfterCommitSeq`, `causalSeq?`, `provenance`)로 `Snapshot`과 결합한다.
-   - `world-engine`이 `Snapshot`을 방어적 복사·정규화하더라도 `snapshot.hash === receipt.snapshotHash` 및 `worldId`/`region`/`observedAt` 일치를 대조하므로 출처가 유지되며, 여전히 임의 위조 `Snapshot`은 유효한 `receipt`가 없어 거절된다.
-   - 프로세스 재시작 시에도 종결 확인 커밋(`C_i`)은 저널에 영속 남아 있으므로, 재시작 후 조정자가 새로 수행한 `WorldPort.read()`는 `startedAfterCommitSeq >= C_i` 조건을 만족하며 안전하게 검증된다.
+### 2. 종결 이후 재관찰 인과 순서 및 세계 격리 해제 9대 필수 조건
 
-### 2. 제안 계약 확장안 (TypeScript 설계 예시 — 코드 미변경)
+단순 시각 비교(`observedAt >= closedAt`)와 단순 SHA-256 일치는 인과·출처 증명으로 **절대 사용하지 않는다**. 다음 **9개 조건을 모두 충족**할 때만 단일 영속 커밋으로 세계 격리를 해제한다.
 
-```typescript
-/** 어댑터가 verify/resolve에서 반환하는 종결 증거 확장 후보 */
-type ClosedWriteV2Candidate = Readonly<{
-  worldId: string; // 정규화 세계 ID 결합 (추가 제안)
-  operationId: string;
-  processing: "CLOSED";
-  outcome: "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
-  closureEvidence: string; // 어댑터가 검증 가능한 불투명 증거 참조
-  closedAt: string; // UTC ISO 8601 (추가 제안)
-  causalSeq?: number; // 어댑터가 제공 가능한 단조 인과 순서 (선택)
-  ownershipEvidence?: string; // NOT_APPLIED 시 금지
-}>;
+1. **현재 격리 원인 전체 열거**: 해당 `canonicalWorldId`의 미해결 `WRITE_INTENT` 및 `UNKNOWN` `WRITE_RESULT` 원인 전체를 저널에서 열거한다.
+2. **모든 `operationId`의 신뢰된 종결 증거 확보**: 각 원인에 대해 신뢰된 어댑터의 `WorldPort.resolve()`와 검증기를 통해 `worldId`·`operationId`가 결합된 `CLOSED` 증거를 확인한다.
+3. **종결 증거의 선행 영속 기록 (`closureCommitSeq`)**: 확인된 각 `ClosedWrite`를 저널에 **`CLOSURE_VERIFIED` 커밋 레코드(`commitSeq = C_i`)로 먼저 영속 기록(`fsync`)** 한다. (프로세스 재시작 후에도 `C_i`가 저널에서 복원된다.)
+4. **모든 종결 이후에 시작된 재관찰**: 각 격리 원인의 영향 좌표를 덮는 `VerifiedObservation`의 **`receipt.startedAfterCommitSeq >= C_i`**(다중 원인 전체를 하나의 관찰로 덮는 경우 `>= max(C_i)`)가 성립해야 하며, 어댑터가 `causalSeq`를 제공하는 경우 **`receipt.causalSeq > closure.causalSeq`** 를 함께 충족해야 한다.
+   - **종결 이전 시작 → 종결 이후 완료된 읽기 처리 기준 (필수 거절)**: `WorldPort.read()`가 종결 커밋 전에 시작되어(`startedAfterCommitSeq < C_i`) 스캔 도중 쓰기가 늦게 적용·종결되고 `observedAt > closedAt` 시점에 끝난 읽기는 **종결 이전 상태를 포함할 수 있으므로 반드시 거절**한다.
+5. **영향 좌표 전체 포함**: 모든 격리 원인 `operationId`의 대상 좌표가 재관찰 `region` 및 검증된 `cells`에 누락 없이 포함되어야 한다.
+6. **관찰 출처 및 해시 무결성 검증**: `computeSnapshotHash(snapshot) === snapshot.hash === receipt.snapshotHash`, `worldId`/`region`/`observedAt` 일치, 그리고 신뢰된 어댑터/조정자의 `adapterProvenance` 검증을 모두 통과해야 한다.
+7. **증거와 재관찰 결과의 결합**: `releaseQuarantine` 입력에서 `worldId`, 모든 `ClosedWrite`, 모든 `VerifiedObservation`이 서로 모순 없이 결합되어야 한다.
+8. **격리 원인 변화 여부 재검증**: 단일 저장 조정자의 직렬화 경계 안에서 커밋 직전 현재 격리 원인 집합에 새로 추가된 미확인 쓰기가 없는지 다시 확인한다.
+9. **단일 영속 격리 해제 커밋**: [ADR-0006](0006-durable-journal-storage.md)의 단일 `RELEASE_QUARANTINE` 레코드 + `fsync`로 모든 종결 증거·재관찰 영수증·영향 작업별 `WORLD_GATE(RELEASED)`를 원자 확정한다.
 
-/** 어댑터 또는 신뢰된 관찰 경계가 발급하는 값 기반 관찰 영수증 (신규 제안) */
-type ObservationReceipt = Readonly<{
-  observationId: string; // 관찰 호출별 고유 ID
-  worldId: string; // 정규화 세계 ID
-  region: Region; // 관찰 영역
-  snapshotHash: string; // Snapshot 정식 SHA-256과 일치 필수
-  startedAt: string; // WorldPort.read() 시작 UTC 시각
-  observedAt: string; // Snapshot.observedAt과 일치 필수
-  startedAfterCommitSeq: number; // read() 시작 시점의 저널 commitSeq 하한
-  causalSeq?: number; // 어댑터 단조 인과 순서 (선택)
-  adapterProvenance: string; // 어댑터 검증 가능 출처 참조(단순 해시와 분리)
-}>;
+### 3. 계약별 독립 버전 정책 (6계층 분리)
 
-/** 방어적 복사·직렬화 이후에도 유지되는 검증된 재관찰 단위 (신규 제안) */
-type VerifiedObservation = Readonly<{
-  snapshot: Snapshot; // 기존 M1 Snapshot 계약 그대로 유지
-  receipt: ObservationReceipt;
-}>;
+[INTERFACES.md](../INTERFACES.md) §7(“호환되지 않는 변경은 스키마 버전을 올리고 ADR에 기록한다”)을 준수하면서도 M1의 `BuildPlan`·`Snapshot` 해시와 `operationId`를 단 1비트도 바꾸지 않기 위해 6개 버전을 명시적으로 분리한다.
 
-/** releaseQuarantine 입력 보완 후보 */
-type ReleaseQuarantineInputV2Candidate = Readonly<{
-  worldId: string;
-  closed: readonly ClosedWriteV2Candidate[];
-  observations: readonly VerifiedObservation[];
-}>;
-```
+| 계약 계층                   | 상수 / 필드                                                                                                    | 확정 버전           | M1 대비 변경 여부             | 영향 범위                                                                                                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. `Design` 스키마          | `DESIGN_SCHEMA_VERSION` (`SCHEMA_VERSION` 호환 별칭 유지)                                                      | `"1"`               | **변경 없음**                 | M1 설계 계약 100% 보존                                                                                                                                               |
+| 2. `BuildPlan` 스키마       | `BUILD_PLAN_SCHEMA_VERSION` (`SCHEMA_VERSION` 호환 별칭 유지)                                                  | `"1"`               | **변경 없음**                 | M1 정식 `BuildPlan` SHA-256 (`e20a01cd...`, 기준 집 `a544faf5...`) 100% 보존                                                                                         |
+| 3. `Snapshot` 해시 규약     | `SNAPSHOT_HASH_VERSION`                                                                                        | `"1"`               | **변경 없음**                 | M1 정식 `Snapshot` SHA-256 (`b06f2f69...`) 100% 보존                                                                                                                 |
+| 4. `operationId` 규약       | `OPERATION_ID_VERSION`                                                                                         | `"1"` (`op-v1-...`) | **변경 없음**                 | M1 고정 벡터 (`op-v1-e95c03fb...`) 100% 보존                                                                                                                         |
+| 5. 증거 및 저널 이벤트 계약 | `EVIDENCE_CONTRACT_VERSION` (`evidenceVersion`), `JOURNAL_EVENT_SCHEMA_VERSION` (`JournalEvent.schemaVersion`) | **`"2"`**           | **명시적 상향 (`"1" → "2"`)** | `ClosedWrite`, `ObservationReceipt`, `VerifiedObservation`, `ReleaseQuarantineInput`, `JournalEvent`(`WORLD_GATE`/`CLOSURE_VERIFIED`) — 아직 배포된 영속 데이터 없음 |
+| 6. 영속 저널 파일 포맷      | `JOURNAL_FORMAT_VERSION` / `JOURNAL_RECORD_VERSION`                                                            | `1` / `1`           | 신규 (M2 02단계)              | `@voxelmind/journal-store` 바이너리 프레임 헤더·레코드                                                                                                               |
 
-### 3. M1 공개 API 호환성 및 `schemaVersion` 영향 검토
+### 4. M2 02~03단계에서 영향을 받는 타입·함수·검증기·테스트 목록 (이번 단계 미수정)
 
-- **`Snapshot`, `Design`, `BuildPlan` 및 해시 규약**: 변경 없음 (`schemaVersion: "1"`, `SNAPSHOT_HASH_VERSION = 1`, `OPERATION_ID_VERSION = 1` 100% 보존).
-- **`ClosedWrite` / `ReleaseQuarantineInput` / `WORLD_GATE(RELEASED)` 반영 전략 (사용자 결정 필요)**:
-  - **옵션 1 (권장 — M2 02단계 이전 계약 확정)**: 아직 배포된 영속 저널 파일이 없으므로, `INTERFACES.md`와 `@voxelmind/shared`의 `ClosedWrite`에 `worldId`·`closedAt`·`causalSeq?`를 추가하고 `ObservationReceipt`·`VerifiedObservation`을 정식 추가한다(`schemaVersion: "1"` 유지, M1 관련 테스트를 새 필드에 맞춰 갱신하되 검증 기준은 유지·강화).
-  - **옵션 2 (선택 필드 하위 호환)**: `ClosedWrite`의 `worldId`·`closedAt`·`causalSeq`와 `ReleaseQuarantineInput`의 `observationReceipts`를 선택적(optional) 필드로 추가하되, **파일 영속 `JournalPort`에서는 필수로 강제**해 M1 메모리 테스트와 100% 소스 호환을 유지한다.
+- **`@voxelmind/shared`**:
+  - 상수·타입: `EVIDENCE_CONTRACT_VERSION = "2"`, `JOURNAL_EVENT_SCHEMA_VERSION = "2"`, `ClosedWrite`, `ObservationReceipt`, `VerifiedObservation`, `ReleaseQuarantineInput`, `WorldGateJournalPayload`, `ClosureVerifiedJournalPayload`, `JournalEvent`
+  - 검증기: `validateClosedWrite`, `validateWriteResolution`, `validateObservationReceipt`, `validateVerifiedObservation`, `validateReleaseQuarantineInput`, `validateJournalEvent`, `validateJournalAppend`
+  - 테스트: `packages/shared/test/ports-and-lifecycle.test.mjs`, `packages/shared/test/ports-types.test.ts`
+- **`@voxelmind/world-engine`**:
+  - 관찰 경계: `observeWorld()`가 `Snapshot`과 함께 어댑터 출처 메타데이터를 손실 없이 전달할 수 있는 영수증 연계 보조 API(기존 `observeWorld` 반환 `Snapshot` 해시·구조는 유지)
+  - 테스트: `packages/world-engine/test/quarantine-boundary.test.ts` (임시 테스트 캡처 브리지 없이 값 기반 `ObservationReceipt` 정식 경로로 검증)
+- **`@voxelmind/test-support`**:
+  - 구현: `MockWorldAdapter`(값 기반 `ClosedWrite` v2 및 `adapterProvenance` 발급, `WeakMap` 의존 제거), `InMemoryJournal`(`CLOSURE_VERIFIED` 및 `startedAfterCommitSeq >= C_i` 검증), `conformance.ts`
+  - 테스트: `mock-world.test.ts`, `in-memory-journal.test.ts`, `quarantine-integration.test.ts`, `quarantine-ordering-regression.test.ts`
+- **`@voxelmind/journal-store`** (M2 02~03단계 신규): 영속 `CLOSURE_VERIFIED`·`RELEASE_QUARANTINE` 커밋, 재시작 이후 `C_i` 복원 및 재관찰 검증 테스트.
 
-## 근거
+## 결정 근거
 
-1. **방어적 복사 문제 해소**: `Snapshot` 참조 동일성(`WeakMap`) 대신 `receipt.snapshotHash` + `adapterProvenance` + `startedAfterCommitSeq`로 값 기반 검증하므로 `world-engine`의 방어적 복사 경계와 충돌하지 않는다.
-2. **동일 밀리초·시계 오차 면역**: `startedAfterCommitSeq > max(closureCommitSeq)`는 단일 저장 조정자의 단조 정수 순서이므로, 시스템 시계 역행이나 동일 밀리초 내 사건에도 선후가 깨지지 않는다.
-3. **프로세스 재시작 생존**: 종결 확인과 격리 원인이 모두 `world.journal`에 영속 저장되므로, 재시작 후 이전 관찰을 재사용할 수 없고 오직 재시작 후 새로 수행한 재관찰로만 격리를 해제할 수 있다.
-4. **실제 Minecraft 어댑터(M3) 호환**: Minecraft 서버가 자체 인과 시퀀스를 제공하지 않더라도, 서버가 “해당 `operationId`가 더 이상 적용될 수 없음(`CLOSED`)”을 보장한 **이후**에 조정자가 영속 커밋하고 새 `read()`를 시작하면 인과 조건이 성립한다.
+1. 공통 `SCHEMA_VERSION`을 건드리지 않고 증거·저널 이벤트 버전만 `"2"`로 분리함으로써, M1의 모든 계획·스냅샷·`operationId` 회귀 벡터를 100% 보존하면서 [INTERFACES.md](../INTERFACES.md) §7의 버전 규율을 준수한다.
+2. `startedAfterCommitSeq >= C_i` 조건은 종결 이전에 시작되어 종결 이후에 완료된 읽기(지연 반영 전 상태를 읽었을 수 있는 stale read)까지 결정론적으로 차단한다.
+3. 종결 확인(`C_i`)이 저널에 영속 저장되므로 서비스 재시작 후에도 인과 순서 검증이 끊기지 않는다.
 
 ## 검토한 대안
 
-| 대안                                                   | 복사·직렬화 생존 | 재시작 생존                                  | 동일 ms 순서 증명                         | M3 실제 서버 실현성                                 | 판정          |
-| ------------------------------------------------------ | ---------------- | -------------------------------------------- | ----------------------------------------- | --------------------------------------------------- | ------------- |
-| A. 어댑터 `ObservationReceipt` 단독                    | 예               | 제한적 (어댑터 재기동 시 키/레지스트리 소실) | 어댑터 `causalSeq` 없으면 불가            | 보통                                                | 불충분        |
-| B. 서버 인과 토큰 단독                                 | 예               | 서버 지원 시 예                              | 예                                        | 낮음 (실제 Minecraft 서버 기본 미제공 가능)         | 불충분        |
-| C. 서비스 조정자 영속 기록 단독                        | 예               | 예                                           | 커밋 순서로 가능                          | 높음 (단, 어댑터의 실제 서버 종결 확인을 대체 불가) | 불충분        |
-| **D. 어댑터 증거 + 조정자 영속 인과 순서 조합 (권장)** | **예**           | **예**                                       | **예** (`commitSeq` + 선택적 `causalSeq`) | **높음**                                            | **채택 후보** |
+- **옵션 2 (선택 필드 하위 호환)**: `ClosedWrite`의 `worldId`·`closedAt`을 선택 필드로 두면 계약 타입 수준에서 불완전 증거를 허용하는 틈이 남고, 아직 배포된 영속 데이터가 없어 하위 호환 부담이 없으므로 **옵션 1 채택**.
+- **공통 `SCHEMA_VERSION` 일괄 `"2"` 상향**: `BuildPlan` 해시가 불필요하게 전면 변경되므로 **기각**.
+- **`WeakMap` 유지 또는 단순 `observedAt >= closedAt`**: 방어적 복사·직렬화·재시작·동일 밀리초·선행 시작 읽기를 방어할 수 없어 **기각**.
 
-## 장점
+## 주요 불변조건
 
-- M1에서 확인된 7가지 한계를 모두 해소하면서도 기존 `Snapshot`/`BuildPlan` SHA-256과 `operationId` 규약을 단 한 바이트도 변경하지 않는다.
-- 위조 스냅샷 거절, 다른 세계 증거 재사용 차단, 종결 이전 관찰 차단, 부분 증거 차단 규칙이 메모리·영속·재시작 전 구간에서 동일하게 유지된다.
+1. `Design`/`BuildPlan`/`Snapshot` 해시 및 `operationId` 규약 버전 `"1"`은 변경하지 않는다.
+2. 클라이언트가 임의로 구성한 `ObservationReceipt`·`Snapshot`·`ClosedWrite`는 격리 해제에 사용할 수 없다.
+3. 종결 이전에 시작한 읽기(`startedAfterCommitSeq < C_i`)는 완료 시각이 종결 이후여도 거절한다.
+4. 단순 시각 비교와 단순 SHA-256 일치를 출처·인과 증명으로 사용하지 않는다.
+5. 9개 격리 해제 조건 중 하나라도 미충족이면 세계 격리를 유지하고 추가 쓰기를 0회로 유지한다.
 
-## 비용 및 단점
+## 장점 / 비용 및 단점
 
-- `WorldPort` 또는 신뢰된 관찰 경계에서 `ObservationReceipt`를 함께 전달해야 하며, 대조 조정자가 “종결 확인 영속 커밋 → 그 이후 재관찰 → `releaseQuarantine` 커밋”의 2단계 절차를 준수해야 한다.
-- `ClosedWrite`와 `ReleaseQuarantineInput` 계약 보완에 대한 명시적 결정(옵션 1 vs 옵션 2)이 M2 02~03단계 전에 필요하다.
+- **장점**: M1에서 발견된 7가지 한계와 선행 시작 읽기 경합까지 일괄 해소, M1 해시 벡터 100% 불변, 재시작·복사·직렬화 생존.
+- **비용 및 단점**: M2 03단계에서 `shared`·`test-support`·`world-engine`의 격리 관련 테스트와 계약 타입을 일괄 갱신해야 하며, 대조 조정자가 “종결 영속 기록 → 이후 재관찰 → 해제 커밋”의 2단계 절차를 지켜야 한다.
 
-## 실패 시 동작
+## 실패 시 처리
 
-- 종결 확인 커밋 전에 수행된 관찰(`startedAfterCommitSeq < closureCommitSeq`): `INVALID_INPUT` 또는 `FORBIDDEN`으로 거절, 격리 유지.
-- `receipt.snapshotHash !== computeSnapshotHash(snapshot)` 또는 `receipt.worldId !== worldId`: 변조/불일치로 거절, 격리 유지.
-- `adapterProvenance` 검증 실패 또는 검증기 미주입: `FORBIDDEN`으로 거절, 격리 유지.
-- 일부 격리 원인만 `CLOSED`이거나 영향 좌표 일부가 재관찰 영역에 미포함: 거절, 격리 유지.
-- 재관찰 실패(`WORLD_UNAVAILABLE`) 또는 `releaseQuarantine` 커밋 실패: 격리 유지, 추가 쓰기 0회.
-
-## 보안 및 내구성 영향
-
-- 단순 `observedAt >= closedAt`와 단순 SHA-256 일치 기반 우회를 구조적으로 제거한다.
-- 클라이언트가 외부에서 조립한 `Snapshot`·`ClosedWrite`를 `releaseQuarantine`에 직접 주입할 수 없도록 `JournalPort`는 로컬 서비스 내부 전용 경계로 유지한다([SECURITY.md](../SECURITY.md) §7).
-- M3 실제 어댑터가 `CLOSED` 증거를 검증 가능하게 발급하지 못하는 장애는 여전히 `processing: "UNKNOWN"`으로 남겨 세계 격리를 유지한다([ADR-0005](0005-durable-start-world-quarantine.md)).
+- 종결 확인 미기록 또는 `startedAfterCommitSeq < C_i`: `INVALID_INPUT` / `FORBIDDEN`, 격리 유지.
+- `snapshotHash`·`worldId`·`region`·`observedAt` 불일치 또는 `adapterProvenance` 미검증: `FORBIDDEN`, 격리 유지.
+- 격리 원인 일부 누락, 커밋 직전 신규 격리 원인 유입, 재관찰 실패(`WORLD_UNAVAILABLE`), 해제 커밋 `fsync` 실패: 격리 유지, 추가 쓰기 0회.
 
 ## 기존 ADR과의 관계
 
-- [ADR-0002](0002-provider-world-boundaries.md): `WorldPort` 경계를 유지하면서 어댑터 출처·종결 증거를 구조화.
-- [ADR-0005](0005-durable-start-world-quarantine.md): “원인 전체의 `worldId`·`operationId` 결합 `CLOSED` 증거 + 이후 재관찰 + 단일 영속 해제 커밋” 원칙의 구현 가능 계약을 완성.
-- [ADR-0006](0006-durable-journal-storage.md): `commitSeq` 단조 순서가 영속 저널에서 제공되어 재시작 이후에도 인과 순서를 보장.
+- [ADR-0002](0002-provider-world-boundaries.md) `WorldPort` 경계 내 증거 계약 정교화.
+- [ADR-0005](0005-durable-start-world-quarantine.md) 종결 증거·재관찰·단일 영속 해제 커밋 원칙의 완전한 계약화.
+- [ADR-0006](0006-durable-journal-storage.md) `commitSeq` 단조 순서 및 `CLOSURE_VERIFIED`/`RELEASE_QUARANTINE` 레코드 공유.
+
+## 후속 구현 단계 및 필수 검증 증거
+
+- **M2 03단계**: `@voxelmind/shared` v2 증거·저널 계약 구현, `MockWorldAdapter`/`InMemoryJournal`/`FileJournal` 반영, ① 방어적 복사 경유 정상 해제 ② JSON 직렬화·프로세스 재시작 후 종결 이전 관찰 차단 및 신규 재관찰 해제 ③ 종결 이전 시작 → 종결 이후 완료된 읽기 거절 ④ 위조 `ObservationReceipt`/유효 SHA-256 `Snapshot` 거절 ⑤ 타 세계 증거 교차 사용 거절 ⑥ 다중 원인 중 1건 미충족 시 격리 유지 ⑦ 기존 M1 `BuildPlan`/`Snapshot`/`operationId` 고정 벡터 무변경 확인.
+- **M3 실제 Minecraft 연동**: 실제 어댑터의 `CLOSED` 증거 및 `adapterProvenance` 발급 가능 범위 적합성 검증.
 
 ## 재검토 조건
 
-1. M3 실제 Minecraft 서버 어댑터 선정(`Q-01`, `Q-03`) 시 서버가 자체 월드 틱/인과 토큰을 제공할 수 있으면 `causalSeq`를 필수 필드로 승격할지 재검토한다.
-2. M2 02~03단계 진입 전 옵션 1(정식 확장)과 옵션 2(선택 필드 호환) 중 최종안을 확정한다.
-
-## 검증 방법
-
-- M2 03단계에서 ① `observeWorld()` 방어적 복사 경유 후 정상 격리 해제 ② 동일 밀리초 내 종결 이전 관찰 거절 ③ 서비스 재시작 후 종결 이전 관찰 재사용 거절 및 재시작 후 신규 재관찰로 정상 해제 ④ 위조 `Snapshot`(유효 SHA-256 포함) 거절 ⑤ 다른 `worldId` 증거 교차 사용 거절 ⑥ 다중 원인 중 1건 미충족 시 격리 유지 ⑦ 전 과정 추가 쓰기 발행 0회를 검증한다.
+1. M3 실제 Minecraft 서버 어댑터 선정 시 서버 측 단조 월드 틱/인과 토큰을 항상 확보할 수 있으면 `causalSeq`의 필수 승격 여부를 재검토한다.
+2. 향후 외부 장기 영속 데이터와의 호환이 필요해진 시점에는 v2→v3 마이그레이션 리더를 별도 ADR로 정의한다.
