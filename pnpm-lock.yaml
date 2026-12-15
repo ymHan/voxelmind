@@ -212,6 +212,14 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@24.19.2)(@vitest/coverage-v8@5.1.0)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15))
 
+  packages/shared: {}
+
+  packages/test-support:
+    dependencies:
+      '@voxelmind/shared':
+        specifier: workspace:*
+        version: link:../shared
+
 packages:
 
   '@babel/helper-string-parser@7.29.14':

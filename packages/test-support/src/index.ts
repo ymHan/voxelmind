@@ -1,0 +1,51 @@
+export { createDeferred, createTestClock, type SignalGate, type TestClock } from "./clock.js";
+
+export {
+  MOCK_AIR_BLOCK,
+  MOCK_OAK_PLANKS_BLOCK,
+  MOCK_READABLE_BLOCKS,
+  MOCK_STONE_BLOCK,
+  MOCK_WRITABLE_BLOCKS,
+  cloneCell,
+  cloneRegion,
+  cloneVec3,
+  createTestApproval,
+  createTestBuildPlan,
+  createTestDesign,
+  createTestOperation,
+  createTestPolicy,
+  createTestRegion,
+  createTestTaskRequest,
+} from "./fixtures/index.js";
+
+export {
+  MockWorldAdapter,
+  type ClosureEvidenceVerifier,
+  type ClosureVerificationResult,
+  type IssuedWriteRecord,
+  type MockWorldControl,
+  type MockWorldOptions,
+  type MockWriteFault,
+} from "./mock-world.js";
+
+export {
+  MockLlmProvider,
+  type MockLlmControl,
+  type MockLlmOptions,
+  type MockLlmResponseSpec,
+  type RecordedLlmRequest,
+} from "./mock-llm.js";
+
+export {
+  InMemoryJournal,
+  type InMemoryJournalControl,
+  type InMemoryJournalOptions,
+  type JournalCommitFault,
+} from "./in-memory-journal.js";
+
+export {
+  JOURNAL_PORT_CONFORMANCE_CASES,
+  LLM_PORT_CONFORMANCE_CASES,
+  WORLD_PORT_CONFORMANCE_CASES,
+  type ConformanceCase,
+} from "./conformance.js";
