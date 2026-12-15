@@ -212,6 +212,22 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@24.19.2)(@vitest/coverage-v8@5.1.0)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15))
 
+  packages/build-engine:
+    dependencies:
+      '@voxelmind/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../test-support
+      '@voxelmind/voxel-engine':
+        specifier: workspace:*
+        version: link:../voxel-engine
+      '@voxelmind/world-engine':
+        specifier: workspace:*
+        version: link:../world-engine
+
   packages/shared: {}
 
   packages/test-support:

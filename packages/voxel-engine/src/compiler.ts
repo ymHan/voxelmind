@@ -14,6 +14,7 @@ import { computeOperationId } from "./operation.js";
 import {
   AIR_BLOCK_ID,
   NFR01_MAX_COMPILE_CHANGES,
+  isInitialSupportedBuildBlock,
   isUnsupportedDynamicBlock,
   validateCompileInput,
   type CompileBuildPlanInput,
@@ -87,6 +88,13 @@ export function compileBuildPlan(input: CompileBuildPlanInput): Result<BuildPlan
       return errFrom(
         "FORBIDDEN",
         `Block "${after}" at (${key}) is not in the trusted policy allowedBlocks list`,
+      );
+    }
+
+    if (!isInitialSupportedBuildBlock(after)) {
+      return errFrom(
+        "UNSUPPORTED",
+        `Block "${after}" at (${key}) is outside initial supported build blocks`,
       );
     }
 

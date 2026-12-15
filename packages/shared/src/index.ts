@@ -39,6 +39,7 @@ export {
   isPositionInRegion,
   isRegion,
   isRegionSubset,
+  isSameRegion,
   isVec3,
   positionKey,
   validateRegion,
@@ -250,3 +251,22 @@ export {
   verifyBuildPlanIntegrity,
   type BuildPlanHashInput,
 } from "./plan-hash.js";
+
+export {
+  OPERATION_ID_VERSION,
+  computeOperationId,
+  serializeCanonicalOperationIdInput,
+  type BuildOperationIdInput,
+  type OperationIdVersion,
+} from "./operation-id.js";
+
+export {
+  AIR_BLOCK_ID,
+  INITIAL_SUPPORTED_BUILD_BLOCKS,
+  NFR01_DEFAULT_MAX_AXIS,
+  NFR01_DEFAULT_MAX_CHANGES,
+  NFR01_DEFAULT_MAX_VOLUME,
+  isInitialSupportedBuildBlock,
+  isUnsupportedDynamicBlock,
+  type InitialSupportedBuildBlock,
+} from "./build-rules.js";

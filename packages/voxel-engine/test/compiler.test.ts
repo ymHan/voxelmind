@@ -169,12 +169,15 @@ describe("voxel-engine compileBuildPlan: invalid inputs and non-destructive rule
     expect(forbiddenBlock.ok).toBe(false);
     if (!forbiddenBlock.ok) expect(forbiddenBlock.error.code).toBe("FORBIDDEN");
 
-    // Gravity & fluid blocks -> UNSUPPORTED (even if mistakenly listed in policy)
+    // Gravity, fluid, interactive, and custom unsupported blocks -> UNSUPPORTED (even if mistakenly listed in policy)
     for (const block of [
       "minecraft:sand",
       "minecraft:gravel",
       "minecraft:water",
       "minecraft:lava",
+      "minecraft:oak_button",
+      "minecraft:white_concrete_powder",
+      "custom:magic_block",
     ]) {
       const dynamicRes = compileBuildPlan({
         taskId: `t-dyn-${block}`,

@@ -81,6 +81,17 @@ export function isRegionSubset(inner: Region, outer: Region): boolean {
   );
 }
 
+export function isSameRegion(a: Region, b: Region): boolean {
+  return (
+    a.min.x === b.min.x &&
+    a.min.y === b.min.y &&
+    a.min.z === b.min.z &&
+    a.max.x === b.max.x &&
+    a.max.y === b.max.y &&
+    a.max.z === b.max.z
+  );
+}
+
 export function getRegionSize(region: Region): Vec3 {
   return {
     x: region.max.x - region.min.x + 1,

@@ -1,54 +1,33 @@
 import {
+  AIR_BLOCK_ID,
+  NFR01_DEFAULT_MAX_AXIS,
+  NFR01_DEFAULT_MAX_CHANGES,
+  NFR01_DEFAULT_MAX_VOLUME,
   computeSnapshotHash,
   errFrom,
   getRegionVolumeBigInt,
+  isInitialSupportedBuildBlock,
   isNonEmptyId,
   isPlainObject,
   isRegionSubset,
+  isSameRegion,
   isSha256Hex,
+  isUnsupportedDynamicBlock,
   ok,
   validateDesign,
   validatePolicy,
   validateSnapshot,
-  type BlockId,
   type Design,
   type Policy,
-  type Region,
   type Result,
   type Snapshot,
 } from "@voxelmind/shared";
 
-export const NFR01_MAX_COMPILE_AXIS = 16;
-export const NFR01_MAX_COMPILE_VOLUME = 4096;
-export const NFR01_MAX_COMPILE_CHANGES = 512;
+export { AIR_BLOCK_ID, isInitialSupportedBuildBlock, isUnsupportedDynamicBlock };
 
-export const AIR_BLOCK_ID: BlockId = "minecraft:air";
-
-const UNSUPPORTED_DYNAMIC_BLOCKS: ReadonlySet<BlockId> = new Set([
-  "minecraft:sand",
-  "minecraft:red_sand",
-  "minecraft:gravel",
-  "minecraft:anvil",
-  "minecraft:chipped_anvil",
-  "minecraft:damaged_anvil",
-  "minecraft:dragon_egg",
-  "minecraft:water",
-  "minecraft:lava",
-  "minecraft:tnt",
-  "minecraft:command_block",
-  "minecraft:repeating_command_block",
-  "minecraft:chain_command_block",
-  "minecraft:redstone_wire",
-  "minecraft:piston",
-  "minecraft:sticky_piston",
-  "minecraft:chest",
-  "minecraft:trapped_chest",
-  "minecraft:hopper",
-  "minecraft:dispenser",
-  "minecraft:dropper",
-  "minecraft:furnace",
-  "minecraft:spawner",
-]);
+export const NFR01_MAX_COMPILE_AXIS = NFR01_DEFAULT_MAX_AXIS;
+export const NFR01_MAX_COMPILE_VOLUME = NFR01_DEFAULT_MAX_VOLUME;
+export const NFR01_MAX_COMPILE_CHANGES = NFR01_DEFAULT_MAX_CHANGES;
 
 export type CompileBuildPlanInput = Readonly<{
   taskId: string;
@@ -59,21 +38,6 @@ export type CompileBuildPlanInput = Readonly<{
 
 const REQUIRED_COMPILE_INPUT_KEYS = ["taskId", "design", "snapshot", "policy"] as const;
 const ALLOWED_COMPILE_INPUT_KEY_SET: ReadonlySet<string> = new Set(REQUIRED_COMPILE_INPUT_KEYS);
-
-function isSameRegion(a: Region, b: Region): boolean {
-  return (
-    a.min.x === b.min.x &&
-    a.min.y === b.min.y &&
-    a.min.z === b.min.z &&
-    a.max.x === b.max.x &&
-    a.max.y === b.max.y &&
-    a.max.z === b.max.z
-  );
-}
-
-export function isUnsupportedDynamicBlock(block: BlockId): boolean {
-  return UNSUPPORTED_DYNAMIC_BLOCKS.has(block) || block.endsWith("_concrete_powder");
-}
 
 /**
  * Validates CompileBuildPlanInput structure, Snapshot SHA-256 integrity, world/region alignment,
