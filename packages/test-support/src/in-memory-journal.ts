@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   SCHEMA_VERSION,
   canTransitionTaskPhase,
+  computeSnapshotHash,
   doesApprovalMatchPlan,
   errFrom,
   isNonEmptyId,
@@ -32,18 +33,20 @@ import {
 } from "@voxelmind/shared";
 import { createTestClock, type SignalGate, type TestClock } from "./clock.js";
 import { cloneVec3 } from "./fixtures/index.js";
-import { type ClosureEvidenceVerifier } from "./mock-world.js";
+import { type ClosureEvidenceVerifier, type ObservationVerifier } from "./mock-world.js";
 
 export type JournalCommitFault = "FAIL_BEFORE_COMMIT" | "FAIL_AFTER_COMMIT_LOST_RESPONSE";
 
 export interface InMemoryJournalOptions {
   readonly clock?: TestClock;
   readonly closureEvidenceVerifier?: ClosureEvidenceVerifier;
+  readonly observationVerifier?: ObservationVerifier;
 }
 
 export interface InMemoryJournalControl {
   readonly clock: TestClock;
   setClosureEvidenceVerifier(verifier: ClosureEvidenceVerifier | undefined): void;
+  setObservationVerifier(verifier: ObservationVerifier | undefined): void;
   injectNextRegisterFailure(fault: JournalCommitFault | undefined): void;
   injectNextStartExecutionFailure(fault: JournalCommitFault | undefined): void;
   setBeforeAppendGate(gate: SignalGate | undefined): void;
@@ -132,6 +135,7 @@ export class InMemoryJournal implements JournalPort {
 
   private readonly clock: TestClock;
   private closureEvidenceVerifier: ClosureEvidenceVerifier | undefined;
+  private observationVerifier: ObservationVerifier | undefined;
   private readonly tasks = new Map<string, StoredTask>();
   private readonly registrations = new Map<string, RegistrationEntry>();
   private readonly issuedWorldOperationIds = new Set<string>();
@@ -147,11 +151,15 @@ export class InMemoryJournal implements JournalPort {
   constructor(options: InMemoryJournalOptions = {}) {
     this.clock = options.clock ?? createTestClock();
     this.closureEvidenceVerifier = options.closureEvidenceVerifier;
+    this.observationVerifier = options.observationVerifier;
 
     this.control = {
       clock: this.clock,
       setClosureEvidenceVerifier: (verifier) => {
         this.closureEvidenceVerifier = verifier;
+      },
+      setObservationVerifier: (verifier) => {
+        this.observationVerifier = verifier;
       },
       injectNextRegisterFailure: (fault) => {
         this.nextRegisterFailure = fault;
@@ -568,10 +576,20 @@ export class InMemoryJournal implements JournalPort {
       );
     }
 
+    if (this.observationVerifier === undefined) {
+      return errFrom(
+        "FORBIDDEN",
+        "Cannot release quarantine without a trusted observation verifier",
+      );
+    }
+
     const closedByOpId = new Map(validInput.closed.map((cw) => [cw.operationId, cw]));
 
-    // Verify all submitted closure evidence and ensure every active quarantine cause is closed
-    const verifiedClosedAtByOpId = new Map<string, number>();
+    // Verify all submitted closure evidence via trusted adapter registry
+    const verifiedClosures = new Map<
+      string,
+      Readonly<{ closedAtMs: number; closedSeq?: number }>
+    >();
     for (const cw of validInput.closed) {
       const verification = this.closureEvidenceVerifier(
         validInput.worldId,
@@ -584,7 +602,50 @@ export class InMemoryJournal implements JournalPort {
           `Closure evidence for operation "${cw.operationId}" on world "${validInput.worldId}" could not be verified`,
         );
       }
-      verifiedClosedAtByOpId.set(cw.operationId, Date.parse(verification.closedAt));
+      verifiedClosures.set(cw.operationId, {
+        closedAtMs: Date.parse(verification.closedAt),
+        ...(verification.closedSeq !== undefined ? { closedSeq: verification.closedSeq } : {}),
+      });
+    }
+
+    // Verify every submitted observation against trusted adapter origin AND canonical SHA-256 integrity
+    const verifiedObservations: Readonly<{
+      worldId: string;
+      region: ReleaseQuarantineInput["observations"][number]["region"];
+      observedAtMs: number;
+      observedSeq?: number;
+    }>[] = [];
+
+    for (let i = 0; i < input.observations.length; i += 1) {
+      const rawObservation = input.observations[i];
+      const validObservation = validInput.observations[i];
+      if (rawObservation === undefined || validObservation === undefined) {
+        return errFrom("INVALID_INPUT", `observations[${i}] is missing`);
+      }
+
+      const obsVerification = this.observationVerifier(rawObservation);
+      if (!obsVerification.valid || obsVerification.worldId !== validInput.worldId) {
+        return errFrom(
+          "FORBIDDEN",
+          `observations[${i}] could not be verified as a genuine observation for world "${validInput.worldId}"`,
+        );
+      }
+
+      if (computeSnapshotHash(validObservation) !== validObservation.hash) {
+        return errFrom(
+          "INVALID_INPUT",
+          `observations[${i}].hash does not match canonical SHA-256 snapshot digest`,
+        );
+      }
+
+      verifiedObservations.push({
+        worldId: obsVerification.worldId,
+        region: obsVerification.region,
+        observedAtMs: Date.parse(obsVerification.observedAt),
+        ...(obsVerification.observedSeq !== undefined
+          ? { observedSeq: obsVerification.observedSeq }
+          : {}),
+      });
     }
 
     for (const cause of causes) {
@@ -595,24 +656,29 @@ export class InMemoryJournal implements JournalPort {
           `Missing closure evidence for quarantined operation "${cause.operationId}"`,
         );
       }
-      const closedAtMs = verifiedClosedAtByOpId.get(cause.operationId);
-      if (closedAtMs === undefined) {
+      const closure = verifiedClosures.get(cause.operationId);
+      if (closure === undefined) {
         return errFrom(
           "FORBIDDEN",
-          `Unverified closure timestamp for operation "${cause.operationId}"`,
+          `Unverified closure metadata for operation "${cause.operationId}"`,
         );
       }
 
-      const hasPostClosureObservation = validInput.observations.some(
-        (snap) =>
-          snap.worldId === validInput.worldId &&
-          isPositionInRegion(cause.position, snap.region) &&
-          Date.parse(snap.observedAt) >= closedAtMs,
-      );
+      const hasPostClosureObservation = verifiedObservations.some((obs) => {
+        if (obs.worldId !== validInput.worldId || !isPositionInRegion(cause.position, obs.region)) {
+          return false;
+        }
+        // Prefer deterministic adapter event sequence when both closure and observation carry it
+        if (obs.observedSeq !== undefined && closure.closedSeq !== undefined) {
+          return obs.observedSeq > closure.closedSeq && obs.observedAtMs >= closure.closedAtMs;
+        }
+        // Conservative timestamp-only fallback: strictly greater than closedAt (same-ms cannot prove order)
+        return obs.observedAtMs > closure.closedAtMs;
+      });
       if (!hasPostClosureObservation) {
         return errFrom(
           "INVALID_INPUT",
-          `Affected coordinate (${cause.position.x},${cause.position.y},${cause.position.z}) for operation "${cause.operationId}" lacks a post-closure re-observation`,
+          `Affected coordinate (${cause.position.x},${cause.position.y},${cause.position.z}) for operation "${cause.operationId}" lacks a proven post-closure re-observation`,
         );
       }
     }

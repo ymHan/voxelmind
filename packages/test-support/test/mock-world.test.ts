@@ -189,6 +189,7 @@ describe("MockWorldAdapter", () => {
         ).toEqual({
           valid: true,
           closedAt: closed.closedAt,
+          closedSeq: closed.closedSeq,
           worldId: "world-a",
           operationId: "op-delayed",
         });

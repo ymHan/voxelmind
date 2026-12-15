@@ -1,5 +1,6 @@
 import {
   SCHEMA_VERSION,
+  computeSnapshotHash,
   type Approval,
   type BlockId,
   type BuildPlan,
@@ -98,14 +99,26 @@ export function createTestOperation(overrides: Partial<Operation> = {}): Operati
 }
 
 export function createTestBuildPlan(overrides: Partial<BuildPlan> = {}): BuildPlan {
+  const worldId = overrides.worldId ?? "mock-world-1";
   const region = overrides.region ?? createTestRegion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
+  const defaultSnapshotCells: Cell[] = [];
+  for (let y = region.min.y; y <= region.max.y; y += 1) {
+    for (let x = region.min.x; x <= region.max.x; x += 1) {
+      for (let z = region.min.z; z <= region.max.z; z += 1) {
+        defaultSnapshotCells.push({ position: { x, y, z }, block: MOCK_AIR_BLOCK });
+      }
+    }
+  }
+  const snapshotHash =
+    overrides.snapshotHash ?? computeSnapshotHash({ worldId, region, cells: defaultSnapshotCells });
+
   return {
     schemaVersion: SCHEMA_VERSION,
     kind: "BUILD",
     taskId: "task-1",
-    worldId: "mock-world-1",
+    worldId,
     region: cloneRegion(region),
-    snapshotHash: "test-mock-snapshot-placeholder",
+    snapshotHash,
     policyVersion: "policy-v1",
     target: [
       { position: { x: 0, y: 0, z: 0 }, block: MOCK_STONE_BLOCK },

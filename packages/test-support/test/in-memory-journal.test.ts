@@ -301,6 +301,7 @@ describe("InMemoryJournal", () => {
     const journal = new InMemoryJournal({
       clock,
       closureEvidenceVerifier: world.control.verifyClosureEvidence,
+      observationVerifier: world.control.verifyObservation,
     });
 
     const reg = await journal.register(

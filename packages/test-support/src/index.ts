@@ -26,6 +26,8 @@ export {
   type MockWorldControl,
   type MockWorldOptions,
   type MockWriteFault,
+  type ObservationVerificationResult,
+  type ObservationVerifier,
 } from "./mock-world.js";
 
 export {

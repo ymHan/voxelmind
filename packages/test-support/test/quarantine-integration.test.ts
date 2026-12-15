@@ -20,6 +20,7 @@ describe("Integrated unknown-write, delayed-apply, and quarantine-release scenar
     const journal = new InMemoryJournal({
       clock,
       closureEvidenceVerifier: world.control.verifyClosureEvidence,
+      observationVerifier: world.control.verifyObservation,
     });
 
     const worldId = "quarantine-scenario-world";

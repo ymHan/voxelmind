@@ -1,4 +1,5 @@
 import {
+  computeSnapshotHash,
   err,
   errFrom,
   isNonEmptyId,
@@ -44,7 +45,13 @@ export type MockWriteFault =
   | Readonly<{ kind: "DELAYED_APPLY" }>;
 
 export type ClosureVerificationResult =
-  | Readonly<{ valid: true; closedAt: string; worldId: string; operationId: string }>
+  | Readonly<{
+      valid: true;
+      closedAt: string;
+      worldId: string;
+      operationId: string;
+      closedSeq?: number;
+    }>
   | Readonly<{ valid: false }>;
 
 export type ClosureEvidenceVerifier = (
@@ -52,6 +59,18 @@ export type ClosureEvidenceVerifier = (
   operationId: string,
   closureEvidence: string,
 ) => ClosureVerificationResult;
+
+export type ObservationVerificationResult =
+  | Readonly<{
+      valid: true;
+      worldId: string;
+      region: Region;
+      observedAt: string;
+      observedSeq?: number;
+    }>
+  | Readonly<{ valid: false }>;
+
+export type ObservationVerifier = (snapshot: Snapshot) => ObservationVerificationResult;
 
 export type IssuedWriteRecord = Readonly<{
   worldId: string;
@@ -79,8 +98,17 @@ interface StoredIssuedWrite {
   outcome: WriteReceiptOutcome;
   closureEvidence?: string;
   closedAt?: string;
+  closedSeq?: number;
   ownershipEvidence?: string;
   delayedPending: boolean;
+}
+
+interface RecordedObservation {
+  readonly worldId: string;
+  readonly region: Region;
+  readonly hash: string;
+  readonly observedAt: string;
+  readonly observedSeq: number;
 }
 
 interface ReadFailureConfig {
@@ -111,8 +139,10 @@ export interface MockWorldControl {
     worldId: string,
     operationId: string,
     outcome?: WriteReceiptOutcome,
-  ): Readonly<{ closureEvidence: string; closedAt: string }>;
+  ): Readonly<{ closureEvidence: string; closedAt: string; closedSeq: number }>;
   verifyClosureEvidence: ClosureEvidenceVerifier;
+  verifyObservation: ObservationVerifier;
+  getReadCount(worldId?: string): number;
   getIssuedCount(worldId?: string, operationId?: string): number;
   getIssuedOperations(worldId?: string): readonly IssuedWriteRecord[];
 }
@@ -121,30 +151,15 @@ function opKey(worldId: string, operationId: string): string {
   return `${worldId}\u0000${operationId}`;
 }
 
-/**
- * Test-only deterministic snapshot hash placeholder.
- * Official canonical UTF-8 JSON SHA-256 snapshot hashing is implemented in Step 05 (world-engine).
- */
-function computeTestMockSnapshotHash(
-  worldId: string,
-  region: Region,
-  cells: readonly Cell[],
-): string {
-  let hash = 2166136261;
-  const feed = (text: string): void => {
-    for (let i = 0; i < text.length; i += 1) {
-      hash ^= text.charCodeAt(i);
-      hash = Math.imul(hash, 16777619) >>> 0;
-    }
-  };
-  feed(worldId);
-  feed(
-    `|${region.min.x},${region.min.y},${region.min.z}|${region.max.x},${region.max.y},${region.max.z}`,
+function isSameRegion(a: Region, b: Region): boolean {
+  return (
+    a.min.x === b.min.x &&
+    a.min.y === b.min.y &&
+    a.min.z === b.min.z &&
+    a.max.x === b.max.x &&
+    a.max.y === b.max.y &&
+    a.max.z === b.max.z
   );
-  for (const cell of cells) {
-    feed(`|${cell.position.x},${cell.position.y},${cell.position.z}=${cell.block}`);
-  }
-  return `test-mock-snapshot-v1:${hash.toString(16).padStart(8, "0")}`;
 }
 
 function waitForGateOrAbort(gate: SignalGate, signal: AbortSignal): Promise<"OPEN" | "ABORTED"> {
@@ -175,14 +190,17 @@ export class MockWorldAdapter implements WorldPort {
   private readonly ownershipByOp = new Map<string, StoredOwnership>();
   private readonly issuedByOp = new Map<string, StoredIssuedWrite>();
   private readonly issuedHistory: IssuedWriteRecord[] = [];
+  private readonly readHistory: string[] = [];
   private readonly closureRegistry = new Map<
     string,
-    Readonly<{ worldId: string; operationId: string; closedAt: string }>
+    Readonly<{ worldId: string; operationId: string; closedAt: string; closedSeq: number }>
   >();
+  private readonly observationReceipts = new WeakMap<Snapshot, RecordedObservation>();
   private readonly readFailures = new Map<string, ReadFailureConfig>();
   private readonly readGates = new Map<string, SignalGate>();
   private readonly writeFaults = new Map<string, MockWriteFault>();
   private evidenceCounter = 0;
+  private adapterEventSeq = 0;
 
   constructor(options: MockWorldOptions = {}) {
     this.clock = options.clock ?? createTestClock();
@@ -299,14 +317,17 @@ export class MockWorldAdapter implements WorldPort {
           record.delayedPending = false;
         }
         const closedAt = this.clock.now();
-        const closureEvidence = this.mintClosureEvidence(worldId, operationId, closedAt);
+        this.adapterEventSeq += 1;
+        const closedSeq = this.adapterEventSeq;
+        const closureEvidence = this.mintClosureEvidence(worldId, operationId, closedAt, closedSeq);
         record.processing = "CLOSED";
         record.closureEvidence = closureEvidence;
         record.closedAt = closedAt;
+        record.closedSeq = closedSeq;
         if (outcome !== undefined) {
           record.outcome = outcome;
         }
-        return { closureEvidence, closedAt };
+        return { closureEvidence, closedAt, closedSeq };
       },
       verifyClosureEvidence: (worldId, operationId, closureEvidence) => {
         const entry = this.closureRegistry.get(closureEvidence);
@@ -318,7 +339,38 @@ export class MockWorldAdapter implements WorldPort {
           closedAt: entry.closedAt,
           worldId: entry.worldId,
           operationId: entry.operationId,
+          closedSeq: entry.closedSeq,
         };
+      },
+      verifyObservation: (snapshot) => {
+        const recorded = this.observationReceipts.get(snapshot);
+        if (recorded === undefined) {
+          return { valid: false };
+        }
+        if (
+          snapshot.worldId !== recorded.worldId ||
+          snapshot.observedAt !== recorded.observedAt ||
+          snapshot.hash !== recorded.hash ||
+          !isSameRegion(snapshot.region, recorded.region)
+        ) {
+          return { valid: false };
+        }
+        if (computeSnapshotHash(snapshot) !== recorded.hash) {
+          return { valid: false };
+        }
+        return {
+          valid: true,
+          worldId: recorded.worldId,
+          region: cloneRegion(recorded.region),
+          observedAt: recorded.observedAt,
+          observedSeq: recorded.observedSeq,
+        };
+      },
+      getReadCount: (worldId) => {
+        if (worldId === undefined) {
+          return this.readHistory.length;
+        }
+        return this.readHistory.filter((id) => id === worldId).length;
       },
       getIssuedCount: (worldId, operationId) => {
         return this.issuedHistory.filter((entry) => {
@@ -353,6 +405,8 @@ export class MockWorldAdapter implements WorldPort {
   }
 
   async read(worldId: string, region: Region, signal: AbortSignal): Promise<Result<Snapshot>> {
+    this.readHistory.push(worldId);
+
     if (!isNonEmptyId(worldId)) {
       return errFrom("INVALID_INPUT", "worldId must be a non-empty ID");
     }
@@ -393,15 +447,27 @@ export class MockWorldAdapter implements WorldPort {
     }
 
     const observedAt = this.clock.now();
-    const hash = computeTestMockSnapshotHash(worldId, validRegion, cells);
+    this.adapterEventSeq += 1;
+    const observedSeq = this.adapterEventSeq;
+    const hash = computeSnapshotHash({ worldId, region: validRegion, cells });
 
-    return ok({
+    const snapshot: Snapshot = {
       worldId,
       region: cloneRegion(validRegion),
       cells,
       hash,
       observedAt,
+    };
+
+    this.observationReceipts.set(snapshot, {
+      worldId,
+      region: cloneRegion(validRegion),
+      hash,
+      observedAt,
+      observedSeq,
     });
+
+    return ok(snapshot);
   }
 
   async apply(
@@ -624,7 +690,6 @@ export class MockWorldAdapter implements WorldPort {
       return ok({ operationId: operation.operationId, outcome: "UNKNOWN" });
     }
 
-    // Check recovery ownership atomically with before condition
     if (recovery !== undefined) {
       const own = this.ownershipByEvidence.get(recovery.ownershipEvidence);
       const owned =
@@ -637,10 +702,18 @@ export class MockWorldAdapter implements WorldPort {
         own.position.z === operation.position.z;
       if (!owned) {
         const closedAt = this.clock.now();
+        this.adapterEventSeq += 1;
+        const closedSeq = this.adapterEventSeq;
         record.processing = "CLOSED";
         record.outcome = "NOT_APPLIED";
         record.closedAt = closedAt;
-        record.closureEvidence = this.mintClosureEvidence(worldId, operation.operationId, closedAt);
+        record.closedSeq = closedSeq;
+        record.closureEvidence = this.mintClosureEvidence(
+          worldId,
+          operation.operationId,
+          closedAt,
+          closedSeq,
+        );
         return errFrom(
           "OWNERSHIP_UNPROVEN",
           `Ownership evidence for recovery operation "${operation.operationId}" is invalid or invalidated`,
@@ -648,14 +721,21 @@ export class MockWorldAdapter implements WorldPort {
       }
     }
 
-    // Check conditional write before block
     const currentBlock = this.getBlockInternal(worldId, operation.position);
     if (this.currentCapabilities.conditionalWrite && currentBlock !== operation.before) {
       const closedAt = this.clock.now();
+      this.adapterEventSeq += 1;
+      const closedSeq = this.adapterEventSeq;
       record.processing = "CLOSED";
       record.outcome = "NOT_APPLIED";
       record.closedAt = closedAt;
-      record.closureEvidence = this.mintClosureEvidence(worldId, operation.operationId, closedAt);
+      record.closedSeq = closedSeq;
+      record.closureEvidence = this.mintClosureEvidence(
+        worldId,
+        operation.operationId,
+        closedAt,
+        closedSeq,
+      );
       return errFrom(
         "WORLD_CONFLICT",
         `Expected "${operation.before}" at (${positionKey(operation.position)}) but found "${currentBlock}"`,
@@ -664,14 +744,21 @@ export class MockWorldAdapter implements WorldPort {
 
     if (fault?.kind === "RETURN_NOT_APPLIED") {
       const closedAt = this.clock.now();
+      this.adapterEventSeq += 1;
+      const closedSeq = this.adapterEventSeq;
       record.processing = "CLOSED";
       record.outcome = "NOT_APPLIED";
       record.closedAt = closedAt;
-      record.closureEvidence = this.mintClosureEvidence(worldId, operation.operationId, closedAt);
+      record.closedSeq = closedSeq;
+      record.closureEvidence = this.mintClosureEvidence(
+        worldId,
+        operation.operationId,
+        closedAt,
+        closedSeq,
+      );
       return ok({ operationId: operation.operationId, outcome: "NOT_APPLIED" });
     }
 
-    // Apply mutation
     this.setBlockInternal(worldId, operation.position, operation.after);
     const ownershipEvidence = this.mintOwnership(
       worldId,
@@ -684,9 +771,17 @@ export class MockWorldAdapter implements WorldPort {
     if (fault?.kind === "UNKNOWN_APPLIED_SILENTLY") {
       if (fault.closed === true) {
         const closedAt = this.clock.now();
+        this.adapterEventSeq += 1;
+        const closedSeq = this.adapterEventSeq;
         record.processing = "CLOSED";
         record.closedAt = closedAt;
-        record.closureEvidence = this.mintClosureEvidence(worldId, operation.operationId, closedAt);
+        record.closedSeq = closedSeq;
+        record.closureEvidence = this.mintClosureEvidence(
+          worldId,
+          operation.operationId,
+          closedAt,
+          closedSeq,
+        );
       } else {
         record.processing = "PENDING";
       }
@@ -695,10 +790,18 @@ export class MockWorldAdapter implements WorldPort {
     }
 
     const closedAt = this.clock.now();
+    this.adapterEventSeq += 1;
+    const closedSeq = this.adapterEventSeq;
     record.processing = "CLOSED";
     record.outcome = "APPLIED";
     record.closedAt = closedAt;
-    record.closureEvidence = this.mintClosureEvidence(worldId, operation.operationId, closedAt);
+    record.closedSeq = closedSeq;
+    record.closureEvidence = this.mintClosureEvidence(
+      worldId,
+      operation.operationId,
+      closedAt,
+      closedSeq,
+    );
 
     return ok({
       operationId: operation.operationId,
@@ -768,10 +871,15 @@ export class MockWorldAdapter implements WorldPort {
     return evidence;
   }
 
-  private mintClosureEvidence(worldId: string, operationId: string, closedAt: string): string {
+  private mintClosureEvidence(
+    worldId: string,
+    operationId: string,
+    closedAt: string,
+    closedSeq: number,
+  ): string {
     this.evidenceCounter += 1;
     const evidence = `mock-closed:${worldId}:${operationId}:${this.evidenceCounter}`;
-    this.closureRegistry.set(evidence, { worldId, operationId, closedAt });
+    this.closureRegistry.set(evidence, { worldId, operationId, closedAt, closedSeq });
     return evidence;
   }
 

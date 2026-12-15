@@ -232,3 +232,14 @@ export {
   type WriteIntentJournalPayload,
   type WriteResultJournalPayload,
 } from "./journal.js";
+
+export {
+  SNAPSHOT_HASH_VERSION,
+  compareVec3,
+  computeSnapshotHash,
+  isSha256Hex,
+  serializeCanonicalSnapshot,
+  sortCellsCanonical,
+  type SnapshotHashInput,
+  type SnapshotHashVersion,
+} from "./snapshot-hash.js";
