@@ -1,19 +1,21 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { errFrom, isNonEmptyId, ok, type Result } from "@voxelmind/shared";
 import {
-  type FilesystemTypeInfo,
-  type StorageIo,
-  type StorePaths,
+  WORLD_KEY_PATTERN,
+  WORLD_KEY_PREFIX,
+  computeWorldKey,
+  createBrandedWorldOwnershipLease,
+  errFrom,
+  ok,
+  type Result,
   type WorldOwnershipLease,
-} from "./types.js";
+} from "@voxelmind/shared";
+import { type FilesystemTypeInfo, type StorageIo, type StorePaths } from "./types.js";
 
 export const DIR_MODE = 0o700;
 export const FILE_MODE = 0o600;
-export const WORLD_KEY_PREFIX = "w-";
-export const WORLD_KEY_PATTERN = /^w-[0-9a-f]{32}$/;
+export { WORLD_KEY_PATTERN, WORLD_KEY_PREFIX, computeWorldKey };
 
 const UNSUPPORTED_FS_TYPES: ReadonlySet<string> = new Set([
   "drvfs",
@@ -51,19 +53,6 @@ export function resolveDataDir(
   }
 
   return ok(path.resolve(homeDir, ".local", "share", "voxelmind"));
-}
-
-/**
- * Computes the deterministic filesystem-safe world directory key:
- * "w-" + sha256(utf8(canonicalWorldId)).slice(0, 32)
- * Never embeds raw worldId characters into filesystem paths.
- */
-export function computeWorldKey(canonicalWorldId: string): Result<string> {
-  if (!isNonEmptyId(canonicalWorldId)) {
-    return errFrom("INVALID_INPUT", "canonicalWorldId must be a non-empty trimmed ID");
-  }
-  const digest = createHash("sha256").update(canonicalWorldId, "utf8").digest("hex");
-  return ok(`${WORLD_KEY_PREFIX}${digest.slice(0, 32)}`);
 }
 
 /**
@@ -275,8 +264,33 @@ export function validateNoSymlinkPath(
   return ok(true);
 }
 
+function verifyExistingSecureDirectory(io: StorageIo, dirPath: string): Result<true> {
+  const st = io.lstat(dirPath);
+  if (st.isSymbolicLink()) {
+    return errFrom("JOURNAL_ERROR", "Journal directory must not be a symbolic link");
+  }
+  if (!st.isDirectory()) {
+    return errFrom("JOURNAL_ERROR", "Expected directory but found non-directory entry");
+  }
+  if (
+    typeof st.uid === "number" &&
+    typeof process.geteuid === "function" &&
+    st.uid !== process.geteuid()
+  ) {
+    return errFrom("JOURNAL_ERROR", "Existing journal directory is not owned by current OS user");
+  }
+  if ((st.mode & 0o077) !== 0) {
+    return errFrom(
+      "JOURNAL_ERROR",
+      "Existing journal directory has insecure group/other permissions (expected 0700)",
+    );
+  }
+  return ok(true);
+}
+
 /**
- * Ensures a directory exists with strict 0700 permissions (no symlink, no group/world access).
+ * Ensures a directory exists with strict 0700 permissions (no symlink, current UID owner,
+ * no group/world access) and safely re-verifies on concurrent mkdir EEXIST.
  * Returns whether the directory was newly created.
  */
 export function ensureSecureDirectory(
@@ -285,18 +299,9 @@ export function ensureSecureDirectory(
 ): Result<Readonly<{ created: boolean }>> {
   let exists = false;
   try {
-    const st = io.lstat(dirPath);
-    if (st.isSymbolicLink()) {
-      return errFrom("JOURNAL_ERROR", "Journal directory must not be a symbolic link");
-    }
-    if (!st.isDirectory()) {
-      return errFrom("JOURNAL_ERROR", "Expected directory but found non-directory entry");
-    }
-    if ((st.mode & 0o077) !== 0) {
-      return errFrom(
-        "JOURNAL_ERROR",
-        "Existing journal directory has insecure group/other permissions (expected 0700)",
-      );
+    const check = verifyExistingSecureDirectory(io, dirPath);
+    if (!check.ok) {
+      return check;
     }
     exists = true;
   } catch (error) {
@@ -314,6 +319,20 @@ export function ensureSecureDirectory(
     io.chmod(dirPath, DIR_MODE);
     return ok({ created: true });
   } catch (error) {
+    if (getSafeErrorCode(error) === "EEXIST") {
+      try {
+        const recheck = verifyExistingSecureDirectory(io, dirPath);
+        if (!recheck.ok) {
+          return recheck;
+        }
+        return ok({ created: false });
+      } catch (recheckError) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          `Failed to verify concurrently created directory: ${getSafeErrorCode(recheckError)}`,
+        );
+      }
+    }
     return errFrom(
       "JOURNAL_ERROR",
       `Failed to create secure directory: ${getSafeErrorCode(error)}`,
@@ -322,7 +341,8 @@ export function ensureSecureDirectory(
 }
 
 /**
- * Validates that an existing regular file is not a symlink, is a regular file, and has 0600 permissions.
+ * Validates that an existing regular file is not a symlink, is a regular file, is owned by
+ * the current OS user, and has 0600 permissions.
  */
 export function validateExistingRegularFile(
   io: StorageIo,
@@ -335,6 +355,13 @@ export function validateExistingRegularFile(
     }
     if (!st.isFile()) {
       return errFrom("JOURNAL_ERROR", "Expected regular file in journal store");
+    }
+    if (
+      typeof st.uid === "number" &&
+      typeof process.geteuid === "function" &&
+      st.uid !== process.geteuid()
+    ) {
+      return errFrom("JOURNAL_ERROR", "Existing journal file is not owned by current OS user");
     }
     if ((st.mode & 0o077) !== 0) {
       return errFrom(
@@ -352,9 +379,9 @@ export function validateExistingRegularFile(
 }
 
 /**
- * Creates a test-only ownership lease for isolated temporary-directory tests in M2 02.
- * WARNING: Does NOT provide cross-process mutual exclusion. Production services (M2 04+)
- * MUST acquire a real kernel flock OS_WORLD_LOCK lease via WorldLockPort.
+ * Creates a runtime-branded test-only ownership lease for isolated temporary-directory tests.
+ * WARNING: Does NOT provide cross-process mutual exclusion and is rejected by default in
+ * production FileJournal paths.
  */
 export function createIsolatedTestLease(
   canonicalWorldId: string,
@@ -367,22 +394,24 @@ export function createIsolatedTestLease(
   const worldKey = keyResult.value;
   let held = true;
 
-  return ok({
+  const branded = createBrandedWorldOwnershipLease({
     kind: "ISOLATED_TEST_LEASE",
     canonicalWorldId,
     worldKey,
     acquiredAt,
-    isHeld(): boolean {
-      return held;
-    },
-    assertHeld(): Result<true> {
+    verifyHeld(): Result<true> {
       if (!held) {
         return errFrom("JOURNAL_ERROR", `Ownership lease for "${worldKey}" has been released`);
       }
       return ok(true);
     },
-    release(): void {
+    isolatedTestRelease(): void {
       held = false;
     },
   });
+  if (!branded.ok) {
+    return branded;
+  }
+
+  return ok(branded.value as WorldOwnershipLease & Readonly<{ release: () => void }>);
 }

@@ -1,5 +1,7 @@
-import { FileJournalRouter } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournalRouter,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import {
   InMemoryJournal,
   JOURNAL_PORT_CONFORMANCE_CASES,
@@ -27,7 +29,7 @@ describe("JournalPort conformance suite (unmodified shared cases)", () => {
       const dataDir = makeTempDataDir();
       tempDirs.push(dataDir);
       const clock = createTestClock("2026-12-15T00:00:00.000Z");
-      const router = new FileJournalRouter({
+      const router = createIsolatedTestFileJournalRouter({
         dataDir,
         leaseFactory: (worldId) => createIsolatedTestLease(worldId, clock.now()),
         clock,
@@ -58,7 +60,7 @@ describe("JournalPort ADR-0008 quarantine conformance suite (FileJournalRouter v
       tempDirs.push(dataDir);
       const clock = createTestClock("2026-12-15T01:00:00.000Z");
       const world = new MockWorldAdapter({ clock });
-      const router = new FileJournalRouter({
+      const router = createIsolatedTestFileJournalRouter({
         dataDir,
         leaseFactory: (worldId) => createIsolatedTestLease(worldId, clock.now()),
         clock,

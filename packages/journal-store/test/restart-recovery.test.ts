@@ -11,12 +11,14 @@ import {
 } from "@voxelmind/shared";
 import {
   DEFAULT_NORMAL_RETENTION_DAYS,
-  FileJournal,
   evaluateTaskRetention,
   recoverWorldOnRestart,
   resolveStorePaths,
 } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
@@ -472,7 +474,7 @@ describe("Restart recovery coordinator (recoverWorldOnRestart) and retention exc
     if (!lease.ok) return;
 
     // 1. CLOSED
-    const jClosed = new FileJournal({
+    const jClosed = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,

@@ -51,8 +51,8 @@ function backupAndTruncateTail(
     clock: JournalClock;
   }>,
 ): Result<string> {
-  // Step 1: Verify exclusive ownership before modifying journal file
-  const lockCheck = params.ownership.assertHeld();
+  // Step 1: Verify exclusive ownership (including path/inode consistency) before modifying journal file
+  const lockCheck = params.ownership.assertHeld({ verifyPathInode: true });
   if (!lockCheck.ok) {
     return lockCheck;
   }

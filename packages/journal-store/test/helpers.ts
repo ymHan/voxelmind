@@ -33,7 +33,10 @@ import {
   type FilesystemTypeInfo,
   type StorageIo,
 } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 
 export function makeTempDataDir(prefix = "voxelmind-journal-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -266,7 +269,7 @@ export async function openTestFileJournal(
   if (!leaseRes.ok) {
     throw new Error(leaseRes.error.message);
   }
-  const journal = new FileJournal({
+  const journal = createIsolatedTestFileJournal({
     dataDir: params.dataDir,
     canonicalWorldId: params.worldId,
     ownership: leaseRes.value,

@@ -1,7 +1,22 @@
-import { JOURNAL_EVENT_SCHEMA_VERSION } from "@voxelmind/shared";
+import {
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  computeWorldKey,
+  createBrandedWorldOwnershipLease,
+  errFrom,
+  ok,
+  type DomainError,
+  type WorldOwnershipLease,
+} from "@voxelmind/shared";
 import * as journalStoreMain from "@voxelmind/journal-store";
+import { FileJournal } from "@voxelmind/journal-store";
 import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
-import { MOCK_AIR_BLOCK, MOCK_STONE_BLOCK, createTestOperation } from "@voxelmind/test-support";
+import {
+  MOCK_AIR_BLOCK,
+  MOCK_STONE_BLOCK,
+  createTestClock,
+  createTestOperation,
+  createTestTaskRequest,
+} from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   cleanupTempDir,
@@ -423,5 +438,134 @@ describe("M2 02 safety boundary regressions (ownership entrypoint & WRITE_INTENT
       });
       await reopened.close();
     }
+  });
+
+  it("enforces production OS_WORLD_LOCK ownership: rejects forged plain objects, ISOLATED_TEST_LEASE, wrong dataDir, and blocks reads/writes + triggers STORE_UNCERTAIN on loss", async () => {
+    const dataDir = trackDir();
+    const otherDataDir = trackDir();
+    const worldId = "prod-ownership-world";
+    const keyRes = computeWorldKey(worldId);
+    expect(keyRes.ok).toBe(true);
+    if (!keyRes.ok) return;
+    const worldKey = keyRes.value;
+
+    // 1. Plain forged JS object pretending to be OS_WORLD_LOCK -> rejected (FORBIDDEN)
+    const forged: WorldOwnershipLease = {
+      kind: "OS_WORLD_LOCK",
+      canonicalWorldId: worldId,
+      worldKey,
+      dataDir,
+      acquiredAt: "2026-12-16T00:00:00.000Z",
+      isHeld: () => true,
+      assertHeld: () => ok(true),
+    };
+    const forgedJournal = new FileJournal({
+      dataDir,
+      canonicalWorldId: worldId,
+      ownership: forged,
+    });
+    const forgedOpen = await forgedJournal.open();
+    expect(forgedOpen.ok).toBe(false);
+    if (!forgedOpen.ok) {
+      expect(forgedOpen.error.code).toBe("FORBIDDEN");
+    }
+
+    // 2. ISOLATED_TEST_LEASE passed to production new FileJournal() -> rejected (FORBIDDEN)
+    const testLease = createIsolatedTestLease(worldId, "2026-12-16T00:00:00.000Z");
+    expect(testLease.ok).toBe(true);
+    if (!testLease.ok) return;
+    const prodWithTestLease = new FileJournal({
+      dataDir,
+      canonicalWorldId: worldId,
+      ownership: testLease.value,
+    });
+    const testLeaseOpen = await prodWithTestLease.open();
+    expect(testLeaseOpen.ok).toBe(false);
+    if (!testLeaseOpen.ok) {
+      expect(testLeaseOpen.error.code).toBe("FORBIDDEN");
+    }
+
+    // 3. Branded OS_WORLD_LOCK bound to a DIFFERENT dataDir -> rejected (FORBIDDEN)
+    const wrongDirLease = createBrandedWorldOwnershipLease({
+      kind: "OS_WORLD_LOCK",
+      canonicalWorldId: worldId,
+      worldKey,
+      dataDir: otherDataDir,
+      acquiredAt: "2026-12-16T00:00:00.000Z",
+      verifyHeld: () => ok(true),
+    });
+    expect(wrongDirLease.ok).toBe(true);
+    if (!wrongDirLease.ok) return;
+    const wrongDirJournal = new FileJournal({
+      dataDir,
+      canonicalWorldId: worldId,
+      ownership: wrongDirLease.value,
+    });
+    const wrongDirOpen = await wrongDirJournal.open();
+    expect(wrongDirOpen.ok).toBe(false);
+    if (!wrongDirOpen.ok) {
+      expect(wrongDirOpen.error.code).toBe("FORBIDDEN");
+    }
+
+    // 4. Valid OS_WORLD_LOCK -> open attaches consumer, read & write verify ownership,
+    //    and ownership loss blocks READS too + enters STORE_UNCERTAIN + notifies onOwnershipLost
+    let held = true;
+    const attached = new Set<object>();
+    const lostErrors: DomainError[] = [];
+    const validLease = createBrandedWorldOwnershipLease({
+      kind: "OS_WORLD_LOCK",
+      canonicalWorldId: worldId,
+      worldKey,
+      dataDir,
+      acquiredAt: "2026-12-16T00:00:00.000Z",
+      verifyHeld: () => (held ? ok(true) : errFrom("JOURNAL_ERROR", "Simulated lock loss")),
+      attachConsumer: (c) => {
+        attached.add(c);
+        return ok(true);
+      },
+      detachConsumer: (c) => {
+        attached.delete(c);
+      },
+    });
+    expect(validLease.ok).toBe(true);
+    if (!validLease.ok) return;
+
+    const journal = new FileJournal({
+      dataDir,
+      canonicalWorldId: worldId,
+      ownership: validLease.value,
+      clock: createTestClock("2026-12-16T00:00:00.000Z"),
+      onOwnershipLost: (e) => {
+        lostErrors.push(e);
+      },
+    });
+    expect((await journal.open()).ok).toBe(true);
+    expect(attached.size).toBe(1);
+
+    const reg = await journal.register(
+      { kind: "BUILD", request: createTestTaskRequest({ worldId }) },
+      "op-1",
+      "req-prod-1",
+    );
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) return;
+
+    // Simulate unexpected lock loss -> READ boundary MUST catch it and transition to STORE_UNCERTAIN!
+    held = false;
+    const readAfterLoss = await journal.read(reg.value.taskId);
+    expect(readAfterLoss.ok).toBe(false);
+    if (!readAfterLoss.ok) {
+      expect(readAfterLoss.error.code).toBe("JOURNAL_ERROR");
+    }
+    expect(journal.getHealth().status).toBe("STORE_UNCERTAIN");
+    expect(lostErrors).toHaveLength(1);
+
+    // Subsequent listUnfinished / write also blocked
+    expect((await journal.listUnfinished(worldId)).ok).toBe(false);
+    expect((await journal.getCommitSeq(worldId)).ok).toBe(false);
+
+    // Closing journal detaches consumer cleanly
+    await journal.close();
+    expect(attached.size).toBe(0);
   });
 });

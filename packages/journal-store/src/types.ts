@@ -1,4 +1,6 @@
-import { type DomainError, type Result } from "@voxelmind/shared";
+import { type DomainError, type Result, type WorldOwnershipLease } from "@voxelmind/shared";
+
+export type { WorldOwnershipLease };
 
 export const STORE_FORMAT_VERSION = 1 as const;
 export const JOURNAL_FORMAT_VERSION = 1 as const;
@@ -24,22 +26,6 @@ export type JournalHealth = Readonly<{
   lastError?: DomainError;
 }>;
 
-/**
- * Ownership proof required before opening a world journal for read/write recovery.
- * Real production services (M2 04+) MUST supply an OS_WORLD_LOCK lease bound to a
- * kernel flock FD owned by the service process.
- * ISOLATED_TEST_LEASE is strictly for isolated temporary-directory tests and does NOT
- * provide cross-process mutual exclusion.
- */
-export interface WorldOwnershipLease {
-  readonly kind: "OS_WORLD_LOCK" | "ISOLATED_TEST_LEASE";
-  readonly canonicalWorldId: string;
-  readonly worldKey: string;
-  readonly acquiredAt: string;
-  isHeld(): boolean;
-  assertHeld(): Result<true>;
-}
-
 export interface JournalClock {
   now(): string;
   nowMs(): number;
@@ -59,6 +45,7 @@ export function createSystemClock(): JournalClock {
 export type StatLike = Readonly<{
   size: number;
   mode: number;
+  uid?: number;
   isDirectory(): boolean;
   isFile(): boolean;
   isSymbolicLink(): boolean;

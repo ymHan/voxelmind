@@ -15,14 +15,16 @@ import {
 import {
   EVENT_SCHEMA_VERSION_V2,
   FILE_MODE,
-  FileJournal,
   RECORD_TYPE_CODES,
   encodeCommitRecord,
   recoverWorldOnRestart,
   resolveStorePaths,
   type AppendCommitRecord,
 } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
@@ -68,7 +70,6 @@ const allowDispatch: WriteDispatch = (send) => {
 };
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const distEntryUrl = pathToFileURL(path.join(pkgRoot, "dist", "index.js")).href;
 const testingEntryUrl = pathToFileURL(path.join(pkgRoot, "dist", "testing.js")).href;
 const sharedDistUrl = pathToFileURL(path.resolve(pkgRoot, "..", "shared", "dist", "index.js")).href;
 const testSupportDistUrl = pathToFileURL(
@@ -876,7 +877,7 @@ describe("AT-10 Durable Restart, Persistent Quarantine, ADR-0008 Causal Ordering
     const lease = createIsolatedTestLease(worldId, clock.now());
     if (!lease.ok) return;
 
-    const journal = new FileJournal({
+    const journal = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -984,8 +985,10 @@ describe("AT-10 Durable Restart, Persistent Quarantine, ADR-0008 Causal Ordering
     const secret = "child-proc-shared-secret-v2";
 
     const workerScript = `
-      import { FileJournal } from ${JSON.stringify(distEntryUrl)};
-      import { createIsolatedTestLease } from ${JSON.stringify(testingEntryUrl)};
+      import {
+        createIsolatedTestFileJournal,
+        createIsolatedTestLease,
+      } from ${JSON.stringify(testingEntryUrl)};
       import {
         BUILD_PLAN_SCHEMA_VERSION,
         EVIDENCE_CONTRACT_VERSION,
@@ -1009,7 +1012,7 @@ describe("AT-10 Durable Restart, Persistent Quarantine, ADR-0008 Causal Ordering
       const lease = createIsolatedTestLease(worldId, clock.now());
       if (!lease.ok) process.exit(2);
 
-      const journal = new FileJournal({
+      const journal = createIsolatedTestFileJournal({
         dataDir,
         canonicalWorldId: worldId,
         ownership: lease.value,

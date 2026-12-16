@@ -1,0 +1,631 @@
+import path from "node:path";
+import {
+  IPC_PROTOCOL_VERSION,
+  err,
+  errFrom,
+  isNonEmptyId,
+  isNonEmptyString,
+  ok,
+  type CancelTaskResult,
+  type DomainError,
+  type ExecutionSummary,
+  type IpcServiceStatusResult,
+  type IpcWorldStatusResult,
+  type IpcWorldSummary,
+  type Result,
+  type ServiceLifecycleState,
+  type TaskReceipt,
+  type TaskRequest,
+  type TaskService,
+  type TaskView,
+  type WorldGate,
+  type WorldLockHandle,
+  type WorldRuntimeState,
+} from "@voxelmind/shared";
+import {
+  type AgentCoreServiceConfig,
+  type ManagedWorldJournal,
+  type WorldRestartRecoverySummary,
+} from "./service-bootstrap.js";
+import { type RegisteredWorldEntry, type WorldRegistry } from "./world-registry.js";
+
+export type ManagedWorldBootstrapRecord = Readonly<{
+  entry: RegisteredWorldEntry;
+  state: WorldRuntimeState;
+  recovery: WorldRestartRecoverySummary | undefined;
+  lastError: DomainError | undefined;
+}>;
+
+interface ManagedWorldRuntime {
+  readonly entry: RegisteredWorldEntry;
+  readonly lockHandle: WorldLockHandle;
+  readonly journal: ManagedWorldJournal;
+  state: WorldRuntimeState;
+  recovery: WorldRestartRecoverySummary | undefined;
+  lastError: DomainError | undefined;
+}
+
+export type ServiceStartReport = Readonly<{
+  state: ServiceLifecycleState;
+  startedAt: string;
+  principalId: string;
+  worlds: readonly ManagedWorldBootstrapRecord[];
+}>;
+
+/**
+ * Local task service core foundation (M2 04-B).
+ * Owns trusted world normalization, per-world OS lock & journal lifecycle orchestration,
+ * restart recovery coordination, status inspection, and safe shutdown.
+ *
+ * Depends strictly on @voxelmind/shared abstract contracts; concrete FileJournal and
+ * native WorldLock implementations are injected by the service assembly layer.
+ */
+export class AgentCoreService implements TaskService {
+  private readonly dataDir: string;
+  private readonly principalId: string;
+  private readonly registry: WorldRegistry;
+  private readonly config: AgentCoreServiceConfig;
+  private readonly now: () => string;
+
+  private state: ServiceLifecycleState = "INITIALIZING";
+  private startedAt: string;
+  private readonly managedWorlds = new Map<string, ManagedWorldRuntime>();
+  private readonly acquisitionOrder: string[] = [];
+  private shutdownPromise: Promise<Result<true>> | undefined;
+
+  constructor(config: AgentCoreServiceConfig) {
+    this.config = config;
+    this.dataDir = path.resolve(config.dataDir);
+    this.principalId = config.principalId;
+    this.registry = config.registry;
+    this.now = config.now ?? (() => new Date().toISOString());
+    this.startedAt = this.now();
+  }
+
+  getLifecycleState(): ServiceLifecycleState {
+    return this.state;
+  }
+
+  getPrincipalId(): string {
+    return this.principalId;
+  }
+
+  getWorldRegistry(): WorldRegistry {
+    return this.registry;
+  }
+
+  /**
+   * Executes the ADR-0007 / M2_PLAN §4.2 startup sequence:
+   * 1. Validate service config & principalId
+   * 2. Resolve & normalize all requested world IDs via WorldRegistry
+   * 3. Validate storage environment (filesystem/path checks)
+   * 4. Acquire per-world OS exclusive lock BEFORE touching any journal
+   * 5. Open journal & replay commit log
+   * 6. Run recoverWorldOnRestart (INTERRUPTED transition, quarantine preservation, 0 auto-reexec)
+   * 7. Roll back all acquired resources in reverse order on fatal init failure
+   */
+  async start(): Promise<Result<ServiceStartReport>> {
+    if (this.state === "READY" || this.state === "DEGRADED_READ_ONLY") {
+      return ok(this.buildStartReport());
+    }
+    if (this.state === "SHUTTING_DOWN" || this.state === "STOPPED") {
+      return errFrom("INVALID_INPUT", `Cannot start service from state "${this.state}"`);
+    }
+
+    this.state = "INITIALIZING";
+    this.startedAt = this.now();
+
+    if (!isNonEmptyString(this.config.dataDir)) {
+      this.state = "FAILED";
+      return errFrom("INVALID_INPUT", "Service dataDir must be a non-empty path");
+    }
+    if (!isNonEmptyId(this.principalId)) {
+      this.state = "FAILED";
+      return errFrom("INVALID_INPUT", "Service principalId must be a non-empty trimmed ID");
+    }
+
+    if (this.config.validateStorageEnvironment !== undefined) {
+      const envCheck = this.config.validateStorageEnvironment(this.dataDir);
+      if (!envCheck.ok) {
+        this.state = "FAILED";
+        return envCheck;
+      }
+    }
+
+    // Resolve requested initial worlds deterministically without duplicates
+    const targetEntries: RegisteredWorldEntry[] = [];
+    const seenCanonical = new Set<string>();
+    const rawIds =
+      this.config.initialWorldIds ?? this.registry.list().map((entry) => entry.canonicalWorldId);
+
+    if (rawIds.length === 0) {
+      this.state = "FAILED";
+      return errFrom("INVALID_INPUT", "Service must manage at least one registered world");
+    }
+
+    for (const rawId of rawIds) {
+      const resolved = this.registry.resolve(rawId);
+      if (!resolved.ok) {
+        this.state = "FAILED";
+        return resolved;
+      }
+      if (!seenCanonical.has(resolved.value.canonicalWorldId)) {
+        seenCanonical.add(resolved.value.canonicalWorldId);
+        targetEntries.push(resolved.value);
+      }
+    }
+
+    for (const entry of targetEntries) {
+      const initRes = await this.initializeWorld(entry);
+      if (!initRes.ok) {
+        await this.rollbackAcquiredWorlds();
+        this.state = "FAILED";
+        return initRes;
+      }
+    }
+
+    this.recomputeServiceLifecycleState();
+    return ok(this.buildStartReport());
+  }
+
+  /**
+   * Acquires OS lock, opens journal, and runs restart recovery for an additional
+   * pre-registered world while the single local service is already running.
+   */
+  async attachWorld(rawWorldId: string): Promise<Result<ManagedWorldBootstrapRecord>> {
+    if (this.state !== "READY" && this.state !== "DEGRADED_READ_ONLY") {
+      return errFrom(
+        "INVALID_INPUT",
+        `Cannot attach world while service is in state "${this.state}"`,
+      );
+    }
+
+    const resolved = this.registry.resolve(rawWorldId);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    const entry = resolved.value;
+
+    const existing = this.managedWorlds.get(entry.canonicalWorldId);
+    if (existing !== undefined) {
+      return ok({
+        entry: existing.entry,
+        state: existing.state,
+        recovery: existing.recovery,
+        lastError: existing.lastError,
+      });
+    }
+
+    const initRes = await this.initializeWorld(entry);
+    if (!initRes.ok) {
+      return initRes;
+    }
+
+    this.recomputeServiceLifecycleState();
+    return ok({
+      entry: initRes.value.entry,
+      state: initRes.value.state,
+      recovery: initRes.value.recovery,
+      lastError: initRes.value.lastError,
+    });
+  }
+
+  async getServiceStatus(): Promise<Result<IpcServiceStatusResult>> {
+    if (this.state === "SHUTTING_DOWN" || this.state === "STOPPED" || this.state === "FAILED") {
+      return errFrom(
+        "WORLD_UNAVAILABLE",
+        `Local task service is not available (state=${this.state})`,
+      );
+    }
+
+    const worlds: IpcWorldSummary[] = [];
+    for (const canonicalId of this.acquisitionOrder) {
+      const runtime = this.managedWorlds.get(canonicalId);
+      if (runtime === undefined) {
+        continue;
+      }
+      const statusRes = await this.inspectManagedWorld(runtime);
+      if (!statusRes.ok) {
+        worlds.push({
+          canonicalWorldId: runtime.entry.canonicalWorldId,
+          worldKey: runtime.entry.worldKey,
+          state: runtime.state,
+          gate: { status: "QUARANTINED", unresolvedOperationIds: [], closureEvidence: [] },
+          unfinishedTaskCount: 0,
+          quarantinedWriteCount: 0,
+          commitSeq: runtime.journal.getHealth().commitSeq,
+        });
+        continue;
+      }
+      const ws = statusRes.value;
+      worlds.push({
+        canonicalWorldId: ws.canonicalWorldId,
+        worldKey: ws.worldKey,
+        state: ws.state,
+        gate: ws.gate,
+        unfinishedTaskCount: ws.unfinishedTaskIds.length,
+        quarantinedWriteCount: ws.quarantinedOperationIds.length,
+        commitSeq: ws.commitSeq,
+      });
+    }
+
+    return ok({
+      state: this.state,
+      principalId: this.principalId,
+      protocolVersion: IPC_PROTOCOL_VERSION,
+      startedAt: this.startedAt,
+      worlds,
+    });
+  }
+
+  async getWorldStatus(rawWorldId: string): Promise<Result<IpcWorldStatusResult>> {
+    if (this.state === "SHUTTING_DOWN" || this.state === "STOPPED" || this.state === "FAILED") {
+      return errFrom(
+        "WORLD_UNAVAILABLE",
+        `Local task service is not available (state=${this.state})`,
+      );
+    }
+
+    const resolved = this.registry.resolve(rawWorldId);
+    if (!resolved.ok) {
+      return resolved;
+    }
+
+    const runtime = this.managedWorlds.get(resolved.value.canonicalWorldId);
+    if (runtime === undefined) {
+      return errFrom(
+        "WORLD_UNAVAILABLE",
+        `World "${resolved.value.canonicalWorldId}" is registered but not currently attached to this service`,
+      );
+    }
+
+    return this.inspectManagedWorld(runtime);
+  }
+
+  /**
+   * Verifies live OS lock ownership (including path/inode check) across all managed worlds.
+   */
+  verifyAllWorldLocksHeld(): Result<true> {
+    for (const canonicalId of this.acquisitionOrder) {
+      const runtime = this.managedWorlds.get(canonicalId);
+      if (runtime === undefined) {
+        continue;
+      }
+      const check = runtime.lockHandle.assertHeld({ verifyPathInode: true });
+      if (!check.ok) {
+        this.handleWorldOwnershipLoss(runtime, check.error);
+        return check;
+      }
+    }
+    return ok(true);
+  }
+
+  /**
+   * Idempotent graceful shutdown releasing all resources in strict reverse order:
+   * FileJournal.close() -> consumer detach -> WorldLockHandle.release().
+   */
+  async shutdown(): Promise<Result<true>> {
+    if (this.shutdownPromise !== undefined) {
+      return this.shutdownPromise;
+    }
+
+    this.shutdownPromise = (async (): Promise<Result<true>> => {
+      if (this.state === "STOPPED") {
+        return ok(true);
+      }
+      this.state = "SHUTTING_DOWN";
+      const errors = await this.rollbackAcquiredWorlds();
+      this.state = "STOPPED";
+      if (errors.length > 0 && errors[0] !== undefined) {
+        return err(errors[0]);
+      }
+      return ok(true);
+    })();
+
+    return this.shutdownPromise;
+  }
+
+  // ---------------------------------------------------------------------------
+  // TaskService contract stubs (intentionally not implemented until M2 05~10).
+  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // ---------------------------------------------------------------------------
+
+  async prepare(
+    _request: TaskRequest,
+    _requestId: string,
+    _signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    return errFrom(
+      "UNSUPPORTED",
+      "TaskService.prepare is not enabled in M2 04-B (scheduled M2 05)",
+    );
+  }
+
+  async execute(
+    _taskId: string,
+    _approvalId: string,
+    _signal: AbortSignal,
+  ): Promise<Result<ExecutionSummary | TaskView>> {
+    return errFrom(
+      "UNSUPPORTED",
+      "TaskService.execute is not enabled in M2 04-B (scheduled M2 06)",
+    );
+  }
+
+  async cancel(_taskId: string): Promise<Result<CancelTaskResult>> {
+    return errFrom("UNSUPPORTED", "TaskService.cancel is not enabled in M2 04-B (scheduled M2 05)");
+  }
+
+  async get(_taskId: string): Promise<Result<TaskView>> {
+    return errFrom("UNSUPPORTED", "TaskService.get is not enabled in M2 04-B (scheduled M2 05)");
+  }
+
+  async prepareRecovery(
+    _taskId: string,
+    _requestId: string,
+    _signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    return errFrom(
+      "UNSUPPORTED",
+      "TaskService.prepareRecovery is not enabled in M2 04-B (scheduled M2 10)",
+    );
+  }
+
+  private async initializeWorld(entry: RegisteredWorldEntry): Promise<Result<ManagedWorldRuntime>> {
+    // Step 4: Acquire exclusive OS lock FIRST (never touch journal prior to lock!)
+    const lockRes = this.config.worldLockPort.acquire({
+      dataDir: this.dataDir,
+      canonicalWorldId: entry.canonicalWorldId,
+    });
+    if (!lockRes.ok) {
+      return lockRes;
+    }
+    const lockHandle = lockRes.value;
+
+    const consistency = this.registry.verifyWorldKeyConsistency(
+      lockHandle.canonicalWorldId,
+      lockHandle.worldKey,
+    );
+    if (!consistency.ok) {
+      lockHandle.release();
+      return consistency;
+    }
+
+    let runtimeRef: ManagedWorldRuntime | undefined;
+    const ownership = lockHandle.toOwnershipLease();
+    const journalRes = this.config.journalFactory({
+      dataDir: this.dataDir,
+      canonicalWorldId: entry.canonicalWorldId,
+      ownership,
+      onOwnershipLost: (error) => {
+        if (runtimeRef !== undefined) {
+          this.handleWorldOwnershipLoss(runtimeRef, error);
+        }
+      },
+    });
+    if (!journalRes.ok) {
+      lockHandle.release();
+      return journalRes;
+    }
+    const journal = journalRes.value;
+
+    // Step 5: Open journal & replay log
+    const openRes = await journal.open();
+    if (!openRes.ok) {
+      const health = journal.getHealth();
+      if (health.status === "READ_ONLY_CORRUPTED") {
+        // ADR-0006 §4 / ARCHITECTURE.md §5: hold OS lock in read-only corrupted mode, accept 0 writes
+        const corruptedRuntime: ManagedWorldRuntime = {
+          entry,
+          lockHandle,
+          journal,
+          state: "READ_ONLY_CORRUPTED",
+          recovery: undefined,
+          lastError: openRes.error,
+        };
+        runtimeRef = corruptedRuntime;
+        this.managedWorlds.set(entry.canonicalWorldId, corruptedRuntime);
+        this.acquisitionOrder.push(entry.canonicalWorldId);
+        return ok(corruptedRuntime);
+      }
+
+      await journal.close();
+      lockHandle.release();
+      return openRes;
+    }
+
+    // Step 6: Run explicit restart recovery (INTERRUPTED transition, preserve quarantine, 0 auto-reexec)
+    const recoveryRes = await this.config.restartRecoverer({
+      journal,
+      worldId: entry.canonicalWorldId,
+    });
+    if (!recoveryRes.ok) {
+      await journal.close();
+      lockHandle.release();
+      return recoveryRes;
+    }
+
+    const runtime: ManagedWorldRuntime = {
+      entry,
+      lockHandle,
+      journal,
+      state: recoveryRes.value.worldQuarantined ? "QUARANTINED" : "READY",
+      recovery: recoveryRes.value,
+      lastError: undefined,
+    };
+    runtimeRef = runtime;
+    this.managedWorlds.set(entry.canonicalWorldId, runtime);
+    this.acquisitionOrder.push(entry.canonicalWorldId);
+    return ok(runtime);
+  }
+
+  private async inspectManagedWorld(
+    runtime: ManagedWorldRuntime,
+  ): Promise<Result<IpcWorldStatusResult>> {
+    const lockCheck = runtime.lockHandle.assertHeld({ verifyPathInode: true });
+    if (!lockCheck.ok) {
+      this.handleWorldOwnershipLoss(runtime, lockCheck.error);
+      return lockCheck;
+    }
+
+    if (runtime.state === "READ_ONLY_CORRUPTED") {
+      return ok({
+        canonicalWorldId: runtime.entry.canonicalWorldId,
+        worldKey: runtime.entry.worldKey,
+        state: "READ_ONLY_CORRUPTED",
+        gate: {
+          status: "QUARANTINED",
+          unresolvedOperationIds: [],
+          closureEvidence: [],
+        },
+        unfinishedTaskIds: [],
+        quarantinedOperationIds: [],
+        commitSeq: runtime.journal.getHealth().commitSeq,
+      });
+    }
+
+    if (runtime.state === "STORE_UNCERTAIN") {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `World "${runtime.entry.canonicalWorldId}" is in STORE_UNCERTAIN state`,
+      );
+    }
+
+    const unfinishedRes = await runtime.journal.listUnfinished(runtime.entry.canonicalWorldId);
+    if (!unfinishedRes.ok) {
+      if (runtime.journal.getHealth().status === "STORE_UNCERTAIN") {
+        this.handleWorldOwnershipLoss(runtime, unfinishedRes.error);
+      }
+      return unfinishedRes;
+    }
+
+    const quarantinedRes = await runtime.journal.listQuarantined(runtime.entry.canonicalWorldId);
+    if (!quarantinedRes.ok) {
+      if (runtime.journal.getHealth().status === "STORE_UNCERTAIN") {
+        this.handleWorldOwnershipLoss(runtime, quarantinedRes.error);
+      }
+      return quarantinedRes;
+    }
+
+    const commitSeqRes = await runtime.journal.getCommitSeq(runtime.entry.canonicalWorldId);
+    if (!commitSeqRes.ok) {
+      if (runtime.journal.getHealth().status === "STORE_UNCERTAIN") {
+        this.handleWorldOwnershipLoss(runtime, commitSeqRes.error);
+      }
+      return commitSeqRes;
+    }
+
+    const unresolvedOpIds = quarantinedRes.value.map((q) => q.operationId);
+    const gate: WorldGate =
+      unresolvedOpIds.length > 0
+        ? {
+            status: "QUARANTINED",
+            unresolvedOperationIds: unresolvedOpIds,
+            closureEvidence: [],
+          }
+        : unfinishedRes.value.length > 0
+          ? {
+              status: "BUSY",
+              unresolvedOperationIds: [],
+              closureEvidence: [],
+            }
+          : {
+              status: "AVAILABLE",
+              unresolvedOperationIds: [],
+              closureEvidence: [],
+            };
+
+    runtime.state = unresolvedOpIds.length > 0 ? "QUARANTINED" : "READY";
+
+    return ok({
+      canonicalWorldId: runtime.entry.canonicalWorldId,
+      worldKey: runtime.entry.worldKey,
+      state: runtime.state,
+      gate,
+      unfinishedTaskIds: unfinishedRes.value,
+      quarantinedOperationIds: unresolvedOpIds,
+      commitSeq: commitSeqRes.value,
+    });
+  }
+
+  private handleWorldOwnershipLoss(runtime: ManagedWorldRuntime, error: DomainError): void {
+    runtime.state = "STORE_UNCERTAIN";
+    runtime.lastError = error;
+    if (this.state === "READY" || this.state === "DEGRADED_READ_ONLY") {
+      this.state = "DEGRADED_READ_ONLY";
+    }
+    if (this.config.onOwnershipLost !== undefined) {
+      try {
+        this.config.onOwnershipLost({
+          canonicalWorldId: runtime.entry.canonicalWorldId,
+          error,
+        });
+      } catch {
+        // Isolate observer callback error
+      }
+    }
+  }
+
+  private recomputeServiceLifecycleState(): void {
+    let anyCorruptedOrUncertain = false;
+    for (const runtime of this.managedWorlds.values()) {
+      if (runtime.state === "READ_ONLY_CORRUPTED" || runtime.state === "STORE_UNCERTAIN") {
+        anyCorruptedOrUncertain = true;
+      }
+    }
+    this.state = anyCorruptedOrUncertain ? "DEGRADED_READ_ONLY" : "READY";
+  }
+
+  private buildStartReport(): ServiceStartReport {
+    const worlds: ManagedWorldBootstrapRecord[] = [];
+    for (const id of this.acquisitionOrder) {
+      const rt = this.managedWorlds.get(id);
+      if (rt !== undefined) {
+        worlds.push({
+          entry: rt.entry,
+          state: rt.state,
+          recovery: rt.recovery,
+          lastError: rt.lastError,
+        });
+      }
+    }
+    return {
+      state: this.state,
+      startedAt: this.startedAt,
+      principalId: this.principalId,
+      worlds,
+    };
+  }
+
+  private async rollbackAcquiredWorlds(): Promise<DomainError[]> {
+    const errors: DomainError[] = [];
+    while (this.acquisitionOrder.length > 0) {
+      const canonicalId = this.acquisitionOrder.pop();
+      if (canonicalId === undefined) {
+        continue;
+      }
+      const runtime = this.managedWorlds.get(canonicalId);
+      this.managedWorlds.delete(canonicalId);
+      if (runtime === undefined) {
+        continue;
+      }
+
+      try {
+        const closeRes = await runtime.journal.close();
+        if (!closeRes.ok) {
+          errors.push(closeRes.error);
+        }
+      } catch {
+        errors.push(
+          errFrom("JOURNAL_ERROR", `Unexpected error closing journal for "${canonicalId}"`).error,
+        );
+      }
+
+      const relRes = runtime.lockHandle.release();
+      if (!relRes.ok) {
+        errors.push(relRes.error);
+      }
+    }
+    return errors;
+  }
+}

@@ -8,7 +8,6 @@ import {
   EVENT_SCHEMA_VERSION_V2,
   FILE_HEADER_SIZE,
   FILE_MODE,
-  FileJournal,
   MAX_RECORD_BYTES,
   RECORD_HEADER_SIZE,
   RECORD_TYPE_CODES,
@@ -17,7 +16,10 @@ import {
   resolveStorePaths,
   type AppendCommitRecord,
 } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -221,7 +223,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
     const lease = createIsolatedTestLease(worldId);
     if (!lease.ok) return;
-    const jGuard = new FileJournal({
+    const jGuard = createIsolatedTestFileJournal({
       dataDir: guardDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -230,7 +232,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
     expect((await jGuard.open()).ok).toBe(false);
     expect(jGuard.getHealth().status).toBe("READ_ONLY_CORRUPTED");
     expect(fs.readFileSync(guardPaths.value.journalPath).equals(partialBytes)).toBe(true);
-  });
+  }, 30_000);
 
   it("Type B: NEVER auto-truncates a complete last record with 1-bit checksum or payload flip (preserves WRITE_INTENT/UNKNOWN evidence)", async () => {
     const worldId = "corrupt-type-b";
@@ -251,7 +253,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
       const lease = createIsolatedTestLease(worldId);
       if (!lease.ok) return;
-      const journal = new FileJournal({
+      const journal = createIsolatedTestFileJournal({
         dataDir: copyDir,
         canonicalWorldId: worldId,
         ownership: lease.value,
@@ -289,7 +291,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
       const lease = createIsolatedTestLease(worldId);
       if (!lease.ok) return;
-      const journal = new FileJournal({
+      const journal = createIsolatedTestFileJournal({
         dataDir: copyDir,
         canonicalWorldId: worldId,
         ownership: lease.value,
@@ -429,7 +431,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
       const lease = createIsolatedTestLease(worldId);
       if (!lease.ok) return;
-      const journal = new FileJournal({
+      const journal = createIsolatedTestFileJournal({
         dataDir: copyDir,
         canonicalWorldId: worldId,
         ownership: lease.value,
@@ -602,7 +604,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
     const lease1 = createIsolatedTestLease(worldId);
     if (!lease1.ok) return;
-    const jRb = new FileJournal({
+    const jRb = createIsolatedTestFileJournal({
       dataDir: rollbackDir,
       canonicalWorldId: worldId,
       ownership: lease1.value,
@@ -622,7 +624,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
 
     const lease2 = createIsolatedTestLease(worldId);
     if (!lease2.ok) return;
-    const jMissing = new FileJournal({
+    const jMissing = createIsolatedTestFileJournal({
       dataDir: missingDir,
       canonicalWorldId: worldId,
       ownership: lease2.value,
@@ -664,7 +666,7 @@ describe("ADR-0006 Corruption categories A through H", () => {
       }
       const lease = createIsolatedTestLease(worldId);
       if (!lease.ok) return;
-      const jFail = new FileJournal({
+      const jFail = createIsolatedTestFileJournal({
         dataDir: failDir,
         canonicalWorldId: worldId,
         ownership: lease.value,

@@ -37,8 +37,8 @@ function runChildCrashScenario(
   stderr: string;
 } {
   const workerScript = `
-    import { FileJournal, createNodeStorageIo } from ${JSON.stringify(distEntryUrl)};
-    import { createIsolatedTestLease } from ${JSON.stringify(testingEntryUrl)};
+    import { createNodeStorageIo } from ${JSON.stringify(distEntryUrl)};
+    import { createIsolatedTestFileJournal, createIsolatedTestLease } from ${JSON.stringify(testingEntryUrl)};
     import {
       BUILD_PLAN_SCHEMA_VERSION,
       JOURNAL_EVENT_SCHEMA_VERSION,
@@ -73,7 +73,7 @@ function runChildCrashScenario(
       },
     };
 
-    const journal = new FileJournal({
+    const journal = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: leaseRes.value,

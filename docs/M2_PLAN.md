@@ -320,9 +320,10 @@ flowchart TD
 - **완료 조건**: `AT-10` 격리·재시작·인과 순서 시나리오 및 회귀 테스트 전부 통과, 추가 쓰기 0회, M1 해시 벡터 불변.
 - **관련 AT/NFR**: `AT-04`, `AT-10`, `NFR-05`, `NFR-08`.
 
-### 04단계 — 로컬 작업 서비스 기반과 세계별 OS 배타 잠금
+### 04단계 — 로컬 작업 서비스 기반과 세계별 OS 배타 잠금 (완료: 04-A PoC + 04-B 구현 검증)
 
 - **목적**: [ADR-0007](adr/0007-world-lock-and-service-ownership.md)에 따라 프로세스 수명 1:1 커널 잠금(`WorldLockPort`), `worldId` 정규화, 로컬 UDS IPC 서버·클라이언트 골격, `WorldLock` 선행 획득 기반 재시작 10단계 초기화를 구축한다.
+- **완료 증거 (2026-12-16)**: 04-A PoC([M2_WORLD_LOCK_POC.md](M2_WORLD_LOCK_POC.md)) 및 04-B 제품 구현 검증([M2_SERVICE_BOOTSTRAP_VERIFICATION.md](M2_SERVICE_BOOTSTRAP_VERIFICATION.md)) `PASS` — `@voxelmind/world-lock`(Node-API v8 직접 `flock(2)`), `@voxelmind/agent-core`(세계 레지스트리·부트스트랩·생명주기), `apps/cli`(로컬 서비스 조립부·`service.lock` 보호·0700/0600 UDS NDJSON IPC 서버/클라이언트·32B 세션 토큰 인증), `FileJournal` 비위조 `OS_WORLD_LOCK` 강제 및 다중 프로세스 ADR-0007 9종 시나리오·재시작 복원·격리 보존 검증 완료.
 - **선행 조건**: 02~03단계 완료 + **M2 04단계 진입 전 필수 PoC** (Node.js 24 WSL `ext4` 환경에서 프로세스 내 직접 `flock(2)` 커널 잠금 바인딩 검증; 외부 헬퍼 프로세스 방식 배제).
 - **구현 범위**: `WorldLockPort`(프로세스 내 직접 커널 `flock` FD 보유), `FileJournal` 오픈 시 `WorldLockLease` 필수 강제, 세계 레지스트리 정규화, `0700`/`0600` 런타임 디렉터리·권한·`O_NOFOLLOW`·`drvfs` 거절 검증, 세션 토큰·호출 주체(`principalId`) 바인딩, NDJSON UDS 서버/클라이언트, 재시작 10단계 초기화.
 - **제외 범위**: 계획 생성·실행 로직(05~07단계), MCP 서버(M5).

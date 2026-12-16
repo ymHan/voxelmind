@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   JOURNAL_EVENT_SCHEMA_VERSION,
+  attachWorldLeaseConsumer,
   computeSnapshotHash,
+  detachWorldLeaseConsumer,
   err,
   errFrom,
   isNonEmptyId,
@@ -14,6 +16,7 @@ import {
   validateRevision,
   validateStartExecutionInput,
   validateTaskRegistration,
+  verifyWorldOwnershipLease,
   type AppendEventResult,
   type ClosedWrite,
   type ClosureProofVerifier,
@@ -100,6 +103,17 @@ import {
   type WorldOwnershipLease,
 } from "./types.js";
 
+const AUTHORIZED_ISOLATED_TEST_OPTIONS = new WeakSet<object>();
+
+/**
+ * Internal helper exposed ONLY through `@voxelmind/journal-store/testing`.
+ * Production code cannot construct a FileJournal that accepts ISOLATED_TEST_LEASE.
+ */
+export function authorizeIsolatedTestJournalOptions<T extends object>(options: T): T {
+  AUTHORIZED_ISOLATED_TEST_OPTIONS.add(options);
+  return options;
+}
+
 export interface FileJournalOptions {
   readonly dataDir: string;
   readonly canonicalWorldId: string;
@@ -108,6 +122,11 @@ export interface FileJournalOptions {
   readonly io?: StorageIo;
   readonly closureProofVerifier?: ClosureProofVerifier;
   readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
+  /**
+   * Optional callback invoked whenever runtime ownership verification fails on a read/write
+   * boundary so the hosting service can initiate immediate safe shutdown.
+   */
+  readonly onOwnershipLost?: (error: DomainError) => void;
   /**
    * Optional test hook invoked immediately after a durable fsync commit and index update
    * to simulate post-commit response loss without corrupting disk state.
@@ -119,10 +138,12 @@ export class FileJournal implements JournalPort {
   private readonly dataDir: string;
   private readonly canonicalWorldId: string;
   private readonly ownership: WorldOwnershipLease;
+  private readonly allowIsolatedTestLease: boolean;
   private readonly clock: JournalClock;
   private readonly io: StorageIo;
   private readonly closureProofVerifier: ClosureProofVerifier | undefined;
   private readonly observationProvenanceVerifier: ObservationProvenanceVerifier | undefined;
+  private readonly onOwnershipLost: ((error: DomainError) => void) | undefined;
   private readonly onAfterCommit: ((commitSeq: number) => DomainError | undefined) | undefined;
   private readonly coordinator = new WorldWriteCoordinator();
 
@@ -130,6 +151,7 @@ export class FileJournal implements JournalPort {
   private paths: StorePaths | undefined;
   private journalFd: number | undefined;
   private releaseSlot: (() => void) | undefined;
+  private leaseAttached = false;
   private index: WorldJournalIndex;
   private worldMeta: WorldMetadata | undefined;
   private lastValidOffset = 0;
@@ -141,10 +163,12 @@ export class FileJournal implements JournalPort {
     this.dataDir = options.dataDir;
     this.canonicalWorldId = options.canonicalWorldId;
     this.ownership = options.ownership;
+    this.allowIsolatedTestLease = AUTHORIZED_ISOLATED_TEST_OPTIONS.has(options);
     this.clock = options.clock ?? createSystemClock();
     this.io = options.io ?? createNodeStorageIo();
     this.closureProofVerifier = options.closureProofVerifier;
     this.observationProvenanceVerifier = options.observationProvenanceVerifier;
+    this.onOwnershipLost = options.onOwnershipLost;
     this.onAfterCommit = options.onAfterCommit;
     this.index = createEmptyWorldIndex(options.canonicalWorldId);
     const keyRes = computeWorldKey(options.canonicalWorldId);
@@ -926,7 +950,7 @@ export class FileJournal implements JournalPort {
       );
     }
 
-    // 1. Verify ownership lease matches canonicalWorldId & worldKey and is currently held
+    // 1. Verify runtime-branded ownership lease (OS_WORLD_LOCK required in production mode)
     const pathsRes = resolveStorePaths(this.dataDir, this.canonicalWorldId);
     if (!pathsRes.ok) {
       return pathsRes;
@@ -934,18 +958,15 @@ export class FileJournal implements JournalPort {
     const storePaths = pathsRes.value;
     this.worldKey = storePaths.worldKey;
 
-    if (
-      this.ownership.canonicalWorldId !== this.canonicalWorldId ||
-      this.ownership.worldKey !== storePaths.worldKey
-    ) {
-      return errFrom(
-        "FORBIDDEN",
-        "WorldOwnershipLease does not match requested canonicalWorldId/worldKey",
-      );
-    }
-    const leaseHeld = this.ownership.assertHeld();
-    if (!leaseHeld.ok) {
-      return leaseHeld;
+    const leaseCheck = verifyWorldOwnershipLease(this.ownership, {
+      canonicalWorldId: this.canonicalWorldId,
+      worldKey: storePaths.worldKey,
+      dataDir: storePaths.dataDir,
+      allowIsolatedTestLease: this.allowIsolatedTestLease,
+      verifyPathInode: true,
+    });
+    if (!leaseCheck.ok) {
+      return leaseCheck;
     }
 
     // 2. Acquire process-wide coordinator slot (no duplicate coordinator for same world)
@@ -964,6 +985,13 @@ export class FileJournal implements JournalPort {
       this.lastError = error;
       return err(error);
     };
+
+    // Attach journal as active consumer so WorldLockHandle.release() is blocked while open
+    const attachRes = attachWorldLeaseConsumer(this.ownership, this);
+    if (!attachRes.ok) {
+      return failAndCleanup(attachRes.error, "CLOSED");
+    }
+    this.leaseAttached = true;
 
     // 3. Reject unsupported filesystems (drvfs, 9p, etc.)
     const fsCheck = validateFilesystemSupport(this.io, storePaths.dataDir);
@@ -1213,6 +1241,33 @@ export class FileJournal implements JournalPort {
     }
   }
 
+  private verifyActiveOwnership(): Result<true> {
+    const resolvedDataDir = this.paths?.dataDir ?? path.resolve(this.dataDir);
+    const leaseCheck = verifyWorldOwnershipLease(this.ownership, {
+      canonicalWorldId: this.canonicalWorldId,
+      worldKey: this.worldKey,
+      dataDir: resolvedDataDir,
+      allowIsolatedTestLease: this.allowIsolatedTestLease,
+      verifyPathInode: true,
+    });
+    if (!leaseCheck.ok) {
+      this.enterUncertainState(leaseCheck.error);
+      this.notifyOwnershipLost(leaseCheck.error);
+      return leaseCheck;
+    }
+    return ok(true);
+  }
+
+  private notifyOwnershipLost(error: DomainError): void {
+    if (this.onOwnershipLost !== undefined) {
+      try {
+        this.onOwnershipLost(error);
+      } catch {
+        // Isolate observer callback errors from storage error propagation
+      }
+    }
+  }
+
   private ensureReadyForWrite(): Result<true> {
     if (this.status !== "READY") {
       return errFrom(
@@ -1220,9 +1275,8 @@ export class FileJournal implements JournalPort {
         `Journal "${this.worldKey}" is not writable (status=${this.status})`,
       );
     }
-    const leaseHeld = this.ownership.assertHeld();
+    const leaseHeld = this.verifyActiveOwnership();
     if (!leaseHeld.ok) {
-      this.enterUncertainState(leaseHeld.error);
       return leaseHeld;
     }
     if (this.journalFd === undefined || this.paths === undefined) {
@@ -1240,6 +1294,10 @@ export class FileJournal implements JournalPort {
         `Journal "${this.worldKey}" is not readable (status=${this.status})`,
       );
     }
+    const leaseHeld = this.verifyActiveOwnership();
+    if (!leaseHeld.ok) {
+      return leaseHeld;
+    }
     return ok(true);
   }
 
@@ -1249,6 +1307,12 @@ export class FileJournal implements JournalPort {
   ): Result<true> {
     if (this.journalFd === undefined || this.paths === undefined) {
       return errFrom("JOURNAL_ERROR", "Journal is not open");
+    }
+
+    // Re-verify ownership right before committing bytes to disk inside the serialized coordinator
+    const preCommitOwnership = this.verifyActiveOwnership();
+    if (!preCommitOwnership.ok) {
+      return preCommitOwnership;
     }
 
     const encoded = encodeCommitRecord(record);
@@ -1328,6 +1392,10 @@ export class FileJournal implements JournalPort {
       this.releaseSlot();
       this.releaseSlot = undefined;
     }
+    if (this.leaseAttached) {
+      detachWorldLeaseConsumer(this.ownership, this);
+      this.leaseAttached = false;
+    }
   }
 }
 
@@ -1347,6 +1415,7 @@ export interface FileJournalRouterOptions {
 export class FileJournalRouter implements JournalPort {
   private readonly dataDir: string;
   private readonly leaseFactory: (canonicalWorldId: string) => Result<WorldOwnershipLease>;
+  private readonly allowIsolatedTestLease: boolean;
   private readonly clock: JournalClock;
   private readonly io: StorageIo;
   private readonly closureProofVerifier: ClosureProofVerifier | undefined;
@@ -1357,6 +1426,7 @@ export class FileJournalRouter implements JournalPort {
   constructor(options: FileJournalRouterOptions) {
     this.dataDir = options.dataDir;
     this.leaseFactory = options.leaseFactory;
+    this.allowIsolatedTestLease = AUTHORIZED_ISOLATED_TEST_OPTIONS.has(options);
     this.clock = options.clock ?? createSystemClock();
     this.io = options.io ?? createNodeStorageIo();
     this.closureProofVerifier = options.closureProofVerifier;
@@ -1372,7 +1442,7 @@ export class FileJournalRouter implements JournalPort {
     if (!leaseRes.ok) {
       return leaseRes;
     }
-    const journal = new FileJournal({
+    const journalOptions: FileJournalOptions = {
       dataDir: this.dataDir,
       canonicalWorldId,
       ownership: leaseRes.value,
@@ -1384,7 +1454,11 @@ export class FileJournalRouter implements JournalPort {
       ...(this.observationProvenanceVerifier !== undefined
         ? { observationProvenanceVerifier: this.observationProvenanceVerifier }
         : {}),
-    });
+    };
+    if (this.allowIsolatedTestLease) {
+      authorizeIsolatedTestJournalOptions(journalOptions);
+    }
+    const journal = new FileJournal(journalOptions);
     const opened = await journal.open();
     if (!opened.ok) {
       return opened;

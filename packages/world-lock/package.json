@@ -1,0 +1,23 @@
+{
+  "name": "@voxelmind/world-lock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@voxelmind/shared": "workspace:*"
+  },
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "build": "node scripts/build-native.mjs && tsc",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "clean": "node -e \"const { rmSync } = require('node:fs'); for (const p of ['dist', 'build', 'coverage']) rmSync(p, { recursive: true, force: true });\""
+  }
+}

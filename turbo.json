@@ -2,7 +2,8 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**", "build/**"],
+      "env": ["CC", "VOXELMIND_NODE_INCLUDE_DIR"]
     },
     "dev": {
       "cache": false,

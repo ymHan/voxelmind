@@ -3,7 +3,6 @@ import path from "node:path";
 import {
   DIR_MODE,
   FILE_MODE,
-  FileJournal,
   WORLD_KEY_PATTERN,
   computeWorldKey,
   isUnsupportedFilesystemType,
@@ -11,7 +10,10 @@ import {
   resolveDataDir,
   resolveStorePaths,
 } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupTempDir, createFaultInjectableIo, makeTempDataDir } from "./helpers.js";
@@ -93,7 +95,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
     expect(lease.ok).toBe(true);
     if (!lease.ok) return;
 
-    const journal = new FileJournal({
+    const journal = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -116,7 +118,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
 
     // 1. Insecure file permissions (0644) -> rejected
     fs.chmodSync(pathsRes.value.journalPath, 0o644);
-    const badFilePerm = new FileJournal({
+    const badFilePerm = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -131,7 +133,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
 
     // 2. Insecure directory permissions (0755) -> rejected
     fs.chmodSync(pathsRes.value.worldDir, 0o755);
-    const badDirPerm = new FileJournal({
+    const badDirPerm = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -145,7 +147,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
     const outsideTarget = trackDir();
     const symDataDir = path.join(trackDir(), "sym-link-data");
     fs.symlinkSync(outsideTarget, symDataDir);
-    const symJournal = new FileJournal({
+    const symJournal = createIsolatedTestFileJournal({
       dataDir: symDataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -166,7 +168,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
     fs.chmodSync(nonFilePaths.value.worldsDir, DIR_MODE);
     fs.chmodSync(nonFilePaths.value.worldDir, DIR_MODE);
     fs.mkdirSync(nonFilePaths.value.journalPath, { mode: DIR_MODE });
-    const nonFileJournal = new FileJournal({
+    const nonFileJournal = createIsolatedTestFileJournal({
       dataDir: nonFileDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -210,7 +212,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
       expect(lease.ok).toBe(true);
       if (!lease.ok) return;
 
-      const journal = new FileJournal({
+      const journal = createIsolatedTestFileJournal({
         dataDir,
         canonicalWorldId: "fs-test-world",
         ownership: lease.value,
@@ -237,7 +239,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
     if (!pathsRes.ok) return;
 
     const clock = createTestClock();
-    const j1 = new FileJournal({
+    const j1 = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -262,7 +264,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
       JSON.stringify({ ...rawMeta, highWaterCommitSeq: 0 }),
       { mode: FILE_MODE },
     );
-    const jLag = new FileJournal({
+    const jLag = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -282,7 +284,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
 
     // 2. Missing world.meta.json when authoritative world.journal exists -> safely reconstructed
     fs.unlinkSync(pathsRes.value.worldMetaPath);
-    const jNoMeta = new FileJournal({
+    const jNoMeta = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -298,7 +300,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
       JSON.stringify({ ...rawMeta, canonicalWorldId: "different-world" }),
       { mode: FILE_MODE },
     );
-    const jMismatch = new FileJournal({
+    const jMismatch = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -316,7 +318,7 @@ describe("Storage paths, worldKey hashing, permissions, metadata, and filesystem
       },
     );
     fs.writeFileSync(pathsRes.value.storeMetaPath, "{not-valid-json", { mode: FILE_MODE });
-    const jBadStoreMeta = new FileJournal({
+    const jBadStoreMeta = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,

@@ -1,6 +1,8 @@
 import { JOURNAL_EVENT_SCHEMA_VERSION, errFrom } from "@voxelmind/shared";
-import { FileJournal } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import { createTestClock, createTestTaskRequest } from "@voxelmind/test-support";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -41,7 +43,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     expect(lease.ok).toBe(true);
     if (!lease.ok) return;
 
-    const jOpenFail = new FileJournal({
+    const jOpenFail = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,
@@ -52,7 +54,7 @@ describe("I/O fault injection, STORE_UNCERTAIN reconciliation, concurrency, and 
     expect(faultIo.getOpenFdCount()).toBe(0);
 
     // 2. Multi-chunk short write (7 bytes per write call) succeeds durably
-    const journal = new FileJournal({
+    const journal = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: lease.value,

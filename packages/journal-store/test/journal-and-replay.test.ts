@@ -4,8 +4,11 @@ import {
   JOURNAL_EVENT_SCHEMA_VERSION,
   computeSnapshotHash,
 } from "@voxelmind/shared";
-import { FileJournal, resolveStorePaths } from "@voxelmind/journal-store";
-import { createIsolatedTestLease } from "@voxelmind/journal-store/testing";
+import { resolveStorePaths } from "@voxelmind/journal-store";
+import {
+  createIsolatedTestFileJournal,
+  createIsolatedTestLease,
+} from "@voxelmind/journal-store/testing";
 import {
   MOCK_AIR_BLOCK,
   MOCK_STONE_BLOCK,
@@ -438,7 +441,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     const wrongLease = createIsolatedTestLease("other-world", clock.now());
     expect(wrongLease.ok).toBe(true);
     if (!wrongLease.ok) return;
-    const jWrong = new FileJournal({
+    const jWrong = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: wrongLease.value,
@@ -455,7 +458,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     expect(relLease.ok).toBe(true);
     if (!relLease.ok) return;
     relLease.value.release();
-    const jRel = new FileJournal({
+    const jRel = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: relLease.value,
@@ -468,7 +471,7 @@ describe("FileJournal domain semantics, idempotency, atomic startExecution, and 
     const dupLease = createIsolatedTestLease(worldId, clock.now());
     expect(dupLease.ok).toBe(true);
     if (!dupLease.ok) return;
-    const j2 = new FileJournal({
+    const j2 = createIsolatedTestFileJournal({
       dataDir,
       canonicalWorldId: worldId,
       ownership: dupLease.value,

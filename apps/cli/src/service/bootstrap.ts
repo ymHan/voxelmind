@@ -1,0 +1,360 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  AgentCoreService,
+  WorldRegistry,
+  type ManagedWorldBootstrapRecord,
+  type ServiceStartReport,
+  type TrustedWorldConfig,
+} from "@voxelmind/agent-core";
+import {
+  FileJournal,
+  createNodeStorageIo,
+  recoverWorldOnRestart,
+  validateFilesystemSupport,
+} from "@voxelmind/journal-store";
+import {
+  err,
+  errFrom,
+  ok,
+  type DomainError,
+  type Result,
+  type ServiceLifecycleState,
+} from "@voxelmind/shared";
+import {
+  LinuxFlockWorldLockPort,
+  acquireServiceEndpointLock,
+  type LinuxFlockWorldLockOptions,
+  type ServiceEndpointLockHandle,
+} from "@voxelmind/world-lock";
+import {
+  ensureSecureRuntimeDirectory,
+  resolveRuntimePaths,
+  type RuntimePaths,
+} from "./runtime-paths.js";
+import { UdsIpcServer } from "./server.js";
+import {
+  createSessionToken,
+  resolveOsPrincipalId,
+  writeSessionTokenFileAtomic,
+} from "./session.js";
+
+export type LocalTaskServiceOptions = Readonly<{
+  dataDir: string;
+  runtimeDir: string;
+  worlds: readonly TrustedWorldConfig[];
+  initialWorldIds?: readonly string[];
+  worldLockOptions?: LinuxFlockWorldLockOptions;
+  maxMessageBytes?: number;
+  maxConnections?: number;
+  idleTimeoutMs?: number;
+  installSignalHandlers?: boolean;
+  now?: () => string;
+  onEmergencyShutdown?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
+}>;
+
+export type LocalTaskServiceStarted = Readonly<{
+  report: ServiceStartReport;
+  runtimePaths: RuntimePaths;
+  principalId: string;
+}>;
+
+/**
+ * Concrete local task service assembly host (apps/cli service entrypoint).
+ * ONLY this layer instantiates concrete LinuxFlockWorldLockPort, FileJournal,
+ * recoverWorldOnRestart, and UdsIpcServer and wires them into AgentCoreService.
+ */
+export class LocalTaskServiceHost {
+  private readonly options: LocalTaskServiceOptions;
+  private readonly principalId: string;
+
+  private runtimePaths: RuntimePaths | undefined;
+  private serviceLock: ServiceEndpointLockHandle | undefined;
+  private agentCore: AgentCoreService | undefined;
+  private ipcServer: UdsIpcServer | undefined;
+  private ownsTokenFile = false;
+  private shutdownPromise: Promise<Result<true>> | undefined;
+  private sigtermListener: (() => void) | undefined;
+
+  constructor(options: LocalTaskServiceOptions) {
+    this.options = options;
+    this.principalId = resolveOsPrincipalId();
+  }
+
+  getPrincipalId(): string {
+    return this.principalId;
+  }
+
+  getRuntimePaths(): RuntimePaths | undefined {
+    return this.runtimePaths;
+  }
+
+  getLifecycleState(): ServiceLifecycleState {
+    if (this.agentCore === undefined) {
+      return "STOPPED";
+    }
+    return this.agentCore.getLifecycleState();
+  }
+
+  getAgentCore(): AgentCoreService | undefined {
+    return this.agentCore;
+  }
+
+  getActiveConnectionCount(): number {
+    return this.ipcServer?.getActiveConnectionCount() ?? 0;
+  }
+
+  async attachWorld(rawWorldId: string): Promise<Result<ManagedWorldBootstrapRecord>> {
+    if (this.agentCore === undefined) {
+      return errFrom("WORLD_UNAVAILABLE", "Local task service is not started");
+    }
+    return this.agentCore.attachWorld(rawWorldId);
+  }
+
+  /**
+   * Startup sequence guaranteeing service endpoint protection and lock-before-journal order:
+   * 1. Validate WorldRegistry & runtime directory paths (including 107-byte sun_path check)
+   * 2. Acquire exclusive OS flock on <runtimeDir>/service.lock BEFORE touching service.sock/token
+   * 3. Start AgentCoreService (per-world OS flock -> FileJournal.open -> recoverWorldOnRestart)
+   * 4. Generate fresh 32-byte CSPRNG session.token (0600 atomic write)
+   * 5. Clean provably stale service.sock and bind 0600 UDS NDJSON IPC server
+   */
+  async start(): Promise<Result<LocalTaskServiceStarted>> {
+    if (
+      this.ipcServer !== undefined &&
+      this.agentCore !== undefined &&
+      this.runtimePaths !== undefined
+    ) {
+      const coreReport = await this.agentCore.start();
+      if (coreReport.ok) {
+        return ok({
+          report: coreReport.value,
+          runtimePaths: this.runtimePaths,
+          principalId: this.principalId,
+        });
+      }
+    }
+
+    const registryRes = WorldRegistry.create(this.options.worlds);
+    if (!registryRes.ok) {
+      return registryRes;
+    }
+
+    const runtimePathsRes = resolveRuntimePaths(this.options.runtimeDir);
+    if (!runtimePathsRes.ok) {
+      return runtimePathsRes;
+    }
+    const runtimePaths = runtimePathsRes.value;
+
+    const runtimeDirRes = ensureSecureRuntimeDirectory(runtimePaths.runtimeDir);
+    if (!runtimeDirRes.ok) {
+      return runtimeDirRes;
+    }
+
+    // Acquire exclusive endpoint service lock FIRST — protects active service's socket & token!
+    const svcLockRes = acquireServiceEndpointLock({
+      runtimeDir: runtimePaths.runtimeDir,
+      ...(this.options.worldLockOptions !== undefined
+        ? { options: this.options.worldLockOptions }
+        : {}),
+    });
+    if (!svcLockRes.ok) {
+      return svcLockRes;
+    }
+    this.serviceLock = svcLockRes.value;
+    this.runtimePaths = runtimePaths;
+
+    const storageIo = createNodeStorageIo();
+    const worldLockPort = new LinuxFlockWorldLockPort(this.options.worldLockOptions);
+
+    const core = new AgentCoreService({
+      dataDir: path.resolve(this.options.dataDir),
+      principalId: this.principalId,
+      registry: registryRes.value,
+      ...(this.options.initialWorldIds !== undefined
+        ? { initialWorldIds: this.options.initialWorldIds }
+        : {}),
+      worldLockPort,
+      validateStorageEnvironment: (dataDir) => {
+        const fsRes = validateFilesystemSupport(storageIo, dataDir);
+        if (!fsRes.ok) {
+          return fsRes;
+        }
+        return ok(true);
+      },
+      journalFactory: (input) => {
+        const journal = new FileJournal({
+          dataDir: input.dataDir,
+          canonicalWorldId: input.canonicalWorldId,
+          ownership: input.ownership,
+          onOwnershipLost: input.onOwnershipLost,
+        });
+        return ok(journal);
+      },
+      restartRecoverer: async ({ journal, worldId }) => {
+        // journal was constructed by journalFactory above as FileJournal
+        return recoverWorldOnRestart({
+          journal: journal as FileJournal,
+          worldId,
+        });
+      },
+      ...(this.options.now !== undefined ? { now: this.options.now } : {}),
+      onOwnershipLost: (event) => {
+        if (this.options.onEmergencyShutdown !== undefined) {
+          try {
+            this.options.onEmergencyShutdown(event);
+          } catch {
+            // Ignore observer error
+          }
+        }
+        void this.shutdown();
+      },
+    });
+    this.agentCore = core;
+
+    const coreStartRes = await core.start();
+    if (!coreStartRes.ok) {
+      await this.cleanupAfterStartFailure();
+      return coreStartRes;
+    }
+
+    // Issue fresh 32-byte CSPRNG session token (invalidating any previous service's token)
+    const { rawToken, manager: tokenManager } = createSessionToken();
+    const tokenWriteRes = writeSessionTokenFileAtomic(runtimePaths.tokenPath, rawToken);
+    if (!tokenWriteRes.ok) {
+      await this.cleanupAfterStartFailure();
+      return tokenWriteRes;
+    }
+    this.ownsTokenFile = true;
+
+    const ipcServer = new UdsIpcServer({
+      socketPath: runtimePaths.socketPath,
+      tokenManager,
+      handler: {
+        principalId: this.principalId,
+        getServiceStatus: () => core.getServiceStatus(),
+        getWorldStatus: (worldId) => core.getWorldStatus(worldId),
+      },
+      ...(this.options.maxMessageBytes !== undefined
+        ? { maxMessageBytes: this.options.maxMessageBytes }
+        : {}),
+      ...(this.options.maxConnections !== undefined
+        ? { maxConnections: this.options.maxConnections }
+        : {}),
+      ...(this.options.idleTimeoutMs !== undefined
+        ? { idleTimeoutMs: this.options.idleTimeoutMs }
+        : {}),
+      ...(this.options.now !== undefined ? { now: this.options.now } : {}),
+    });
+
+    const serverStartRes = await ipcServer.start();
+    if (!serverStartRes.ok) {
+      await this.cleanupAfterStartFailure();
+      return serverStartRes;
+    }
+    this.ipcServer = ipcServer;
+
+    if (this.options.installSignalHandlers === true) {
+      this.sigtermListener = () => {
+        void this.shutdown();
+      };
+      process.once("SIGTERM", this.sigtermListener);
+    }
+
+    return ok({
+      report: coreStartRes.value,
+      runtimePaths,
+      principalId: this.principalId,
+    });
+  }
+
+  /**
+   * Idempotent 10-step graceful shutdown in strict reverse resource order:
+   * 1-4. Stop accepting requests, drain in-flight, close UDS clients & server, remove owned service.sock
+   * 5. Remove owned session.token (ONLY if this service holds service.lock!)
+   * 6-9. AgentCoreService.shutdown() -> FileJournal.close() -> detach consumer -> WorldLockHandle.release()
+   * 10. Release service.lock (never unlinking lock files!) and remove signal handlers
+   */
+  async shutdown(): Promise<Result<true>> {
+    if (this.shutdownPromise !== undefined) {
+      return this.shutdownPromise;
+    }
+
+    this.shutdownPromise = (async (): Promise<Result<true>> => {
+      const errors: DomainError[] = [];
+
+      if (this.sigtermListener !== undefined) {
+        process.removeListener("SIGTERM", this.sigtermListener);
+        this.sigtermListener = undefined;
+      }
+
+      if (this.ipcServer !== undefined) {
+        const srv = this.ipcServer;
+        this.ipcServer = undefined;
+        await srv.stop();
+      }
+
+      if (
+        this.ownsTokenFile &&
+        this.runtimePaths !== undefined &&
+        this.serviceLock !== undefined &&
+        this.serviceLock.isHeld({ verifyPathInode: true })
+      ) {
+        this.ownsTokenFile = false;
+        try {
+          const st = fs.lstatSync(this.runtimePaths.tokenPath);
+          if (st.isFile()) {
+            fs.unlinkSync(this.runtimePaths.tokenPath);
+          }
+        } catch {
+          // Ignore ENOENT during shutdown
+        }
+      }
+
+      if (this.agentCore !== undefined) {
+        const coreRes = await this.agentCore.shutdown();
+        if (!coreRes.ok) {
+          errors.push(coreRes.error);
+        }
+      }
+
+      if (this.serviceLock !== undefined) {
+        const svcRel = this.serviceLock.release();
+        this.serviceLock = undefined;
+        if (!svcRel.ok) {
+          errors.push(svcRel.error);
+        }
+      }
+
+      if (errors.length > 0 && errors[0] !== undefined) {
+        return err(errors[0]);
+      }
+      return ok(true);
+    })();
+
+    return this.shutdownPromise;
+  }
+
+  private async cleanupAfterStartFailure(): Promise<void> {
+    if (this.ipcServer !== undefined) {
+      await this.ipcServer.stop();
+      this.ipcServer = undefined;
+    }
+    if (this.ownsTokenFile && this.runtimePaths !== undefined) {
+      this.ownsTokenFile = false;
+      try {
+        fs.unlinkSync(this.runtimePaths.tokenPath);
+      } catch {
+        // Ignore cleanup unlink error
+      }
+    }
+    if (this.agentCore !== undefined) {
+      await this.agentCore.shutdown();
+      this.agentCore = undefined;
+    }
+    if (this.serviceLock !== undefined) {
+      this.serviceLock.release();
+      this.serviceLock = undefined;
+    }
+  }
+}
