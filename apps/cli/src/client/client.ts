@@ -11,11 +11,13 @@ import {
   validateIpcPingResult,
   validateIpcResponseEnvelope,
   validateIpcServiceStatusResult,
+  validateIpcServiceStopResult,
   validateIpcSessionCloseResult,
   validateIpcTaskApproveResult,
   validateIpcTaskExecuteResult,
   validateIpcTaskGetPlanPageResult,
   validateIpcTaskGetResult,
+  validateIpcTaskReconcileResult,
   validateIpcWorldStatusResult,
   validateTaskReceipt,
   type CancelTaskResult,
@@ -25,10 +27,12 @@ import {
   type IpcPingResult,
   type IpcRequestEnvelope,
   type IpcServiceStatusResult,
+  type IpcServiceStopResult,
   type IpcSessionCloseResult,
   type IpcTaskGetPlanPagePayload,
   type IpcTaskGetPlanPageResult,
   type IpcTaskGetResult,
+  type IpcTaskReconcileResult,
   type IpcWorldStatusResult,
   type IssueApprovalInput,
   type IssuedApprovalResult,
@@ -182,6 +186,10 @@ export class LocalServiceIpcClient {
 
   async getServiceStatus(): Promise<Result<IpcServiceStatusResult>> {
     return this.sendTypedRequest("service.status", {}, validateIpcServiceStatusResult);
+  }
+
+  async stopService(): Promise<Result<IpcServiceStopResult>> {
+    return this.sendTypedRequest("service.stop", {}, validateIpcServiceStopResult);
   }
 
   async getWorldStatus(worldId: string): Promise<Result<IpcWorldStatusResult>> {
@@ -338,6 +346,17 @@ export class LocalServiceIpcClient {
 
   async cancelTask(taskId: string): Promise<Result<CancelTaskResult>> {
     return this.sendTypedRequest("task.cancel", { taskId }, validateCancelTaskResult);
+  }
+
+  async reconcileTask(
+    taskId: string,
+    options?: Readonly<{ releaseQuarantine?: boolean }>,
+  ): Promise<Result<IpcTaskReconcileResult>> {
+    const payload: Record<string, unknown> = { taskId };
+    if (options?.releaseQuarantine !== undefined) {
+      payload["releaseQuarantine"] = options.releaseQuarantine;
+    }
+    return this.sendTypedRequest("task.reconcile", payload, validateIpcTaskReconcileResult);
   }
 
   async close(): Promise<Result<IpcSessionCloseResult>> {

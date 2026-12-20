@@ -52,3 +52,47 @@ export {
 } from "./client/connection.js";
 
 export { LocalServiceIpcClient, type LocalServiceIpcClientOptions } from "./client/client.js";
+
+export {
+  CONFIRM_SECRET_FILENAME,
+  DEFAULT_SIMULATION_REGION,
+  DEFAULT_SIMULATION_WORLD_ALIASES,
+  DEFAULT_SIMULATION_WORLD_ID,
+  SimulationLlmAdapter,
+  SimulationWorldAdapter,
+  buildSimulationSmallHouseDesign,
+  createDefaultSimulationPolicy,
+  createSimulationServiceHost,
+  readLocalConfirmationBoundary,
+  resolveConfirmSecretPath,
+  resolveDefaultDataDir,
+  type CreateSimulationServiceHostInput,
+  type SimulationServiceBundle,
+  type SimulationWorldAdapterOptions,
+} from "./simulation/index.js";
+
+export {
+  CLI_EXIT_CODES,
+  exitCodeFromErrorCode,
+  exitCodeFromExecutionSummary,
+  sanitizeCliError,
+  sanitizeTerminalText,
+  type CliExitCode,
+} from "./formatters/exit-codes.js";
+
+export {
+  formatApprovalPreview,
+  formatCancelOutput,
+  formatDomainErrorOutput,
+  formatExecutionSummary,
+  formatPhaseLabel,
+  formatPrepareReceipt,
+  formatReconcileOutput,
+  formatRegion,
+  formatServiceStatus,
+  formatTaskView,
+  formatVec3,
+  summarizeBlockCounts,
+} from "./formatters/text.js";
+
+export { CLI_VERSION, createNodeCliIo, parseRegionSpec, runCli, type CliIo } from "./cli-runner.js";

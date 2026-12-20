@@ -17,11 +17,13 @@ import {
   type IpcPlanPreviewDescriptor,
   type IpcRequestEnvelope,
   type IpcServiceStatusResult,
+  type IpcServiceStopResult,
   type IpcSessionCloseResult,
   type IpcTaskApprovePayload,
   type IpcTaskExecuteResult,
   type IpcTaskGetPlanPageResult,
   type IpcTaskGetResult,
+  type IpcTaskReconcileResult,
   type IpcWorldStatusResult,
   type IssueApprovalInput,
   type IssuedApprovalResult,
@@ -60,6 +62,11 @@ export interface IpcServiceHandler {
     signal: AbortSignal,
   ): Promise<Result<ExecutionSummary | TaskView>>;
   cancelTask?(taskId: string): Promise<Result<CancelTaskResult>>;
+  reconcileTask?(
+    taskId: string,
+    options?: Readonly<{ releaseQuarantine?: boolean }>,
+  ): Promise<Result<IpcTaskReconcileResult>>;
+  stopService?(): Promise<Result<IpcServiceStopResult>>;
 }
 
 export type UdsIpcServerOptions = Readonly<{
@@ -419,6 +426,12 @@ export class UdsIpcServer {
       case "service.status": {
         return this.handler.getServiceStatus();
       }
+      case "service.stop": {
+        if (this.handler.stopService === undefined) {
+          return errFrom("UNSUPPORTED", "service.stop is not enabled on this service");
+        }
+        return this.handler.stopService();
+      }
       case "world.status": {
         const worldId = String(req.payload["worldId"] ?? "");
         return this.handler.getWorldStatus(worldId);
@@ -523,6 +536,20 @@ export class UdsIpcServer {
         }
         const taskId = String(req.payload["taskId"] ?? "");
         return this.handler.cancelTask(taskId);
+      }
+      case "task.reconcile": {
+        if (this.handler.reconcileTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.reconcile is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        const releaseQuarantine =
+          typeof req.payload["releaseQuarantine"] === "boolean"
+            ? req.payload["releaseQuarantine"]
+            : undefined;
+        return this.handler.reconcileTask(
+          taskId,
+          releaseQuarantine !== undefined ? { releaseQuarantine } : undefined,
+        );
       }
       case "session.close": {
         const closeValue: IpcSessionCloseResult = { closing: true };

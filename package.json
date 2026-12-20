@@ -10,7 +10,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "clean": "turbo run clean",
-    "build": "turbo run build"
+    "build": "turbo run build",
+    "voxelmind": "node apps/cli/dist/cli.js",
+    "voxelmind:service": "node apps/cli/dist/service.js"
   },
   "keywords": [],
   "author": "",

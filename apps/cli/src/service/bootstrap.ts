@@ -31,6 +31,7 @@ import {
   ok,
   type ClosureProofVerifier,
   type DomainError,
+  type IpcTaskReconcileResult,
   type LlmPort,
   type ObservationProvenanceVerifier,
   type Result,
@@ -87,6 +88,7 @@ export type LocalTaskServiceOptions = Readonly<{
   idleTimeoutMs?: number;
   installSignalHandlers?: boolean;
   now?: () => string;
+  onStopRequested?: () => void;
   onEmergencyShutdown?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
 }>;
 
@@ -350,6 +352,65 @@ export class LocalTaskServiceHost {
         approveTask: (input) => core.issueApproval(input),
         executeTask: (taskId, approvalId, signal) => core.execute(taskId, approvalId, signal),
         cancelTask: (taskId) => core.cancel(taskId),
+        reconcileTask: async (taskId, opts): Promise<Result<IpcTaskReconcileResult>> => {
+          const recRes = await core.reconcileTask(taskId);
+          if (!recRes.ok) {
+            return recRes;
+          }
+          const taskViewBefore = await core.get(taskId);
+          if (!taskViewBefore.ok) {
+            return taskViewBefore;
+          }
+          const worldId = taskViewBefore.value.plan?.worldId;
+          let worldGate = taskViewBefore.value.worldGate;
+          let quarantineChecked = false;
+          let quarantineReleased = false;
+          let remainingQuarantinedCount = worldGate.unresolvedOperationIds.length;
+          let resolvedWorldId = worldId ?? "";
+
+          if (resolvedWorldId.length === 0) {
+            const svcStatus = await core.getServiceStatus();
+            if (svcStatus.ok && svcStatus.value.worlds[0] !== undefined) {
+              resolvedWorldId = svcStatus.value.worlds[0].canonicalWorldId;
+            }
+          }
+
+          if (
+            opts?.releaseQuarantine !== false &&
+            resolvedWorldId.length > 0 &&
+            worldGate.status === "QUARANTINED"
+          ) {
+            quarantineChecked = true;
+            const qRes = await core.reconcileWorldQuarantine(resolvedWorldId);
+            if (qRes.ok) {
+              quarantineReleased = qRes.value.released;
+              remainingQuarantinedCount = qRes.value.remainingQuarantined.length;
+            }
+            const refreshedView = await core.get(taskId);
+            if (refreshedView.ok) {
+              worldGate = refreshedView.value.worldGate;
+              remainingQuarantinedCount = worldGate.unresolvedOperationIds.length;
+            }
+          }
+
+          return ok({
+            taskId,
+            worldId: resolvedWorldId,
+            reconciliation: recRes.value.reconciliation,
+            worldGate,
+            quarantineChecked,
+            quarantineReleased,
+            remainingQuarantinedCount,
+          });
+        },
+        stopService: async () => {
+          setImmediate(() => {
+            void this.shutdown().finally(() => {
+              this.options.onStopRequested?.();
+            });
+          });
+          return ok({ stopping: true as const });
+        },
       },
       ...(this.options.maxMessageBytes !== undefined
         ? { maxMessageBytes: this.options.maxMessageBytes }

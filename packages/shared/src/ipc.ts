@@ -32,10 +32,12 @@ import {
 import { isSha256Hex } from "./snapshot-hash.js";
 import {
   validateExecutionSummary,
+  validateReconciliation,
   validateTaskReceipt,
   validateTaskView,
   validateWorldGate,
   type ExecutionSummary,
+  type Reconciliation,
   type TaskView,
   type WorldGate,
 } from "./task.js";
@@ -62,6 +64,7 @@ export const IPC_METHODS = [
   "session.authenticate",
   "service.ping",
   "service.status",
+  "service.stop",
   "world.status",
   "task.prepare",
   "task.prepareRecovery",
@@ -70,6 +73,7 @@ export const IPC_METHODS = [
   "task.approve",
   "task.execute",
   "task.cancel",
+  "task.reconcile",
   "session.close",
 ] as const;
 
@@ -161,6 +165,25 @@ export type IpcWorldStatusResult = Readonly<{
 
 export type IpcSessionCloseResult = Readonly<{
   closing: true;
+}>;
+
+export type IpcServiceStopResult = Readonly<{
+  stopping: true;
+}>;
+
+export type IpcTaskReconcilePayload = Readonly<{
+  taskId: string;
+  releaseQuarantine?: boolean;
+}>;
+
+export type IpcTaskReconcileResult = Readonly<{
+  taskId: string;
+  worldId: string;
+  reconciliation: Reconciliation;
+  worldGate: WorldGate;
+  quarantineChecked: boolean;
+  quarantineReleased: boolean;
+  remainingQuarantinedCount: number;
 }>;
 
 export type IpcTaskPreparePayload = Readonly<{
@@ -383,6 +406,36 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
     }
     if (!isNonEmptyId(pRes.value["taskId"])) {
       return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+  } else if (method === "task.reconcile") {
+    for (const forbidden of [
+      "principalId",
+      "ownershipEvidence",
+      "closureEvidence",
+      "closedWrite",
+      "observations",
+      "worldGate",
+      "forceRelease",
+    ]) {
+      if (hasOwn(payload, forbidden)) {
+        return errFrom(
+          "FORBIDDEN",
+          `Client task.reconcile payload MUST NOT supply privileged field "${forbidden}"`,
+        );
+      }
+    }
+    const pRes = validateObjectKeys(payload, "payload", ["taskId"], ["releaseQuarantine"]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    if (!isNonEmptyId(pRes.value["taskId"])) {
+      return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+    if (
+      hasOwn(pRes.value, "releaseQuarantine") &&
+      typeof pRes.value["releaseQuarantine"] !== "boolean"
+    ) {
+      return errFrom("INVALID_INPUT", "payload.releaseQuarantine must be a boolean");
     }
   } else if (method === "task.approve") {
     const approveRes = validateIssueApprovalInput(payload, "payload");
@@ -950,6 +1003,71 @@ export function validateIpcTaskExecuteResult(value: unknown): Result<IpcTaskExec
     return ok({ kind: "TASK_VIEW", taskGet: getRes.value });
   }
   return errFrom("INVALID_INPUT", 'taskExecuteResult.kind must be "SUMMARY" or "TASK_VIEW"');
+}
+
+export function validateIpcServiceStopResult(value: unknown): Result<IpcServiceStopResult> {
+  const objRes = validateObjectKeys(value, "serviceStopResult", ["stopping"]);
+  if (!objRes.ok) {
+    return objRes;
+  }
+  if (objRes.value["stopping"] !== true) {
+    return errFrom("INVALID_INPUT", "serviceStopResult.stopping must be true");
+  }
+  return ok({ stopping: true });
+}
+
+export function validateIpcTaskReconcileResult(value: unknown): Result<IpcTaskReconcileResult> {
+  const objRes = validateObjectKeys(value, "taskReconcileResult", [
+    "taskId",
+    "worldId",
+    "reconciliation",
+    "worldGate",
+    "quarantineChecked",
+    "quarantineReleased",
+    "remainingQuarantinedCount",
+  ]);
+  if (!objRes.ok) {
+    return objRes;
+  }
+  const r = objRes.value;
+  if (!isNonEmptyId(r["taskId"])) {
+    return errFrom("INVALID_INPUT", "taskReconcileResult.taskId must be a non-empty ID");
+  }
+  if (!isNonEmptyId(r["worldId"])) {
+    return errFrom("INVALID_INPUT", "taskReconcileResult.worldId must be a non-empty ID");
+  }
+  const reconRes = validateReconciliation(
+    r["reconciliation"],
+    "taskReconcileResult.reconciliation",
+  );
+  if (!reconRes.ok) {
+    return reconRes;
+  }
+  const gateRes = validateWorldGate(r["worldGate"], "taskReconcileResult.worldGate");
+  if (!gateRes.ok) {
+    return gateRes;
+  }
+  if (typeof r["quarantineChecked"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "taskReconcileResult.quarantineChecked must be a boolean");
+  }
+  if (typeof r["quarantineReleased"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "taskReconcileResult.quarantineReleased must be a boolean");
+  }
+  if (!isNonNegativeSafeInteger(r["remainingQuarantinedCount"])) {
+    return errFrom(
+      "INVALID_INPUT",
+      "taskReconcileResult.remainingQuarantinedCount must be >= 0 integer",
+    );
+  }
+  return ok({
+    taskId: r["taskId"],
+    worldId: r["worldId"],
+    reconciliation: reconRes.value,
+    worldGate: gateRes.value,
+    quarantineChecked: r["quarantineChecked"],
+    quarantineReleased: r["quarantineReleased"],
+    remainingQuarantinedCount: r["remainingQuarantinedCount"],
+  });
 }
 
 export { validateTaskReceipt };

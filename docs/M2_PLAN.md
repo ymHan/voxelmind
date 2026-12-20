@@ -428,6 +428,7 @@ flowchart TD
 ### 11단계 — CLI 및 로컬 작업 서비스 통합 (`apps/cli`)
 
 - **목적**: `apps/cli`에 CLI 클라이언트(`prepare`, `get`, `approve`, `execute`, `cancel`, `recover`, `reconcile`)와 별도 로컬 서비스 진입점을 구현하고, 모의 세계·모의 모델로 끝단까지 연결한다.
+- **완료 증거 (2026-12-20)**: [M2_CLI_VERIFICATION.md](M2_CLI_VERIFICATION.md) · [CLI.md](CLI.md) `PASS` — `@voxelmind/shared` IPC 계약(`service.stop`, `task.reconcile`), `apps/cli` 제품용 경량 시뮬레이션 프로파일(`SimulationWorldAdapter`·`SimulationLlmAdapter`·`createSimulationServiceHost`, `@voxelmind/test-support` 제품 `src`/`dist`/`dependencies` 의존 0건), 실행 진입점(`cli.ts`·`service.ts`, 루트 `pnpm voxelmind`), 7개 사용자 명령 + `service start|status|stop`·한국어/영문 코드 포매터·`--json`·종료 코드 0/2/3/4/5/6/7/8·ANSI/비밀정보 마스킹 구현, 실제 다중 프로세스 CLI 통합·장애 주입·`SIGKILL` 복구 및 수동 터미널 전체 흐름 완주 검증 완료(10개 패키지 81파일 380건 무캐시 2회 연속 통과).
 - **선행 조건**: 10단계 완료.
 - **구현 범위**: 클라이언트 명령 파서·출력 포매터(미리보기·부분 결과·격리·복구 제외 표시), 서비스 기동/연결 진입점, 로컬 시뮬레이션 프로파일(`@voxelmind/test-support` 비의존 경계 준수), 민감정보 마스킹 로거.
 - **제외 범위**: 실제 Minecraft 서버(M3), 실제 LLM API(M4), MCP 서버(M5).
