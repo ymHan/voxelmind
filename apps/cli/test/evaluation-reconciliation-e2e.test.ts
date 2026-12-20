@@ -136,7 +136,10 @@ describe("M2 09 End-to-End: Real FileJournal + LinuxFlock + UDS IPC full-target 
     activeHosts.push(host1);
     expect((await host1.start()).ok).toBe(true);
 
-    const client1Res = await LocalServiceIpcClient.connect({ runtimeDir: runtimeDir1 });
+    const client1Res = await LocalServiceIpcClient.connect({
+      runtimeDir: runtimeDir1,
+      requestTimeoutMs: 30_000,
+    });
     expect(client1Res.ok).toBe(true);
     if (!client1Res.ok) return;
     const client1 = client1Res.value;

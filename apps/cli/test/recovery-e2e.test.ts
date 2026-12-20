@@ -158,8 +158,14 @@ describe("M2 10 End-to-End: Real FileJournal + LinuxFlock + UDS IPC 80-block hou
     activeHosts.push(host1);
     expect((await host1.start()).ok).toBe(true);
 
-    const cliARes = await LocalServiceIpcClient.connect({ runtimeDir: runtimeDir1 });
-    const cliBRes = await LocalServiceIpcClient.connect({ runtimeDir: runtimeDir1 });
+    const cliARes = await LocalServiceIpcClient.connect({
+      runtimeDir: runtimeDir1,
+      requestTimeoutMs: 30_000,
+    });
+    const cliBRes = await LocalServiceIpcClient.connect({
+      runtimeDir: runtimeDir1,
+      requestTimeoutMs: 30_000,
+    });
     expect(cliARes.ok && cliBRes.ok).toBe(true);
     if (!cliARes.ok || !cliBRes.ok) return;
     const cliA = cliARes.value;
@@ -298,7 +304,7 @@ describe("M2 10 End-to-End: Real FileJournal + LinuxFlock + UDS IPC 80-block hou
     await host2.shutdown();
     activeHosts.pop();
     expect(getActiveOsLockCount()).toBe(0);
-  });
+  }, 30_000);
 
   it("Section 14: recovers all 10 real OS child-process SIGKILL crash points across BUILD partial restart and RECOVERY lifecycle with 0 auto-reissue and exact quarantine restoration", async () => {
     const cases: readonly Readonly<{

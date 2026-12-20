@@ -1,7 +1,7 @@
 # VoxelMind 개발 로드맵
 
-- 상태: M0·M1 완료 확인 / M2 착수 전 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-15
-- 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md)
+- 상태: M0·M1·M2 완료 확인 / M3 착수 전 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-20
+- 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md)
 
 날짜나 진행률 대신 의존성과 완료 증거로 다음 단계 진입을 판단한다.
 문서 작성 완료, 설계 채택, 제품 구현 완료를 구분한다.
@@ -107,7 +107,12 @@
 - **M2 08/12 구현 및 검증 완료 (2026-12-20)**: 단조 시계 기반 120초/10초 실행 예산 경계(`deadline - 1ms / 0 / +1ms`, 시계 역행 면역, `AbortSignal` 무시 어댑터 보호), 30초/10초 읽기 전용 사후 대조 예산(`createReconciliationBudgetContext`), 제품 런타임 정책 갱신 직렬화(`WorldPolicyCoordinator`·`AgentCoreService.updateWorldPolicy`), 전 구간 취소 및 10중 동시 `cancel()` 멱등성, `NFR-07` 구조화 감사 로그(`TaskAuditLogger`) 및 비밀정보·실시간 UDS 세션 토큰 자동 마스킹(`createSecretRedactor`), `AT-08`·`AT-11`·`NFR-02`·`NFR-07` 통합 검증([M2_CANCELLATION_BUDGET_VERIFICATION.md](M2_CANCELLATION_BUDGET_VERIFICATION.md))을 완료했다.
 - **M2 09/12 구현 및 검증 완료 (2026-12-20)**: `@voxelmind/build-engine` 전체 `BuildPlan.target` 사후 평가기(`evaluator.ts`) 및 읽기 전용 사후 대조·ADR-0008 8단계 격리 해제 오케스트레이터(`reconciler.ts`), `@voxelmind/agent-core` `ExecutionRunner` `EVALUATING → COMPLETED` 통합(`enableFinalEvaluation`) 및 `ReconciliationCoordinator`(`reconcileTask`/`reconcileWorldQuarantine`), `apps/cli` 기준 집 80블록/100셀 `COMPLETED` 재시작 복원·10개 실제 OS `SIGKILL` 크래시 복구 및 `AT-01`·`AT-04`·`AT-10` 검증([M2_EVALUATION_RECONCILIATION_VERIFICATION.md](M2_EVALUATION_RECONCILIATION_VERIFICATION.md))을 완료했다.
 - **M2 10/12 구현 및 검증 완료 (2026-12-20)**: `@voxelmind/build-engine` 제한된 복구 계획 생성·검증·실행 엔진(`recovery-planner.ts`, `recovery-validator.ts`, `recovery-executor.ts`), `@voxelmind/agent-core` `TaskService.prepareRecovery()` 및 별도 복구 승인·`RecoveryGuard` 원자적 안전 실행·소유권 증거 마스킹, `apps/cli` UDS IPC `task.prepareRecovery`·기준 집 80블록 역순 복구·이중 CLI `BUSY` 경쟁·10개 실제 OS `SIGKILL` 크래시 복구 및 `AT-05` 전체(A~F) 검증([M2_RECOVERY_VERIFICATION.md](M2_RECOVERY_VERIFICATION.md))을 완료했다.
-- **M2 11/12 구현 및 검증 완료 (2026-12-20)**: `@voxelmind/shared` IPC `service.stop`/`task.reconcile` 확장, `apps/cli` 실행 진입점(`voxelmind` / `pnpm voxelmind`)·별도 로컬 작업 서비스(`service start|status|stop`)·7개 사용자 명령(`prepare`/`get`/`approve`/`execute`/`cancel`/`recover`/`reconcile`)·경량 시뮬레이션 프로파일(`SimulationWorldAdapter`/`SimulationLlmAdapter`, `@voxelmind/test-support` 제품 의존 0건)·한국어/JSON 포매터·종료 코드·ANSI/비밀정보 마스킹·실제 다중 프로세스 통합 및 수동 터미널 전체 흐름 검증([M2_CLI_VERIFICATION.md](M2_CLI_VERIFICATION.md), [CLI.md](CLI.md))을 완료했다. 다음 단계는 M2 12단계(M2 전체 통합 검증 및 CLI 데모 기록)이다.
+- **M2 11/12 구현 및 검증 완료 (2026-12-20)**: `@voxelmind/shared` IPC `service.stop`/`task.reconcile` 확장, `apps/cli` 실행 진입점(`voxelmind` / `pnpm voxelmind`)·별도 로컬 작업 서비스(`service start|status|stop`)·7개 사용자 명령(`prepare`/`get`/`approve`/`execute`/`cancel`/`recover`/`reconcile`)·경량 시뮬레이션 프로파일(`SimulationWorldAdapter`/`SimulationLlmAdapter`, `@voxelmind/test-support` 제품 의존 0건)·한국어/JSON 포매터·종료 코드·ANSI/비밀정보 마스킹·실제 다중 프로세스 통합 및 수동 터미널 전체 흐름 검증([M2_CLI_VERIFICATION.md](M2_CLI_VERIFICATION.md), [CLI.md](CLI.md))을 완료했다.
+- **M2 12/12 최종 통합 검증 및 완료 판정 (2026-12-20): 충족 (`PASS`, M3 준비 `GO`).** 상세 감사 증거·요구사항 추적표·성능 기준선은 [M2 최종 검증 보고서](M2_VERIFICATION.md), 실제 CLI 데모 A~D 실행 로그는 [M2 CLI 데모 기록](M2_CLI_DEMO.md)에 기록했다.
+  - **구현 완료 패키지 (10개)**: `@voxelmind/shared`, `@voxelmind/test-support`(테스트 전용), `@voxelmind/world-lock`, `@voxelmind/world-engine`, `@voxelmind/design-engine`, `@voxelmind/voxel-engine`, `@voxelmind/build-engine`, `@voxelmind/journal-store`, `@voxelmind/agent-core`, `@voxelmind/cli`
+  - **필수 증거 통과**: 모의 환경 `AT-01~11`, `NFR-01~08`, `FR-01~12`, `ADR-0006~0008`, `Q-04` 영속 저널/보존 분류 검증, 실제 CLI 건축·복구·취소·사후 대조·다중 CLI `BUSY`·`SIGKILL` 재시작 데모 A~D 완주, 제품 `@voxelmind/test-support` 런타임 의존 0건.
+  - **품질 검증 증거 (Turbo 캐시 우회)**: 루트 `TURBO_FORCE=true pnpm build`, `TURBO_FORCE=true pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `TURBO_FORCE=true pnpm test` 2회 연속 통과(10개 패키지, 83개 파일, 385건 통과, 실패/skip/경고 0).
+  - **남은 제한**: 실제 Minecraft 서버 연동(M3, `Q-01`·`Q-03` ADR 확정 필요), 실제 LLM API 연동(M4, `Q-02`), MCP 서버(M5), 물리적 저널 압축 CLI(`voxelmind journal prune`)는 후속 단계 범위로 남겨 둔다.
 - 512/513개, 120초 전·도달·초과, 토큰·로그·비밀정보 경계 사례를 검증한다.
 - 완료 증거: 모의 환경에서 AT-01~11 전체 통과와 CLI 데모 기록.
 - 의존성: M1. 실제 세계 변경을 지원하기 전에 영속 기록이 검증되어야 한다.

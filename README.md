@@ -12,9 +12,9 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 
 쓰기 결과를 확인할 수 없으면 재전송을 금지하고, 서버 처리가 끝났다는 증거와 다시 관찰한 세계 상태를 저장할 때까지 해당 세계의 추가 변경을 차단하도록 설계했습니다. [실행 계약](docs/INTERFACES.md) · [보안 정책](docs/SECURITY.md)
 
-## 현재 구현 상태 (M0 · M1 완료, M2 11/12 진행 중)
+## 현재 구현 상태 (M0 · M1 · M2 완료 — M3 준비 가능)
 
-현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2 01~11단계(설계 기준선 확정, 파일 영속 저널, 재시작·격리 증거 계약 v2, 제품용 OS 배타 잠금·Agent Core 기반·로컬 UDS 서비스/클라이언트, `@voxelmind/design-engine` 및 `prepare`/`get`/`cancel` 준비 생명주기, 신뢰된 사용자 승인 영속 저장·5분 만료·원자적 `startExecution`·전체 영역 `REVALIDATING`, `@voxelmind/build-engine` 순차 블록 실행 엔진·동기 `WriteDispatch`·모의 기준 집 80블록 실제 배치, 단조 시계 기반 120초/10초 실행 예산·30초/10초 사후 대조 예산·전 구간 취소 및 런타임 정책 갱신 직렬화·NFR-07 구조화 로그 및 비밀정보 마스킹, 전체 `BuildPlan.target` 사후 최종 평가(`EVALUATING → COMPLETED`)·읽기 전용 `Reconciliation`·ADR-0008 8단계 영속 세계 격리 해제, 제한된 복구 엔진(`prepareRecovery`·역순 `RECOVERY` 계획 생성/검증·별도 승인·`RecoveryGuard` 원자적 안전 실행), 실행형 CLI(`pnpm voxelmind`)·별도 로컬 작업 서비스·경량 시뮬레이션 프로파일(`@voxelmind/test-support` 제품 비의존))** 까지 완료되었으며, M2 최종 통합 검증 및 CLI 데모 기록(M2 12단계), 실제 Minecraft 연동(M3), 실제 LLM API 연동(M4), MCP(M5)는 아직 진행 전입니다. 상세 검증 결과는 [CLI 실행 가이드](docs/CLI.md), [M2 CLI 통합 검증 보고서](docs/M2_CLI_VERIFICATION.md), [M2 제한된 복구 검증 보고서](docs/M2_RECOVERY_VERIFICATION.md), [M2 최종 평가·사후 대조 검증 보고서](docs/M2_EVALUATION_RECONCILIATION_VERIFICATION.md), [M1 검증 보고서](docs/M1_VERIFICATION.md)에서 확인할 수 있습니다.
+현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2(서버 없는 전체 흐름과 로컬 작업 서비스·영속 파일 저널·OS 배타 잠금·승인·순차 실행·단조 예산/취소·전체 목표 최종 평가·사후 대조·ADR-0008 격리 해제·제한된 역순 복구·실행형 CLI 및 경량 시뮬레이션 프로파일·전체 통합 검증 01~12단계)**까지 최종 **`PASS`**로 완료되었습니다. 실제 Minecraft 서버 연동(M3, `Q-01`·`Q-03` 확정 필요), 실제 LLM API 연동(M4, `Q-02`), MCP 서버(M5)는 아직 진행 전입니다. 상세 검증 결과와 실제 CLI 데모 로그는 [M2 최종 검증 보고서](docs/M2_VERIFICATION.md), [M2 CLI 데모 기록](docs/M2_CLI_DEMO.md), [CLI 실행 가이드](docs/CLI.md), [M1 검증 보고서](docs/M1_VERIFICATION.md)에서 확인할 수 있습니다.
 
 ### 구현된 패키지
 
@@ -31,28 +31,27 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 | `@voxelmind/agent-core`    | `packages/agent-core`    | 신뢰된 `WorldRegistry`, `AgentCoreService` 부트스트랩·`prepare`/`prepareRecovery`/`get`/`cancel`·신뢰 승인/만료·원자적 `execute`·`REVALIDATING`·`ExecutionRunner`(최종 평가·복구 포함)·`ReconciliationCoordinator`·단조 실행/사후 대조 예산·`WorldPolicyCoordinator`·`TaskAuditLogger`                                              |
 | `@voxelmind/cli`           | `apps/cli`               | 실행형 CLI(`pnpm voxelmind`, `prepare`/`get`/`approve`/`execute`/`cancel`/`recover`/`reconcile`), 별도 로컬 작업 서비스(`service start\|status\|stop`), 경량 시뮬레이션 프로파일(`SimulationWorldAdapter`/`SimulationLlmAdapter`), `0700`/`0600` UDS NDJSON IPC 서버·클라이언트                                                     |
 
-### 모의 환경 기준 집 검증 결과
+### 모의 환경 기준 집 검증 결과 (M2 완료 기준)
 
-- 기준 5×5×4 작은 집(`minecraft:stone` 바닥 25, `minecraft:oak_planks` 외벽 30·지붕 25, 실내 공기 18·출입구 공기 2 = 총 **100셀**)을 모의 세계 + 모의 모델 전체 파이프라인으로 검증했습니다.
-- 빈 영역에서 `target` **100셀** / `operations` **80개**, 기존 일치 1블록에서 **79개**, 40블록에서 **40개**, 완성 상태에서 **0개**로 컴파일 및 정책 검증을 통과했으며 **실제 세계 쓰기는 0회**입니다. (테스트 전용 순수 투영 계산으로 100셀 기대값 일치를 확인했으며, 이는 실제 세계 실행이 아닙니다.)
-- `AT-02`(위반 거절·쓰기 0회), `AT-06`(동일 작업 10회 해시·ID 일치, 독립 작업 10회 800개 ID 고유성), `AT-07`(4개 포트 조합 대체), `NFR-01`(축 16/17, 부피 4,096 및 정책 부피, 변경 512/513)을 **5개 패키지, 26개 테스트 파일, 175건**으로 검증했습니다.
+- 기준 5×5×4 작은 집(`minecraft:stone` 바닥 25, `minecraft:oak_planks` 외벽 30·지붕 25, 실내 공기 18·출입구 공기 2 = 총 **100셀**)을 별도 로컬 작업 서비스 + 실행형 CLI(`pnpm voxelmind`, `--profile simulation`)로 **준비 → 미리보기 → 명시적 사용자 승인 → 80블록 순차 배치 → 100셀 최종 재관찰(`COMPLETED`) → 80블록 역순 복구(`COMPLETED`, 비공기 0개 복원)**까지 끝단 검증을 완료했습니다.
+- 모의 환경에서 `AT-01~11`, `NFR-01~08`, `FR-01~12`, `ADR-0006~0008`과 실제 OS `SIGKILL` 크래시 복구를 **10개 패키지, 83개 테스트 파일, 385건(무캐시 2회 연속 통과)**으로 검증했습니다. 제품 런타임 경로의 `@voxelmind/test-support` 의존은 `0건`입니다.
 
 ### 개발 순서
 
-| 단계 | 상태      | 개발 목표                                                                                                                        |
-| ---- | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| M0   | 완료      | 워크스페이스와 빌드·타입 검사·테스트 기반을 정리합니다.                                                                          |
-| M1   | 완료      | 공통 계약, 모의 포트, 관찰·계획 컴파일·정책 검증 엔진과 기준 집 통합 검증을 완료합니다. ([검증 보고서](docs/M1_VERIFICATION.md)) |
-| M2   | 다음 단계 | 모의 환경에서 로컬 작업 서비스(`agent-core`), 영속 파일 저널, CLI로 미리보기·승인·실행·취소·복구·재시작 격리를 검증합니다.       |
-| M3   | 예정      | 격리된 Minecraft Creative 세계에서 고정 계획을 실행하고, 실제 블록 변경과 최종 세계 상태를 검증합니다.                           |
-| M4   | 예정      | 실제 언어 모델을 연결하고 자연어 요청부터 결과 확인까지 검증합니다. 목표 충족 여부와 모델 사용량을 측정합니다.                   |
-| M5   | 예정      | CLI에서 검증한 로컬 작업 서비스에 MCP(Model Context Protocol)를 연결하고, 사용자 승인과 실행 흐름을 검증합니다.                  |
+| 단계 | 상태      | 개발 목표                                                                                                                                                                                                     |
+| ---- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M0   | 완료      | 워크스페이스와 빌드·타입 검사·테스트 기반을 정리합니다.                                                                                                                                                       |
+| M1   | 완료      | 공통 계약, 모의 포트, 관찰·계획 컴파일·정책 검증 엔진과 기준 집 통합 검증을 완료합니다. ([검증 보고서](docs/M1_VERIFICATION.md))                                                                              |
+| M2   | 완료      | 모의 환경에서 로컬 작업 서비스(`agent-core`), 영속 파일 저널, OS 잠금, CLI로 미리보기·승인·실행·취소·복구·재시작 격리를 검증했습니다. ([최종 검증](docs/M2_VERIFICATION.md), [CLI 데모](docs/M2_CLI_DEMO.md)) |
+| M3   | 다음 단계 | 격리된 Minecraft Creative 세계에서 고정 계획을 실행하고, 실제 블록 변경과 최종 세계 상태를 검증합니다(`Q-01`·`Q-03` ADR 확정 선행).                                                                           |
+| M4   | 예정      | 실제 언어 모델을 연결하고 자연어 요청부터 결과 확인까지 검증합니다. 목표 충족 여부와 모델 사용량을 측정합니다.                                                                                                |
+| M5   | 예정      | CLI에서 검증한 로컬 작업 서비스에 MCP(Model Context Protocol)를 연결하고, 사용자 승인과 실행 흐름을 검증합니다.                                                                                               |
 
 각 단계의 검증 결과를 확인한 뒤 다음 단계로 진행합니다. [개발 로드맵](docs/ROADMAP.md)
 
 ## 개발 환경 및 검증 방법
 
-Node.js 24와 pnpm 12가 필요합니다. 저장소 루트에서 의존성을 설치하고 전체 품질 검증을 실행할 수 있습니다.
+Linux 또는 WSL2(`ext4` 등 POSIX `flock(2)` 지원 파일시스템), Node.js 24, pnpm 12가 필요합니다. 저장소 루트에서 의존성을 설치하고 전체 품질 검증 및 로컬 시뮬레이션 CLI를 실행할 수 있습니다. ([CLI 실행 가이드](docs/CLI.md))
 
 ```bash
 pnpm install --frozen-lockfile
@@ -63,10 +62,10 @@ pnpm test
 pnpm format:check
 ```
 
-Turbo 캐시를 우회해 전체 실행을 확인하려면 `TURBO_FORCE=true`를 함께 지정합니다. 현재 M1 검증에는 Minecraft 서버나 모델 API 키가 필요하지 않습니다.
+Turbo 캐시를 우회해 전체 실행을 확인하려면 `TURBO_FORCE=true`를 함께 지정합니다. 현재 M2 검증과 로컬 시뮬레이션 CLI에는 Minecraft 서버나 모델 API 키가 필요하지 않습니다.
 
 ## 설계 문서
 
 - 프로젝트의 목표와 첫 제품의 범위 · [비전](docs/VISION.md) · [요구사항](docs/REQUIREMENTS.md)
 - 모듈 구성과 설계 결정의 근거 · [아키텍처](docs/ARCHITECTURE.md) · [아키텍처 결정 기록](docs/adr/README.md)
-- 단계별 검증 증거와 일정 기준 · [개발 로드맵](docs/ROADMAP.md) · [M1 검증 보고서](docs/M1_VERIFICATION.md)
+- 단계별 검증 증거와 실행 가이드 · [개발 로드맵](docs/ROADMAP.md) · [M2 최종 검증 보고서](docs/M2_VERIFICATION.md) · [M2 CLI 데모](docs/M2_CLI_DEMO.md) · [CLI 가이드](docs/CLI.md)

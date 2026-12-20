@@ -661,37 +661,45 @@ export async function executeSequentialBuildPlan(
         }, callTimeoutMs);
 
         try {
-          const applyPromise = worldPort.apply(
-            canonicalWorldId,
-            structuredClone(operation),
-            dispatchHandle.dispatch,
-            callAbortController.signal,
-          );
-          // Prevent unhandled rejection if timeout/cancel settles before a misbehaving adapter rejects
-          applyPromise.catch(() => undefined);
-
-          const raced = await Promise.race([
-            applyPromise.then(
-              (res) => ({ kind: "SETTLED" as const, res }),
-              () => ({ kind: "THREW" as const }),
-            ),
-            abortFallbackPromise.then((fb) => ({ kind: fb })),
-          ]);
-
-          if (raced.kind === "SETTLED") {
-            applyResult = raced.res;
-          } else if (raced.kind === "THREW") {
+          let applyPromise: Promise<Result<WriteReceipt>> | undefined;
+          try {
+            applyPromise = worldPort.apply(
+              canonicalWorldId,
+              structuredClone(operation),
+              dispatchHandle.dispatch,
+              callAbortController.signal,
+            );
+          } catch {
             applyThrew = true;
-          } else if (raced.kind === "CANCELLED") {
-            applyResult = errFrom(
-              "CANCELLED",
-              `WorldPort.apply cancelled while waiting for operation "${operation.operationId}"`,
-            );
-          } else {
-            applyResult = errFrom(
-              "TIMEOUT",
-              `WorldPort.apply exceeded per-call timeout (${callTimeoutMs}ms) for operation "${operation.operationId}"`,
-            );
+          }
+
+          if (applyPromise !== undefined) {
+            // Prevent unhandled rejection if timeout/cancel settles before a misbehaving adapter rejects
+            applyPromise.catch(() => undefined);
+
+            const raced = await Promise.race([
+              applyPromise.then(
+                (res) => ({ kind: "SETTLED" as const, res }),
+                () => ({ kind: "THREW" as const }),
+              ),
+              abortFallbackPromise.then((fb) => ({ kind: fb })),
+            ]);
+
+            if (raced.kind === "SETTLED") {
+              applyResult = raced.res;
+            } else if (raced.kind === "THREW") {
+              applyThrew = true;
+            } else if (raced.kind === "CANCELLED") {
+              applyResult = errFrom(
+                "CANCELLED",
+                `WorldPort.apply cancelled while waiting for operation "${operation.operationId}"`,
+              );
+            } else {
+              applyResult = errFrom(
+                "TIMEOUT",
+                `WorldPort.apply exceeded per-call timeout (${callTimeoutMs}ms) for operation "${operation.operationId}"`,
+              );
+            }
           }
         } finally {
           timerHandle.cancel();

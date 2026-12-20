@@ -443,6 +443,7 @@ flowchart TD
 ### 12단계 — M2 전체 통합 검증, 품질 감사 및 CLI 데모 기록
 
 - **목적**: 모의 환경에서 `AT-01~11`과 `NFR-01~08` 전체를 통합 검증하고, 실제 CLI 데모 실행 기록과 `docs/M2_VERIFICATION.md`를 남겨 M3 진입 게이트를 판정한다.
+- **완료 증거 (2026-12-20)**: [M2_VERIFICATION.md](M2_VERIFICATION.md) · [M2_CLI_DEMO.md](M2_CLI_DEMO.md) `PASS` (M2 전체 완료 / M3 준비 `GO`) — 전체 10개 패키지 아키텍처·보안 18경계 독립 감사, `WorldPort.apply()` 동기 예외 미포착 결함 수정 및 회귀 테스트(`packages/build-engine/test/sync-throw-safety.test.ts`), `AT-06` 10회 독립 전체 시뮬레이션 실행·`Q-04` 보존 경계·비정상 CLI 단절 감사 테스트(`apps/cli/test/m2-final-audit.test.ts`), `apps/cli/vitest.config.ts` 병렬 `fsync` 경합 안정화, 실제 CLI 데모 A~D 완주 및 모의 환경 성능 기준선 실측, 무캐시 전체 검증 2회 연속 통과(10개 패키지 83파일 385건).
 - **선행 조건**: 01~11단계 모두 완료.
 - **구현 범위**: `AT-01~11` 자동화 스위트 통합, 실제 하위 프로세스 크래시·재시작 검증, CLI 기준 집 데모 실행 로그(민감정보 없음) 기록, `docs/M2_VERIFICATION.md` 작성, `README.md`·`ROADMAP.md`·`REQUIREMENTS.md`(`Q-04` 해소 반영) 갱신.
 - **제외 범위**: M3 Minecraft 연동, M4 LLM 연동, M5 MCP.

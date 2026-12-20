@@ -162,8 +162,8 @@ describe("M2 07 End-to-End: FileJournal + LinuxFlock + UDS IPC sequential 80-blo
     if (!started.ok) return;
 
     const [cARes, cBRes] = await Promise.all([
-      LocalServiceIpcClient.connect({ runtimeDir }),
-      LocalServiceIpcClient.connect({ runtimeDir }),
+      LocalServiceIpcClient.connect({ runtimeDir, requestTimeoutMs: 30_000 }),
+      LocalServiceIpcClient.connect({ runtimeDir, requestTimeoutMs: 30_000 }),
     ]);
     expect(cARes.ok && cBRes.ok).toBe(true);
     if (!cARes.ok || !cBRes.ok) return;
