@@ -486,4 +486,242 @@ describe("@voxelmind/agent-core M2 08 NFR-02 monotonic execution & reconciliatio
 
     await h.service.shutdown();
   });
+
+  it("NFR-02/Section 6: blocks synchronous dispatch inside per-call 10s abort handler, handles exact simultaneous call+execution deadline with post-send late failure, and tracks journal latency into EVALUATING handoff", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      // 1. Per-call 10s timeout (while 110s execution budget remains!) blocks synchronous dispatch(send) inside abort handler!
+      {
+        const baseWorld = new MockWorldAdapter();
+        const applyEntered = createDeferred();
+        let sendInvokedOnAbort = 0;
+        let dispatchResOnAbort: ReturnType<Parameters<WorldPort["apply"]>[2]> | undefined;
+
+        const rogueAbortDispatchWorld: WorldPort = {
+          capabilities: () => baseWorld.capabilities(),
+          read: (...a) => baseWorld.read(...a),
+          resolve: (...a) => baseWorld.resolve(...a),
+          verifyOwnership: (...a) => baseWorld.verifyOwnership(...a),
+          apply(_w, _op, dispatch, callSignal) {
+            applyEntered.resolve();
+            return new Promise((resolve) => {
+              callSignal.addEventListener(
+                "abort",
+                () => {
+                  // Misbehaving adapter tries to call dispatch(send) synchronously when callSignal aborts!
+                  dispatchResOnAbort = dispatch(() => {
+                    sendInvokedOnAbort += 1;
+                    return undefined;
+                  });
+                  resolve(dispatchResOnAbort as never);
+                },
+                { once: true },
+              );
+            });
+          },
+        };
+
+        const h = await createApprovalExecutionHarness({
+          world: rogueAbortDispatchWorld as unknown as MockWorldAdapter,
+          enableSequentialExecution: true,
+        });
+        const { taskId, preview } = await h.prepareSmallHouse();
+        const approved = await h.approvePreview(preview);
+        if (!approved.result.ok) throw new Error(approved.result.error.message);
+
+        const execPromise = h.service.execute(
+          taskId,
+          approved.result.value.approvalId,
+          new AbortController().signal,
+        );
+        await applyEntered.promise;
+        // Advance only 10,000ms (per-call timeout; overall 120s budget still has 110,000ms left!)
+        await h.scheduler.advanceAndFlush(h.clock, 10_000);
+
+        const execRes = await execPromise;
+        expect(execRes.ok).toBe(true);
+        expect(sendInvokedOnAbort).toBe(0);
+        expect(dispatchResOnAbort?.ok).toBe(false);
+        if (dispatchResOnAbort && !dispatchResOnAbort.ok) {
+          expect(dispatchResOnAbort.error.code).toBe("TIMEOUT");
+        }
+        if (execRes.ok) {
+          const sum = execRes.value as ExecutionSummary;
+          expect(sum.status).toBe("FAILED");
+          expect(sum.notIssued.length).toBe(1);
+          expect(sum.unknown.length).toBe(0);
+          expect(sum.errors.some((e) => e.code === "TIMEOUT")).toBe(true);
+        }
+        expect(h.scheduler.getPendingCount()).toBe(0);
+        await h.service.shutdown();
+      }
+
+      // 2. Simultaneous exact 10s call deadline + 120s execution deadline (110s already elapsed) + post-send late REJECT ->
+      //    UNKNOWN(TIMEOUT) preserved, quarantine intact, 0 duplicate WRITE_RESULT, 0 unhandled rejections!
+      {
+        const baseWorld = new MockWorldAdapter();
+        const postSendEntered = createDeferred();
+        let rejectLatePostSend: ((err: Error) => void) | undefined;
+        let sentOpId = "";
+
+        const postSendLateRejectWorld: WorldPort = {
+          capabilities: () => baseWorld.capabilities(),
+          read: async (w, r, sig) => {
+            const res = await baseWorld.read(w, r, sig);
+            return res;
+          },
+          resolve: (...a) => baseWorld.resolve(...a),
+          verifyOwnership: (...a) => baseWorld.verifyOwnership(...a),
+          apply(_w, op, dispatch) {
+            sentOpId = op.operationId;
+            const d = dispatch(() => undefined);
+            expect(d.ok).toBe(true);
+            postSendEntered.resolve();
+            return new Promise((_resolve, reject) => {
+              rejectLatePostSend = reject;
+            });
+          },
+        };
+
+        const h = await createApprovalExecutionHarness({
+          world: postSendLateRejectWorld as unknown as MockWorldAdapter,
+          enableSequentialExecution: true,
+          journalHooks: {
+            onBeforeAppend: async (_taskId, _rev, event: JournalAppend) => {
+              // Consume 110,000ms before op[0] WRITE_INTENT so remaining === 10,000ms === maxCallMs!
+              if (event.kind === "WRITE_INTENT") {
+                h.clock.advanceBothMs(110_000);
+              }
+              return undefined;
+            },
+          },
+        });
+
+        const { taskId, preview } = await h.prepareSmallHouse();
+        const approved = await h.approvePreview(preview);
+        if (!approved.result.ok) throw new Error(approved.result.error.message);
+
+        const execPromise = h.service.execute(
+          taskId,
+          approved.result.value.approvalId,
+          new AbortController().signal,
+        );
+        await postSendEntered.promise;
+        // Exact simultaneous per-call (10,000ms) and execution (120,000ms) deadline!
+        await h.scheduler.advanceAndFlush(h.clock, 10_000);
+
+        const execRes = await execPromise;
+        expect(execRes.ok).toBe(true);
+        if (execRes.ok) {
+          const sum = execRes.value as ExecutionSummary;
+          expect(sum.status).toBe("PARTIAL");
+          expect(sum.unknown).toEqual([sentOpId]);
+          expect(sum.errors.some((e) => e.code === "TIMEOUT")).toBe(true);
+        }
+        const evsBefore = await h.getJournal().read(taskId);
+        const countBefore = evsBefore.ok ? evsBefore.value.length : -1;
+
+        // Late adapter rejection after timeout MUST NOT trigger unhandledRejection or duplicate WRITE_RESULT!
+        rejectLatePostSend?.(new Error("late socket reset after send timeout"));
+        await new Promise((r) => setTimeout(r, 10));
+
+        const evsAfter = await h.getJournal().read(taskId);
+        expect(evsAfter.ok && evsAfter.value.length).toBe(countBefore);
+        const q = await h.getJournal().listQuarantined("mc:house-world");
+        expect(q.ok && q.value.map((x) => x.operationId)).toEqual([sentOpId]);
+        expect(unhandled.length).toBe(0);
+        expect(h.scheduler.getPendingCount()).toBe(0);
+        await h.service.shutdown();
+      }
+
+      // 3. Journal append latency during EXECUTING -> EVALUATING is reflected in finalHandoff.remainingExecutionMs!
+      {
+        const h = await createApprovalExecutionHarness({
+          enableSequentialExecution: true,
+          journalHooks: {
+            onBeforeAppend: async (_taskId, _rev, event: JournalAppend) => {
+              if (
+                event.kind === "TASK" &&
+                event.payload.eventType === "PHASE_CHANGED" &&
+                event.payload.toPhase === "EVALUATING"
+              ) {
+                h.clock.advanceBothMs(4_500);
+              }
+              return undefined;
+            },
+          },
+        });
+        const { taskId, preview } = await h.prepareSmallHouse();
+        const approved = await h.approvePreview(preview);
+        if (!approved.result.ok) throw new Error(approved.result.error.message);
+
+        const execRes = await h.service.execute(
+          taskId,
+          approved.result.value.approvalId,
+          new AbortController().signal,
+        );
+        expect(execRes.ok).toBe(true);
+        const evalHandoff = h.service.getEvaluationHandoff(taskId);
+        expect(evalHandoff).toBeDefined();
+        expect(evalHandoff?.remainingExecutionMs).toBe(115_500);
+        await h.service.shutdown();
+      }
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("NFR-02/Section 7: enforces exact 30,000ms - 1ms / 30,000ms / 30,000ms + 1ms boundaries for ReconciliationBudget across all failure/cancel/restart reasons with failed reads staying unverified", async () => {
+    const clock = createControllableClock("2026-12-20T12:00:00.000Z", 2_000_000);
+    const scheduler = createVirtualTimerScheduler(clock);
+    const reasons = ["CANCELLED", "TIMEOUT", "CONNECTION_FAILURE", "RESTART_RECOVERY"] as const;
+
+    for (const reason of reasons) {
+      const recRes = createReconciliationBudgetContext({
+        taskId: `task-rec-${reason}`,
+        worldId: "mc:house-world",
+        reason,
+        clock,
+        scheduler,
+      });
+      expect(recRes.ok).toBe(true);
+      if (!recRes.ok) continue;
+      const rec = recRes.value;
+      expect(rec.allowWorldWrites).toBe(false);
+      expect(rec.reason).toBe(reason);
+
+      // Advance to exact deadline - 1ms (29,999ms)
+      clock.advanceBothMs(29_999);
+      expect(rec.remainingMs()).toBe(1);
+      expect(rec.nextCallTimeoutMs()).toBe(1);
+      expect(rec.isExhausted()).toBe(false);
+
+      // Read failure keeps coordinates unverified (returns error, never fabricates verified)
+      const failedRead = await rec.runReadCall(
+        async () => ({
+          ok: false,
+          error: { code: "WORLD_UNAVAILABLE", message: "chunk unreadable", retryable: true },
+        }),
+        { label: `unreadable-${reason}` },
+      );
+      expect(failedRead.ok).toBe(false);
+
+      // Advance to exact deadline (30,000ms) -> exhausted!
+      clock.advanceMonoOnlyMs(1);
+      expect(rec.remainingMs()).toBe(0);
+      expect(rec.nextCallTimeoutMs()).toBe(0);
+      expect(rec.isExhausted()).toBe(true);
+
+      // Advance to deadline + 1ms (30,001ms) -> still exhausted!
+      clock.advanceMonoOnlyMs(1);
+      expect(rec.remainingMs()).toBe(0);
+      expect(rec.isExhausted()).toBe(true);
+    }
+    expect(scheduler.getPendingCount()).toBe(0);
+  });
 });

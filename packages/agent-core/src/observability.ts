@@ -58,22 +58,45 @@ export type TaskAuditSink = (entry: TaskAuditEvent) => void;
 
 const REDACTED = "[REDACTED]";
 
-const BUILTIN_SECRET_PATTERNS: readonly RegExp[] = [
+const BUILTIN_SECRET_RULES: readonly Readonly<{
+  pattern: RegExp;
+  replacement: string;
+}>[] = [
   // OpenAI / Anthropic / Stripe-like secret keys
-  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g,
+  { pattern: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, replacement: REDACTED },
   // Google API keys
-  /\bAIza[0-9A-Za-z_-]{16,}\b/g,
+  { pattern: /\bAIza[0-9A-Za-z_-]{16,}\b/g, replacement: REDACTED },
   // GitHub / Slack tokens
-  /\b(?:ghp|gho|ghu|ghs|ghr|xoxb|xoxp|xoxa|xoxr)_[A-Za-z0-9_-]{8,}\b/g,
+  {
+    pattern: /\b(?:ghp|gho|ghu|ghs|ghr|xoxb|xoxp|xoxa|xoxr)_[A-Za-z0-9_-]{8,}\b/g,
+    replacement: REDACTED,
+  },
   // AWS access key IDs
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  // Bearer / Basic authorization headers
-  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  // Explicit key/token/password/secret key=value or key: value assignments
-  /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|private[_-]?key|authorization|x-api-key)\s*[:=]\s*)(["']?)([^\s"',;}\]]+)\2/gi,
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: REDACTED },
+  // Standalone JWTs (header.payload.signature)
+  {
+    pattern: /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*\b/g,
+    replacement: REDACTED,
+  },
+  // URL embedded credentials (scheme://user:pass@host)
+  {
+    pattern: /(\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+    replacement: `$1${REDACTED}$3`,
+  },
+  // Bearer / Basic / Token authorization headers
+  {
+    pattern: /\b(Bearer|Basic|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi,
+    replacement: `$1 ${REDACTED}`,
+  },
+  // Explicit key/token/password/secret key=value, key: value, or JSON "key": "value"
+  {
+    pattern:
+      /(["']?\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|private[_-]?key|authorization|x-api-key|x-auth-token|token|secret)\b["']?\s*[:=]\s*)(["']?)(?!\[REDACTED\])([^\s"',;}\]]+)\2/gi,
+    replacement: `$1$2${REDACTED}$2`,
+  },
   // Approval IDs & confirmation proofs should never leak in logs/errors
-  /\bappr_[A-Za-z0-9_-]{6,}\b/g,
-  /\bvmsig_[A-Za-z0-9_-]{6,}\b/g,
+  { pattern: /\bappr_[A-Za-z0-9_-]{6,}\b/g, replacement: REDACTED },
+  { pattern: /\bvmsig_[A-Za-z0-9_-]{6,}\b/g, replacement: REDACTED },
 ];
 
 function escapeRegExp(literal: string): string {
@@ -106,14 +129,8 @@ export function createSecretRedactor(extraSecrets: readonly string[] = []): Secr
     for (const pat of explicitPatterns) {
       out = out.replace(pat, REDACTED);
     }
-    for (const pat of BUILTIN_SECRET_PATTERNS) {
-      if (pat.source.startsWith("\\b((?:api")) {
-        out = out.replace(pat, `$1${REDACTED}`);
-      } else if (pat.source.startsWith("\\b(Bearer|Basic)")) {
-        out = out.replace(pat, `$1 ${REDACTED}`);
-      } else {
-        out = out.replace(pat, REDACTED);
-      }
+    for (const rule of BUILTIN_SECRET_RULES) {
+      out = out.replace(rule.pattern, rule.replacement);
     }
     return out;
   };

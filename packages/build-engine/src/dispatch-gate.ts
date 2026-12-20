@@ -61,6 +61,7 @@ export type CreateOperationWriteDispatchInput = Readonly<{
   permit: SingleUseWritePermit;
   syncGate: ExecutionSyncGate;
   signal: AbortSignal;
+  isCallTimedOut?: () => boolean;
   onDispatchCheck?: (operationId: string) => void;
   onBeforeSend?: (operationId: string) => void;
 }>;
@@ -92,6 +93,7 @@ export function createOperationWriteDispatch(
     permit,
     syncGate,
     signal,
+    isCallTimedOut,
     onDispatchCheck,
     onBeforeSend,
   } = input;
@@ -197,9 +199,12 @@ export function createOperationWriteDispatch(
           .error,
       );
     }
-    if (syncGate.isBudgetExhausted()) {
+    if (syncGate.isBudgetExhausted() || isCallTimedOut?.() === true) {
       return blockBeforeSend(
-        errFrom("TIMEOUT", "Execution time budget exhausted before WriteDispatch send()").error,
+        errFrom(
+          "TIMEOUT",
+          "Execution time budget or call timeout exhausted before WriteDispatch send()",
+        ).error,
       );
     }
     if (!syncGate.isJournalHealthySync()) {

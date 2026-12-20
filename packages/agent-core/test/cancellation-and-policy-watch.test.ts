@@ -376,9 +376,325 @@ describe("@voxelmind/agent-core M2 08 cancellation matrix, production policy-wat
       if (afterExpiryPrep.ok) {
         const v2 = await h.service.get(afterExpiryPrep.value.taskId);
         expect(v2.ok && v2.value.phase).toBe("AWAITING_APPROVAL");
+        if (v2.ok && v2.value.plan) {
+          const preview2Res = await h.approvePreview({
+            taskId: v2.value.taskId,
+            planHash: v2.value.plan.hash,
+            revision: v2.value.revision,
+            phase: v2.value.phase,
+            worldId: v2.value.plan.worldId,
+            region: v2.value.plan.region,
+            snapshotHash: v2.value.plan.snapshotHash,
+            policyVersion: v2.value.plan.policyVersion,
+            target: v2.value.plan.target,
+            operations: v2.value.plan.operations,
+            changes: v2.value.plan.operations.map((o) => ({
+              operationId: o.operationId,
+              position: o.position,
+              before: o.before,
+              after: o.after,
+            })),
+            changeCount: v2.value.plan.operations.length,
+            previewDigest: (await import("@voxelmind/shared")).computePlanPreviewDigest(
+              v2.value.plan,
+            ),
+          });
+          expect(preview2Res.result.ok).toBe(true);
+          if (preview2Res.result.ok) {
+            await h.scheduler.advanceAndFlush(h.clock, APPROVAL_WAIT_TIMEOUT_MS);
+            const expiredIssued = await h.service.get(v2.value.taskId);
+            expect(expiredIssued.ok && expiredIssued.value.phase).toBe("EXPIRED");
+            expect(expiredIssued.ok && expiredIssued.value.latestError?.code).toBe(
+              "APPROVAL_EXPIRED",
+            );
+
+            // World task lock released after APPROVAL_EXPIRED -> new prepare() succeeds!
+            const afterIssuedExpiry = await h.service.prepare(
+              {
+                goal: "after issued approval expiry",
+                worldId: "mc:house-world",
+                region: createSmallHouseRegion(),
+              },
+              "req-exp-lock-3",
+              new AbortController().signal,
+            );
+            expect(afterIssuedExpiry.ok).toBe(true);
+            if (afterIssuedExpiry.ok) {
+              await h.service.waitForPreparationIdle(afterIssuedExpiry.value.taskId);
+            }
+          }
+        }
       }
       await h.service.shutdown();
     }
+
+    // 5. Model budget sums failed attempt + retry (8,000 token cap + output reservation pre-check) & rejects client limit overrides!
+    {
+      const llm = new MockLlmProvider({
+        reservation: { inputTokens: 500, outputTokens: 2_048 },
+        responses: [
+          {
+            kind: "ERROR",
+            error: { code: "PROVIDER_ERROR", message: "transient 503", retryable: true },
+            // Consumes 6,500 tokens on failed call -> remaining 1,500 < 2,548 (input+output reservation) -> retry MUST be blocked!
+            usage: { inputTokens: 6_500, outputTokens: 0 },
+          },
+          {
+            kind: "DESIGN",
+            design: createSmallHouseDesign(),
+            usage: { inputTokens: 200, outputTokens: 200 },
+          },
+        ],
+      });
+      const h = await createApprovalExecutionHarness({ llm });
+
+      // Client attempting to smuggle custom policy/limit override fields into TaskRequest -> INVALID_INPUT (0 LLM/writes)
+      const spoofedReq = {
+        goal: "house",
+        worldId: "mc:house-world",
+        region: createSmallHouseRegion(),
+        maxTokens: 999_999,
+        maxChanges: 10_000,
+      } as unknown as Parameters<typeof h.service.prepare>[0];
+      const spoofRes = await h.service.prepare(
+        spoofedReq,
+        "req-spoof-limits",
+        new AbortController().signal,
+      );
+      expect(spoofRes.ok).toBe(false);
+      if (!spoofRes.ok) expect(spoofRes.error.code).toBe("INVALID_INPUT");
+      expect(llm.control.getCallCount()).toBe(0);
+
+      // Failed call token usage prevents retry exceeding 8,000-token budget (with output reservation)
+      const prep = await h.service.prepare(
+        { goal: "house", worldId: "mc:house-world", region: createSmallHouseRegion() },
+        "req-token-sum-retry",
+        new AbortController().signal,
+      );
+      expect(prep.ok).toBe(true);
+      if (prep.ok) {
+        await h.service.waitForPreparationIdle(prep.value.taskId);
+        const view = await h.service.get(prep.value.taskId);
+        expect(view.ok && view.value.phase).toBe("FAILED");
+        expect(llm.control.getCallCount()).toBe(1);
+      }
+
+      // Axis 16 (and volume 4,096 = 16x16x16) is allowed at observation scope check!
+      const maxPolicy: Policy = {
+        ...createSmallHousePolicy({ worldId: "mc:house-world", version: "policy-16cube" }),
+        region: { min: { x: 0, y: 0, z: 0 }, max: { x: 15, y: 15, z: 15 } },
+        maxAxis: 16,
+        maxVolume: 4096,
+      };
+      h.service.updateWorldPolicy("mc:house-world", maxPolicy);
+      const axis16Prep = await h.service.prepare(
+        {
+          goal: "16x16x16 max region",
+          worldId: "mc:house-world",
+          region: { min: { x: 0, y: 0, z: 0 }, max: { x: 15, y: 15, z: 15 } },
+        },
+        "req-axis-16-ok",
+        new AbortController().signal,
+      );
+      expect(axis16Prep.ok).toBe(true);
+      if (axis16Prep.ok) {
+        await h.service.cancel(axis16Prep.value.taskId);
+        await h.service.waitForPreparationIdle(axis16Prep.value.taskId);
+      }
+
+      await h.service.shutdown();
+    }
     expect(ok(true).ok).toBe(true);
+  });
+
+  it("AT-11/Section 4: cancels cleanly during AbortSignal-ignoring OBSERVING read, AbortSignal-ignoring PLANNING LLM wait, PLAN persistence wait, approval/execute start race, and immediately before EVALUATING handoff", async () => {
+    // 1. OBSERVING cancellation against an AbortSignal-ignoring WorldPort.read() -> settles cleanly as CANCELLED!
+    {
+      const baseWorld = new MockWorldAdapter();
+      const readEntered = createDeferred();
+      const hangReadWorld: WorldPort = {
+        capabilities: () => baseWorld.capabilities(),
+        apply: (...a) => baseWorld.apply(...a),
+        resolve: (...a) => baseWorld.resolve(...a),
+        verifyOwnership: (...a) => baseWorld.verifyOwnership(...a),
+        read() {
+          readEntered.resolve();
+          return new Promise<never>(() => {
+            // Ignores AbortSignal completely
+          });
+        },
+      };
+      const h = await createApprovalExecutionHarness({
+        world: hangReadWorld as unknown as MockWorldAdapter,
+      });
+      const prep = await h.service.prepare(
+        { goal: "house", worldId: "mc:house-world", region: createSmallHouseRegion() },
+        "req-cancel-obs-hang",
+        new AbortController().signal,
+      );
+      expect(prep.ok).toBe(true);
+      if (prep.ok) {
+        await readEntered.promise;
+        const c = await h.service.cancel(prep.value.taskId);
+        expect(c.ok && c.value.accepted).toBe(true);
+        await h.service.waitForPreparationIdle(prep.value.taskId);
+        const view = await h.service.get(prep.value.taskId);
+        expect(view.ok && view.value.phase).toBe("CANCELLED");
+      }
+      expect(h.scheduler.getPendingCount()).toBe(0);
+      await h.service.shutdown();
+    }
+
+    // 2. PLANNING cancellation against an AbortSignal-ignoring LlmPort (never resolves!) -> settles cleanly as CANCELLED!
+    {
+      const llmEntered = createDeferred();
+      const neverGate = createDeferred();
+      const hangLlm = new MockLlmProvider({
+        responses: [
+          {
+            kind: "DESIGN",
+            design: createSmallHouseDesign(),
+            usage: { inputTokens: 300, outputTokens: 200 },
+            gate: neverGate,
+            ignoreAbort: true,
+          },
+        ],
+      });
+      const wrappedLlm: typeof hangLlm = Object.assign(
+        Object.create(Object.getPrototypeOf(hangLlm)),
+        hangLlm,
+      );
+      const origGen = hangLlm.generateDesign.bind(hangLlm);
+      const origGenDetailed = hangLlm.generateDesignDetailed.bind(hangLlm);
+      wrappedLlm.generateDesign = (inp) => {
+        llmEntered.resolve();
+        return origGen(inp);
+      };
+      wrappedLlm.generateDesignDetailed = (inp) => {
+        llmEntered.resolve();
+        return origGenDetailed(inp);
+      };
+
+      const h = await createApprovalExecutionHarness({ llm: wrappedLlm });
+      const prep = await h.service.prepare(
+        { goal: "house", worldId: "mc:house-world", region: createSmallHouseRegion() },
+        "req-cancel-llm-hang",
+        new AbortController().signal,
+      );
+      expect(prep.ok).toBe(true);
+      if (prep.ok) {
+        await llmEntered.promise;
+        const c = await h.service.cancel(prep.value.taskId);
+        expect(c.ok && c.value.accepted).toBe(true);
+        // Note: neverGate is intentionally NOT resolved! Preparation MUST settle immediately!
+        await h.service.waitForPreparationIdle(prep.value.taskId);
+        const view = await h.service.get(prep.value.taskId);
+        expect(view.ok && view.value.phase).toBe("CANCELLED");
+      }
+      expect(h.scheduler.getPendingCount()).toBe(0);
+      await h.service.shutdown();
+    }
+
+    // 3. Cancellation while PLAN append is pending -> loses revision race, NEVER reaches AWAITING_APPROVAL!
+    {
+      const planAppendEntered = createDeferred();
+      const planAppendGate = createDeferred();
+      const h = await createApprovalExecutionHarness({
+        journalHooks: {
+          onBeforeAppend: async (_taskId, _rev, event: JournalAppend) => {
+            if (event.kind === "PLAN") {
+              planAppendEntered.resolve();
+              await planAppendGate.promise;
+            }
+            return undefined;
+          },
+        },
+      });
+      const prep = await h.service.prepare(
+        { goal: "house", worldId: "mc:house-world", region: createSmallHouseRegion() },
+        "req-cancel-plan-save",
+        new AbortController().signal,
+      );
+      expect(prep.ok).toBe(true);
+      if (prep.ok) {
+        await planAppendEntered.promise;
+        const c = await h.service.cancel(prep.value.taskId);
+        expect(c.ok && c.value.accepted).toBe(true);
+        planAppendGate.resolve();
+        await h.service.waitForPreparationIdle(prep.value.taskId);
+        const view = await h.service.get(prep.value.taskId);
+        expect(view.ok && view.value.phase).toBe("CANCELLED");
+      }
+      await h.service.shutdown();
+    }
+
+    // 4. Approval & execute start race vs cancel -> serialized cleanly with 0 writes when cancel wins!
+    {
+      const h = await createApprovalExecutionHarness({ enableSequentialExecution: true });
+      const { taskId, preview } = await h.prepareSmallHouse();
+      const approved = await h.approvePreview(preview);
+      if (!approved.result.ok) throw new Error(approved.result.error.message);
+      const approvalId = approved.result.value.approvalId;
+
+      const [cancelRes, execRes] = await Promise.all([
+        h.service.cancel(taskId),
+        h.service.execute(taskId, approvalId, new AbortController().signal),
+      ]);
+      expect(cancelRes.ok).toBe(true);
+      const finalView = await h.service.get(taskId);
+      expect(finalView.ok).toBe(true);
+      if (finalView.ok) {
+        // Either cancel won before startExecution (CANCELLED, 0 writes) or execute started then was cancelled (CANCELLED/PARTIAL)
+        expect(["CANCELLED", "PARTIAL"]).toContain(finalView.value.phase);
+      }
+      expect(execRes.ok || execRes.error.code === "CANCELLED").toBe(true);
+      await h.service.shutdown();
+    }
+
+    // 5. Cancellation right before EXECUTING -> EVALUATING append (after 80 writes) -> PARTIAL (never EVALUATING/COMPLETED)!
+    {
+      const evalAppendEntered = createDeferred();
+      const evalAppendGate = createDeferred();
+      const h = await createApprovalExecutionHarness({
+        enableSequentialExecution: true,
+        journalHooks: {
+          onBeforeAppend: async (_taskId, _rev, event: JournalAppend) => {
+            if (
+              event.kind === "TASK" &&
+              event.payload.eventType === "PHASE_CHANGED" &&
+              event.payload.toPhase === "EVALUATING"
+            ) {
+              evalAppendEntered.resolve();
+              await evalAppendGate.promise;
+            }
+            return undefined;
+          },
+        },
+      });
+      const { taskId, preview } = await h.prepareSmallHouse();
+      const approved = await h.approvePreview(preview);
+      if (!approved.result.ok) throw new Error(approved.result.error.message);
+
+      const execPromise = h.service.execute(
+        taskId,
+        approved.result.value.approvalId,
+        new AbortController().signal,
+      );
+      await evalAppendEntered.promise;
+      const c = await h.service.cancel(taskId);
+      expect(c.ok && c.value.accepted).toBe(true);
+      evalAppendGate.resolve();
+
+      const execRes = await execPromise;
+      expect(execRes.ok).toBe(true);
+      if (execRes.ok) {
+        const sum = execRes.value as ExecutionSummary;
+        expect(sum.status).toBe("PARTIAL");
+        expect(sum.confirmedApplied.length).toBe(80);
+      }
+      const finalView = await h.service.get(taskId);
+      expect(finalView.ok && finalView.value.phase).toBe("PARTIAL");
+      await h.service.shutdown();
+    }
   });
 });

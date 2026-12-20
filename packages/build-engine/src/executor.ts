@@ -576,6 +576,10 @@ export async function executeSequentialBuildPlan(
     }
 
     // 5. Invoke WorldPort.apply() with synchronous WriteDispatch boundary (unless blocked pre-apply)
+    let applyResult: Result<WriteReceipt> | undefined;
+    let applyThrew = false;
+    let callTimedOut = false;
+
     const dispatchHandle = createOperationWriteDispatch({
       taskId,
       executionId,
@@ -585,6 +589,7 @@ export async function executeSequentialBuildPlan(
       permit,
       syncGate,
       signal,
+      isCallTimedOut: () => callTimedOut,
       onDispatchCheck: (opId) => {
         onTrace?.({
           kind: "DISPATCH_CHECK",
@@ -604,10 +609,6 @@ export async function executeSequentialBuildPlan(
         });
       },
     });
-
-    let applyResult: Result<WriteReceipt> | undefined;
-    let applyThrew = false;
-    let callTimedOut = false;
 
     try {
       if (preApplyBlockError === undefined) {

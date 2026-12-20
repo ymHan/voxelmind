@@ -29,14 +29,14 @@ import {
 } from "@voxelmind/shared";
 import { compileBuildPlan } from "@voxelmind/voxel-engine";
 import { observeWorld, validateObservationRequest } from "@voxelmind/world-engine";
-import {
-  TaskModelBudgetTracker,
-  createScopedCallSignal,
-  shouldRetryModelError,
-  shouldRetryReadError,
-} from "./budget.js";
+import { TaskModelBudgetTracker, shouldRetryModelError, shouldRetryReadError } from "./budget.js";
 import { PreparationTaskRegistry, type ActivePreparationTask } from "./cancellation.js";
-import { createScopedCallSignalWithScheduler, type TimerScheduler } from "./clock.js";
+import {
+  createNodeTimerScheduler,
+  createScopedCallSignalWithScheduler,
+  type TimerScheduler,
+} from "./clock.js";
+import { raceWithMonotonicCallTimeout } from "./deadline.js";
 import { type TaskAuditLogger } from "./observability.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
@@ -839,28 +839,23 @@ export class TaskPreparationCoordinator {
         await handleFailure(envCheck.error);
         return;
       }
-      const callSig =
-        this.host.scheduler !== undefined
-          ? createScopedCallSignalWithScheduler(
-              signal,
-              envCheck.value.maxCallMs,
-              this.host.scheduler,
-            )
-          : createScopedCallSignal(signal, envCheck.value.maxCallMs);
-      let obsRes: Result<Snapshot>;
-      try {
-        obsRes = await observeWorld({
-          world: worldPort,
-          worldId: canonicalWorldId,
-          region: request.region,
-          policy: envCheck.value,
-          signal: callSig.signal,
-        });
-      } catch {
-        obsRes = errFrom("WORLD_UNAVAILABLE", "WorldPort threw an unexpected error during read");
-      } finally {
-        callSig.cleanup();
-      }
+      const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
+      const obsRes: Result<Snapshot> = await raceWithMonotonicCallTimeout({
+        parentSignal: signal,
+        timeoutMs: envCheck.value.maxCallMs,
+        scheduler,
+        invoke: (callSignal) =>
+          observeWorld({
+            world: worldPort,
+            worldId: canonicalWorldId,
+            region: request.region,
+            policy: envCheck.value,
+            signal: callSignal,
+          }),
+        timeoutMessage: "World observation exceeded maxCallMs timeout",
+        cancelledMessage: "Task cancelled during world observation",
+        throwMessage: "WorldPort threw an unexpected error during read",
+      });
 
       if (isCancelled()) {
         await this.finalizeCancellingToCancelled(journal, taskId);
@@ -872,10 +867,7 @@ export class TaskPreparationCoordinator {
         break;
       }
 
-      const normalizedError: DomainError =
-        callSig.timedOut() && obsRes.error.code === "CANCELLED"
-          ? errFrom("TIMEOUT", "World observation exceeded maxCallMs timeout", true).error
-          : obsRes.error;
+      const normalizedError: DomainError = obsRes.error;
 
       const postReadEnv = await checkEnvironmentStillValid();
       const policyChanged = !postReadEnv.ok && postReadEnv.error.code === "POLICY_CHANGED";
@@ -937,17 +929,28 @@ export class TaskPreparationCoordinator {
         return;
       }
 
-      const callSig =
-        this.host.scheduler !== undefined
-          ? createScopedCallSignalWithScheduler(
-              signal,
-              envCheck.value.maxCallMs,
-              this.host.scheduler,
-            )
-          : createScopedCallSignal(signal, envCheck.value.maxCallMs);
+      const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
+      const callSig = createScopedCallSignalWithScheduler(
+        signal,
+        envCheck.value.maxCallMs,
+        scheduler,
+      );
       let designRes: Awaited<ReturnType<typeof generateDesign>>;
+      let settled = false;
+      let resolveFallback: ((kind: "TIMED_OUT" | "ABORTED") => void) | undefined;
+      const fallbackPromise = new Promise<"TIMED_OUT" | "ABORTED">((resolve) => {
+        resolveFallback = resolve;
+      });
+      const onScopedAbort = (): void => {
+        queueMicrotask(() => {
+          if (!settled) {
+            resolveFallback?.(callSig.timedOut() ? "TIMED_OUT" : "ABORTED");
+          }
+        });
+      };
+      callSig.signal.addEventListener("abort", onScopedAbort, { once: true });
       try {
-        designRes = await generateDesign({
+        const designPromise = generateDesign({
           goal: request.goal,
           snapshot,
           policy: envCheck.value,
@@ -955,7 +958,41 @@ export class TaskPreparationCoordinator {
           budget: budgetTracker.toDesignCallBudget(),
           signal: callSig.signal,
         });
+        designPromise.catch(() => undefined);
+
+        const raced = await Promise.race([
+          designPromise.then(
+            (res) => ({ kind: "SETTLED" as const, res }),
+            () => ({ kind: "THREW" as const }),
+          ),
+          fallbackPromise.then((fb) => ({ kind: fb })),
+        ]);
+        settled = true;
+
+        if (raced.kind === "SETTLED") {
+          designRes = raced.res;
+        } else if (raced.kind === "TIMED_OUT") {
+          designRes = {
+            ok: false,
+            error: errFrom("TIMEOUT", "Model design call exceeded maxCallMs timeout", true).error,
+            callDispatched: true,
+          };
+        } else if (raced.kind === "ABORTED") {
+          designRes = {
+            ok: false,
+            error: errFrom("CANCELLED", "Model design call cancelled").error,
+            callDispatched: true,
+          };
+        } else {
+          designRes = {
+            ok: false,
+            error: errFrom("PROVIDER_ERROR", "LlmPort threw an unexpected error").error,
+            callDispatched: true,
+          };
+        }
       } finally {
+        settled = true;
+        callSig.signal.removeEventListener("abort", onScopedAbort);
         callSig.cleanup();
       }
 
@@ -1257,6 +1294,7 @@ export class TaskPreparationCoordinator {
       await this.finalizeCancellingToCancelled(journal, taskId);
       return;
     }
+    const safeError = this.host.auditLogger?.sanitizeError(error) ?? error;
     await journal.append(taskId, summaryRes.value.revision, {
       schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
       eventId: makeEventId("ev-failed"),
@@ -1266,11 +1304,11 @@ export class TaskPreparationCoordinator {
         eventType: "PHASE_CHANGED",
         fromPhase: summaryRes.value.phase,
         toPhase,
-        reason: error.code,
+        reason: safeError.code,
         error: {
           phase: summaryRes.value.phase,
-          code: error.code,
-          message: error.message,
+          code: safeError.code,
+          message: safeError.message,
         },
       },
     });

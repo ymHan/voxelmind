@@ -122,7 +122,7 @@ export class ExecutionRunner {
       });
 
       if (!preCheck.ok) {
-        const error = preCheck.error;
+        const error = this.host.auditLogger?.sanitizeError(preCheck.error) ?? preCheck.error;
         if (error.code === "CANCELLED" || runtimeContext.cancelRequested) {
           const cancelErr = errFrom("CANCELLED", error.message).error;
           const summaryRes = await this.persistTerminalOutcome({
@@ -350,10 +350,34 @@ export class ExecutionRunner {
           return ok(evalTransition.value.summary);
         }
 
+        if (evalTransition.value.kind === "BUDGET_EXHAUSTED") {
+          this.host.auditLogger?.emit({
+            event: "EXECUTION_STOPPED",
+            taskId,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: immutablePlan.hash,
+            phase: evalTransition.value.summary.status,
+            budgetKind: "EXECUTION",
+            elapsedMs: runtimeContext.budget.elapsedMs(),
+            remainingBudgetMs: runtimeContext.budget.remainingMs(),
+            outcome: evalTransition.value.summary.status === "PARTIAL" ? "PARTIAL" : "FAILED",
+            errorCode: "TIMEOUT",
+            reason: "Execution time budget exhausted before EVALUATING handoff",
+            confirmedAppliedCount: evalTransition.value.summary.confirmedApplied.length,
+            confirmedNotAppliedCount: evalTransition.value.summary.confirmedNotApplied.length,
+            notIssuedCount: evalTransition.value.summary.notIssued.length,
+            unknownCount: evalTransition.value.summary.unknown.length,
+          });
+          return ok(evalTransition.value.summary);
+        }
+
         runtimeContext.currentPhase = "EVALUATING";
         const finalHandoff: EvaluationHandoffPayload = {
           ...execResult.handoff,
           revision: evalTransition.value.revision,
+          remainingExecutionMs: runtimeContext.budget.remainingMs(),
+          handedOffAt: this.host.clock.nowIso(),
         };
         this.evaluationHandoffByTaskId.set(taskId, structuredClone(finalHandoff));
         this.host.auditLogger?.emit({
@@ -596,6 +620,7 @@ export class ExecutionRunner {
     Result<
       | Readonly<{ kind: "EVALUATING"; revision: number }>
       | Readonly<{ kind: "CANCELLED_LATE"; summary: ExecutionSummary }>
+      | Readonly<{ kind: "BUDGET_EXHAUSTED"; summary: ExecutionSummary }>
     >
   > {
     const { journal, taskId, executionId, expectedRevision, runtimeContext, handoff } = params;
@@ -630,6 +655,39 @@ export class ExecutionRunner {
         return persisted;
       }
       return ok({ kind: "CANCELLED_LATE", summary: persisted.value });
+    }
+
+    if (runtimeContext.budget.isExhausted()) {
+      const timeoutErr = errFrom(
+        "TIMEOUT",
+        "Execution time budget exhausted immediately before EVALUATING transition",
+      ).error;
+      const desiredStatus =
+        handoff.confirmedApplied.length > 0 || handoff.unknown.length > 0 ? "PARTIAL" : "FAILED";
+      const persisted = await this.persistTerminalOutcome({
+        journal,
+        taskId,
+        executionId,
+        desiredStatus,
+        summary: {
+          taskId,
+          executionId,
+          status: desiredStatus,
+          confirmedApplied: [...handoff.confirmedApplied],
+          confirmedNotApplied: [...handoff.confirmedNotApplied],
+          notIssued: [...handoff.notIssued],
+          unknown: [...handoff.unknown],
+          targetMismatches: [],
+          targetUnverified: [],
+          recoveryExcluded: [],
+          errors: [timeoutErr],
+        },
+        error: timeoutErr,
+      });
+      if (!persisted.ok) {
+        return persisted;
+      }
+      return ok({ kind: "BUDGET_EXHAUSTED", summary: persisted.value });
     }
 
     const appendRes = await journal.append(taskId, expectedRevision, {

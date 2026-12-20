@@ -43,10 +43,25 @@ export function sanitizeIpcError(error: DomainError, activeSecret?: string): Dom
   if (activeSecret !== undefined && activeSecret.length > 0 && msg.includes(activeSecret)) {
     msg = msg.split(activeSecret).join("[REDACTED]");
   }
-  // Redact long hex secrets (64-char session tokens), CSPRNG approval IDs, and Bearer/auth credentials defensively
+  // Redact long hex secrets (64-char session tokens), CSPRNG approval IDs, API keys, JWTs, and auth credentials defensively
   msg = msg.replace(/\b[0-9a-f]{48,}\b/gi, "[REDACTED]");
   msg = msg.replace(/\bappr_[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_APPROVAL_ID]");
-  msg = msg.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, "$1 [REDACTED]");
+  msg = msg.replace(/\bvmsig_[A-Za-z0-9_-]{6,}\b/g, "[REDACTED]");
+  msg = msg.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+  msg = msg.replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, "[REDACTED]");
+  msg = msg.replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]");
+  msg = msg.replace(
+    /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*\b/g,
+    "[REDACTED]",
+  );
+  msg = msg.replace(
+    /\b(Bearer|Basic|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/-]+=*/gi,
+    "$1 [REDACTED]",
+  );
+  msg = msg.replace(
+    /(["']?\b(?:api[_-]?key|apikey|access[_-]?token|session[_-]?token|auth[_-]?token|secret[_-]?key|password|passwd|pwd|private[_-]?key|token|secret)\b["']?\s*[:=]\s*)(["']?)(?!\[REDACTED\])([^\s"',;}\]]+)\2/gi,
+    "$1$2[REDACTED]$2",
+  );
   return {
     code: error.code,
     message: msg,

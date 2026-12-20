@@ -75,22 +75,42 @@ describe("@voxelmind/agent-core M2 08 NFR-07 structured audit traceability & sec
     const FAKE_PASSWORD = "SuperSecretDbPassword99!";
     const FAKE_CUSTOM_ENV_SECRET = "VOXELMIND_SECRET_TOKEN_XYZ_998877";
 
-    // 1. Direct redactor verification
+    // 1. Direct redactor verification (API keys, JWTs, URL creds, JSON quoted keys, camelCase, plain token/secret, double-redaction idempotency)
+    const FAKE_GOOGLE_KEY = "AIzaSyFAKEGOOGLEAPIKEY1234567890ABCD";
+    const FAKE_AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+    const FAKE_GH_TOKEN = "ghp_FAKEGITHUBTOKEN1234567890";
+    const FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.SIGNATURESECRET99";
+    const FAKE_URL_PASS = "UrlEmbeddedSecretPass42";
+    const FAKE_JSON_SECRET = "JsonQuotedSecretVal88";
+    const FAKE_CAMEL_KEY = "CamelCaseApiKeyVal77";
+    const FAKE_PLAIN_TOKEN = "PlainTokenVal66";
     const redactor = createSecretRedactor([FAKE_CUSTOM_ENV_SECRET]);
     const redactedText = redactor.redactText(
-      `Failed auth with ${FAKE_OPENAI_KEY}, ${FAKE_ANTHROPIC_KEY}, ${FAKE_BEARER}, password=${FAKE_PASSWORD}, env=${FAKE_CUSTOM_ENV_SECRET}, appr_secret123456`,
+      `Failed auth with ${FAKE_OPENAI_KEY}, ${FAKE_ANTHROPIC_KEY}, ${FAKE_GOOGLE_KEY}, ${FAKE_AWS_KEY}, ${FAKE_GH_TOKEN}, ${FAKE_BEARER}, ${FAKE_JWT}, https://admin:${FAKE_URL_PASS}@mc.local, {"password":"${FAKE_JSON_SECRET}"}, apiKey=${FAKE_CAMEL_KEY}, token=${FAKE_PLAIN_TOKEN}, password=${FAKE_PASSWORD}, env=${FAKE_CUSTOM_ENV_SECRET}, appr_secret123456, vmsig_proof987654`,
     );
     for (const secret of [
       FAKE_OPENAI_KEY,
       FAKE_ANTHROPIC_KEY,
+      FAKE_GOOGLE_KEY,
+      FAKE_AWS_KEY,
+      FAKE_GH_TOKEN,
       "SUPERSECRETJWT",
+      "SIGNATURESECRET99",
+      FAKE_URL_PASS,
+      FAKE_JSON_SECRET,
+      FAKE_CAMEL_KEY,
+      FAKE_PLAIN_TOKEN,
       FAKE_PASSWORD,
       FAKE_CUSTOM_ENV_SECRET,
       "appr_secret123456",
+      "vmsig_proof987654",
     ]) {
       expect(redactedText.includes(secret)).toBe(false);
     }
     expect(redactedText.includes("[REDACTED]")).toBe(true);
+    // Re-running redaction on already-redacted text must be idempotent (no "[REDACTED]]" corruption!)
+    expect(redactor.redactText(redactedText)).toBe(redactedText);
+    expect(redactedText.includes("[REDACTED]]")).toBe(false);
 
     // 2. Leaky LLM provider error during PLANNING -> scrubbed in TaskView, journal, and audit log!
     {
