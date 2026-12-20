@@ -619,22 +619,28 @@ export async function executeSequentialBuildPlan(
           operationId: operation.operationId,
         });
 
+        let resolveAbortFallback: ((kind: "TIMED_OUT" | "CANCELLED") => void) | undefined;
+        const abortFallbackPromise = new Promise<"TIMED_OUT" | "CANCELLED">((resolve) => {
+          resolveAbortFallback = resolve;
+        });
+
         const callAbortController = new AbortController();
         const onParentAbort = (): void => {
           if (!callAbortController.signal.aborted) {
             callAbortController.abort(signal.reason);
           }
+          queueMicrotask(() => {
+            if (!dispatchHandle.getState().sendCalled) {
+              dispatchHandle.dispose();
+            }
+            resolveAbortFallback?.("CANCELLED");
+          });
         };
         if (signal.aborted) {
           onParentAbort();
         } else {
           signal.addEventListener("abort", onParentAbort, { once: true });
         }
-
-        let resolveTimeoutFallback: (() => void) | undefined;
-        const timeoutFallbackPromise = new Promise<"TIMED_OUT">((resolve) => {
-          resolveTimeoutFallback = () => resolve("TIMED_OUT");
-        });
 
         const timerHandle = scheduler.setTimeout(() => {
           callTimedOut = true;
@@ -647,7 +653,7 @@ export async function executeSequentialBuildPlan(
             if (!dispatchHandle.getState().sendCalled) {
               dispatchHandle.dispose();
             }
-            resolveTimeoutFallback?.();
+            resolveAbortFallback?.("TIMED_OUT");
           });
         }, callTimeoutMs);
 
@@ -658,7 +664,7 @@ export async function executeSequentialBuildPlan(
             dispatchHandle.dispatch,
             callAbortController.signal,
           );
-          // Prevent unhandled rejection if timeout settles before a misbehaving adapter rejects
+          // Prevent unhandled rejection if timeout/cancel settles before a misbehaving adapter rejects
           applyPromise.catch(() => undefined);
 
           const raced = await Promise.race([
@@ -666,13 +672,18 @@ export async function executeSequentialBuildPlan(
               (res) => ({ kind: "SETTLED" as const, res }),
               () => ({ kind: "THREW" as const }),
             ),
-            timeoutFallbackPromise.then(() => ({ kind: "TIMED_OUT" as const })),
+            abortFallbackPromise.then((fb) => ({ kind: fb })),
           ]);
 
           if (raced.kind === "SETTLED") {
             applyResult = raced.res;
           } else if (raced.kind === "THREW") {
             applyThrew = true;
+          } else if (raced.kind === "CANCELLED") {
+            applyResult = errFrom(
+              "CANCELLED",
+              `WorldPort.apply cancelled while waiting for operation "${operation.operationId}"`,
+            );
           } else {
             applyResult = errFrom(
               "TIMEOUT",

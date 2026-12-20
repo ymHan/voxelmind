@@ -137,8 +137,10 @@ export interface ExecutionRuntimeContext {
   shuttingDown: boolean;
   ownedByActiveRunner: boolean;
   activePermit: SingleUseWritePermit | undefined;
+  policyUpdatedVersion: string | undefined;
   markCancelled(): void;
   markShuttingDown(): void;
+  markPolicyUpdatedSync(nextVersion: string): void;
   dispose(): void;
 }
 
@@ -167,6 +169,7 @@ export function createExecutionRuntimeContext(
     shuttingDown: false,
     ownedByActiveRunner: true,
     activePermit: undefined,
+    policyUpdatedVersion: undefined,
     markCancelled() {
       ctx.cancelRequested = true;
       if (!ctx.abortController.signal.aborted) {
@@ -179,6 +182,9 @@ export function createExecutionRuntimeContext(
       if (!ctx.abortController.signal.aborted) {
         ctx.abortController.abort(new Error("SERVICE_SHUTDOWN"));
       }
+    },
+    markPolicyUpdatedSync(nextVersion: string) {
+      ctx.policyUpdatedVersion = nextVersion;
     },
     dispose() {
       ctx.ownedByActiveRunner = false;

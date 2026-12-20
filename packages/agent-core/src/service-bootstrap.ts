@@ -14,6 +14,7 @@ import { type UserConfirmationVerifier } from "./approval.js";
 import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
 import { type EvaluationHandoffHook } from "./execution-runner.js";
 import { type ExecutionHandoffHook } from "./execution-start.js";
+import { type TaskAuditSink } from "./observability.js";
 import { type WorldRegistry } from "./world-registry.js";
 
 export type ManagedJournalHealthStatus =
@@ -119,6 +120,15 @@ export type AgentCoreServiceConfig = Readonly<{
    * Optional causal execution trace observer for testing / diagnostics.
    */
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  /**
+   * Optional NFR-07 structured task/execution audit sink (all secrets redacted before emission).
+   */
+  onAuditLog?: TaskAuditSink;
+  /**
+   * Optional explicit secret literals (e.g. session tokens or runtime credentials) that MUST
+   * always be masked as `[REDACTED]` in audit logs and sanitized error messages.
+   */
+  secretValuesToRedact?: readonly string[];
   now?: () => string;
   onOwnershipLost?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
 }>;

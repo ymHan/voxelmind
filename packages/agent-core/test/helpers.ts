@@ -9,6 +9,7 @@ import {
   type ManagedWorldJournal,
   type MonotonicWallClock,
   type SignedConfirmationBoundary,
+  type TaskAuditSink,
   type TimerHandle,
   type TimerScheduler,
   type VerifiedPlanPreview,
@@ -363,6 +364,8 @@ export async function createApprovalExecutionHarness(options?: {
   enableSequentialExecution?: boolean;
   onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  onAuditLog?: TaskAuditSink;
+  secretValuesToRedact?: readonly string[];
 }): Promise<ApprovalExecutionHarness> {
   const principalId = options?.principalId ?? "local-uid-1000";
   const clock = options?.clock ?? createControllableClock("2026-12-20T10:00:00.000Z");
@@ -437,6 +440,10 @@ export async function createApprovalExecutionHarness(options?: {
       : {}),
     ...(options?.onExecutionTrace !== undefined
       ? { onExecutionTrace: options.onExecutionTrace }
+      : {}),
+    ...(options?.onAuditLog !== undefined ? { onAuditLog: options.onAuditLog } : {}),
+    ...(options?.secretValuesToRedact !== undefined
+      ? { secretValuesToRedact: options.secretValuesToRedact }
       : {}),
     journalFactory: (input) => {
       const keyRes = computeWorldKey(input.canonicalWorldId);

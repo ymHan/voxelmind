@@ -36,6 +36,8 @@ import {
   shouldRetryReadError,
 } from "./budget.js";
 import { PreparationTaskRegistry, type ActivePreparationTask } from "./cancellation.js";
+import { createScopedCallSignalWithScheduler, type TimerScheduler } from "./clock.js";
+import { type TaskAuditLogger } from "./observability.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
 import { type WorldRegistry } from "./world-registry.js";
@@ -43,6 +45,8 @@ import { type WorldRegistry } from "./world-registry.js";
 export interface PreparationHostContext {
   readonly registry: WorldRegistry;
   readonly now: () => string;
+  readonly scheduler?: TimerScheduler;
+  readonly auditLogger?: TaskAuditLogger;
   isAcceptingWork(): boolean;
   getWorldRuntimeForPreparation(canonicalWorldId: string): Result<
     Readonly<{
@@ -285,6 +289,13 @@ export class TaskPreparationCoordinator {
       const { taskId } = regRes.value;
       this.taskToWorld.set(taskId, canonicalWorldId);
       this.knownRegistrations.set(dedupeKey, { taskId, inputDigest });
+      this.host.auditLogger?.emit({
+        event: "TASK_REGISTERED",
+        taskId,
+        worldId: canonicalWorldId,
+        phase: "CREATED",
+        policyVersion: policy.version,
+      });
 
       // Launch background pipeline ONLY ONCE and ONLY if the durable task is still in CREATED!
       // Post-restart INTERRUPTED/terminal tasks or already-running tasks NEVER get re-launched!
@@ -462,6 +473,17 @@ export class TaskPreparationCoordinator {
       // Durably in CANCELLING -> cancel any approval timer & abort any active in-flight runners
       const hadActivePrep = this.registry.abortTask(taskId);
       const hadActiveExec = this.host.onTaskCancelling?.(taskId) ?? false;
+      this.host.auditLogger?.emit({
+        event: "CANCEL_REQUESTED",
+        taskId,
+        worldId: summary.worldId,
+        ...(summary.executionId !== undefined ? { executionId: summary.executionId } : {}),
+        ...(summary.planHash !== undefined ? { planHash: summary.planHash } : {}),
+        fromPhase: summary.phase,
+        toPhase: "CANCELLING",
+        reason: "CANCELLED",
+        errorCode: "CANCELLED",
+      });
       if (!hadActivePrep && !hadActiveExec) {
         // No background runner (e.g. already in AWAITING_APPROVAL or post-revalidation REVALIDATING): finalize immediately
         await this.finalizeCancellingToCancelled(journal, taskId);
@@ -709,11 +731,15 @@ export class TaskPreparationCoordinator {
     const transitionTo = async (
       toPhase: Exclude<TaskPhase, "CREATED" | "REVALIDATING">,
       error?: DomainError,
+      planHashOverride?: string,
     ): Promise<boolean> => {
+      const safeError =
+        error !== undefined ? (this.host.auditLogger?.sanitizeError(error) ?? error) : undefined;
       const taskError: TaskError | undefined =
-        error !== undefined
-          ? { phase: currentPhase, code: error.code, message: error.message }
+        safeError !== undefined
+          ? { phase: currentPhase, code: safeError.code, message: safeError.message }
           : undefined;
+      const fromPhaseSnapshot = currentPhase;
       const res = await appendGuarded({
         schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: makeEventId(`ev-${toPhase.toLowerCase()}`),
@@ -723,14 +749,26 @@ export class TaskPreparationCoordinator {
           eventType: "PHASE_CHANGED",
           fromPhase: currentPhase,
           toPhase,
-          ...(error !== undefined && taskError !== undefined
-            ? { reason: error.code, error: taskError }
+          ...(safeError !== undefined && taskError !== undefined
+            ? { reason: safeError.code, error: taskError }
             : {}),
         },
       });
       if (res === "STOPPED_CANCELLED" || !res.ok) {
         return false;
       }
+      this.host.auditLogger?.emit({
+        event: "PHASE_CHANGED",
+        taskId,
+        worldId: canonicalWorldId,
+        ...(planHashOverride !== undefined ? { planHash: planHashOverride } : {}),
+        fromPhase: fromPhaseSnapshot,
+        toPhase,
+        phase: toPhase,
+        ...(safeError !== undefined
+          ? { errorCode: safeError.code, reason: safeError.message }
+          : {}),
+      });
       if (!isTerminalTaskPhase(toPhase)) {
         currentPhase = toPhase;
       }
@@ -801,7 +839,14 @@ export class TaskPreparationCoordinator {
         await handleFailure(envCheck.error);
         return;
       }
-      const callSig = createScopedCallSignal(signal, envCheck.value.maxCallMs);
+      const callSig =
+        this.host.scheduler !== undefined
+          ? createScopedCallSignalWithScheduler(
+              signal,
+              envCheck.value.maxCallMs,
+              this.host.scheduler,
+            )
+          : createScopedCallSignal(signal, envCheck.value.maxCallMs);
       let obsRes: Result<Snapshot>;
       try {
         obsRes = await observeWorld({
@@ -892,7 +937,14 @@ export class TaskPreparationCoordinator {
         return;
       }
 
-      const callSig = createScopedCallSignal(signal, envCheck.value.maxCallMs);
+      const callSig =
+        this.host.scheduler !== undefined
+          ? createScopedCallSignalWithScheduler(
+              signal,
+              envCheck.value.maxCallMs,
+              this.host.scheduler,
+            )
+          : createScopedCallSignal(signal, envCheck.value.maxCallMs);
       let designRes: Awaited<ReturnType<typeof generateDesign>>;
       try {
         designRes = await generateDesign({
@@ -911,6 +963,22 @@ export class TaskPreparationCoordinator {
       if (designRes.callDispatched) {
         const usageForTracker = designRes.ok ? designRes.value.usage : designRes.usage;
         const recordRes = budgetTracker.recordDispatchedCall(usageForTracker);
+        const snap = budgetTracker.getSnapshot();
+        this.host.auditLogger?.emit({
+          event: "MODEL_CALL_RECORDED",
+          taskId,
+          worldId: canonicalWorldId,
+          phase: "PLANNING",
+          modelCallsUsed: snap.callsUsed,
+          tokensUsed: snap.totalTokensUsed,
+          outcome: designRes.ok ? "SUCCESS" : "FAILED",
+          ...(!designRes.ok
+            ? {
+                errorCode: designRes.error.code,
+                reason: designRes.error.message,
+              }
+            : {}),
+        });
         if (!recordRes.ok && designRes.ok) {
           // Exceeded cumulative task token budget on returned usage
           await handleFailure(recordRes.error);
@@ -1058,7 +1126,7 @@ export class TaskPreparationCoordinator {
       return;
     }
 
-    const enteredAwaiting = await transitionTo("AWAITING_APPROVAL");
+    const enteredAwaiting = await transitionTo("AWAITING_APPROVAL", undefined, compiledPlan.hash);
     if (enteredAwaiting && this.host.onEnteredAwaitingApproval !== undefined) {
       this.host.onEnteredAwaitingApproval({ taskId, canonicalWorldId });
     }

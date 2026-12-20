@@ -30,6 +30,7 @@ import {
   type ExecutionRuntimeContext,
 } from "./execution-context.js";
 import { checkPlanAgainstCurrentPolicySync, createExecutionSyncGate } from "./execution-gate.js";
+import { type TaskAuditLogger } from "./observability.js";
 import { type ValidatedExecutionHandoff } from "./revalidation.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
@@ -43,6 +44,7 @@ export interface ExecutionRunnerHost {
   readonly registry: WorldRegistry;
   readonly clock: MonotonicWallClock;
   readonly scheduler: TimerScheduler;
+  readonly auditLogger?: TaskAuditLogger;
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
   getActiveExecutionId(taskId: string): string | undefined;
@@ -236,6 +238,19 @@ export class ExecutionRunner {
 
       runtimeContext.currentPhase = "EXECUTING";
       const executingRevision = toExecutingRes.value.revision;
+      this.host.auditLogger?.emit({
+        event: "PHASE_CHANGED",
+        taskId,
+        worldId: canonicalWorldId,
+        executionId,
+        planHash: immutablePlan.hash,
+        fromPhase: "REVALIDATING",
+        toPhase: "EXECUTING",
+        phase: "EXECUTING",
+        budgetKind: "EXECUTION",
+        elapsedMs: runtimeContext.budget.elapsedMs(),
+        remainingBudgetMs: runtimeContext.budget.remainingMs(),
+      });
 
       // 4. Construct synchronous WriteDispatch gate and execute BuildPlan operations sequentially
       const syncGate = createExecutionSyncGate({
@@ -268,9 +283,37 @@ export class ExecutionRunner {
         onActiveIntentChanged: (permit) => {
           runtimeContext.activePermit = permit;
         },
-        ...(this.host.onExecutionTrace !== undefined
-          ? { onTrace: this.host.onExecutionTrace }
-          : {}),
+        onTrace: (event) => {
+          if (event.kind === "WRITE_INTENT_DURABLE") {
+            this.host.auditLogger?.emit({
+              event: "WRITE_INTENT_PERSISTED",
+              taskId,
+              worldId: canonicalWorldId,
+              executionId,
+              planHash: immutablePlan.hash,
+              operationId: event.operationId,
+              phase: "EXECUTING",
+              budgetKind: "EXECUTION",
+              elapsedMs: runtimeContext.budget.elapsedMs(),
+              remainingBudgetMs: runtimeContext.budget.remainingMs(),
+            });
+          } else if (event.kind === "WRITE_RESULT_DURABLE") {
+            this.host.auditLogger?.emit({
+              event: "WRITE_RESULT_PERSISTED",
+              taskId,
+              worldId: canonicalWorldId,
+              executionId,
+              planHash: immutablePlan.hash,
+              operationId: event.operationId,
+              phase: "EXECUTING",
+              budgetKind: "EXECUTION",
+              elapsedMs: runtimeContext.budget.elapsedMs(),
+              remainingBudgetMs: runtimeContext.budget.remainingMs(),
+              ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
+            });
+          }
+          this.host.onExecutionTrace?.(event);
+        },
       });
 
       // 5. Handle READY_FOR_EVALUATION -> commit EXECUTING -> EVALUATING (NEVER COMPLETED!)
@@ -287,6 +330,23 @@ export class ExecutionRunner {
           return evalTransition;
         }
         if (evalTransition.value.kind === "CANCELLED_LATE") {
+          this.host.auditLogger?.emit({
+            event: "EXECUTION_STOPPED",
+            taskId,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: immutablePlan.hash,
+            phase: evalTransition.value.summary.status,
+            budgetKind: "EXECUTION",
+            elapsedMs: runtimeContext.budget.elapsedMs(),
+            remainingBudgetMs: runtimeContext.budget.remainingMs(),
+            outcome: evalTransition.value.summary.status === "PARTIAL" ? "PARTIAL" : "CANCELLED",
+            errorCode: "CANCELLED",
+            confirmedAppliedCount: evalTransition.value.summary.confirmedApplied.length,
+            confirmedNotAppliedCount: evalTransition.value.summary.confirmedNotApplied.length,
+            notIssuedCount: evalTransition.value.summary.notIssued.length,
+            unknownCount: evalTransition.value.summary.unknown.length,
+          });
           return ok(evalTransition.value.summary);
         }
 
@@ -296,6 +356,24 @@ export class ExecutionRunner {
           revision: evalTransition.value.revision,
         };
         this.evaluationHandoffByTaskId.set(taskId, structuredClone(finalHandoff));
+        this.host.auditLogger?.emit({
+          event: "EVALUATION_HANDOFF",
+          taskId,
+          worldId: canonicalWorldId,
+          executionId,
+          planHash: immutablePlan.hash,
+          fromPhase: "EXECUTING",
+          toPhase: "EVALUATING",
+          phase: "EVALUATING",
+          budgetKind: "EXECUTION",
+          elapsedMs: runtimeContext.budget.elapsedMs(),
+          remainingBudgetMs: runtimeContext.budget.remainingMs(),
+          outcome: "SUCCESS",
+          confirmedAppliedCount: finalHandoff.confirmedApplied.length,
+          confirmedNotAppliedCount: finalHandoff.confirmedNotApplied.length,
+          notIssuedCount: finalHandoff.notIssued.length,
+          unknownCount: finalHandoff.unknown.length,
+        });
 
         if (this.host.onExecutionReadyForEvaluation !== undefined) {
           return await this.host.onExecutionReadyForEvaluation(structuredClone(finalHandoff));
@@ -312,13 +390,33 @@ export class ExecutionRunner {
         return buildTaskViewFromEvents(latestEvents.value, gateRes.value);
       }
 
-      // 6. Handle STOPPED outcome
+      // 6. Handle STOPPED outcome (sanitize any untrusted adapter error messages!)
+      const safeStopError =
+        this.host.auditLogger?.sanitizeError(execResult.error) ?? execResult.error;
       if (execResult.storeUncertain) {
+        this.host.auditLogger?.emit({
+          event: "EXECUTION_STOPPED",
+          taskId,
+          worldId: canonicalWorldId,
+          executionId,
+          planHash: immutablePlan.hash,
+          phase: runtimeContext.currentPhase,
+          budgetKind: "EXECUTION",
+          elapsedMs: runtimeContext.budget.elapsedMs(),
+          remainingBudgetMs: runtimeContext.budget.remainingMs(),
+          outcome: "FAILED",
+          errorCode: safeStopError.code,
+          reason: safeStopError.message,
+          confirmedAppliedCount: execResult.ledger.confirmedApplied.length,
+          confirmedNotAppliedCount: execResult.ledger.confirmedNotApplied.length,
+          notIssuedCount: execResult.ledger.notIssued.length,
+          unknownCount: execResult.ledger.unknown.length,
+        });
         // Store failed / STORE_UNCERTAIN: NEVER claim durable terminal summary or success!
-        return err(execResult.error);
+        return err(safeStopError);
       }
 
-      const summaryCandidate: ExecutionSummary =
+      const rawSummaryCandidate: ExecutionSummary =
         execResult.summary ??
         ({
           taskId,
@@ -334,19 +432,47 @@ export class ExecutionRunner {
           errors: [...execResult.ledger.errors],
         } satisfies ExecutionSummary);
 
+      const summaryCandidate: ExecutionSummary = {
+        ...rawSummaryCandidate,
+        errors: rawSummaryCandidate.errors.map((e) => this.host.auditLogger?.sanitizeError(e) ?? e),
+      };
+
       const persisted = await this.persistTerminalOutcome({
         journal,
         taskId,
         executionId,
         desiredStatus: execResult.terminalStatus,
         summary: summaryCandidate,
-        error: execResult.error,
+        error: safeStopError,
       });
       if (!persisted.ok) {
         return persisted;
       }
 
       runtimeContext.currentPhase = persisted.value.status;
+      this.host.auditLogger?.emit({
+        event: "EXECUTION_STOPPED",
+        taskId,
+        worldId: canonicalWorldId,
+        executionId,
+        planHash: immutablePlan.hash,
+        phase: persisted.value.status,
+        budgetKind: "EXECUTION",
+        elapsedMs: runtimeContext.budget.elapsedMs(),
+        remainingBudgetMs: runtimeContext.budget.remainingMs(),
+        outcome:
+          persisted.value.status === "PARTIAL"
+            ? "PARTIAL"
+            : persisted.value.status === "CANCELLED"
+              ? "CANCELLED"
+              : "FAILED",
+        errorCode: safeStopError.code,
+        reason: safeStopError.message,
+        confirmedAppliedCount: persisted.value.confirmedApplied.length,
+        confirmedNotAppliedCount: persisted.value.confirmedNotApplied.length,
+        notIssuedCount: persisted.value.notIssued.length,
+        unknownCount: persisted.value.unknown.length,
+      });
       return ok(persisted.value);
     } finally {
       runtimeContext.dispose();

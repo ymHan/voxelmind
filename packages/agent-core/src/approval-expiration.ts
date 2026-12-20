@@ -9,6 +9,7 @@ import {
   type Result,
 } from "@voxelmind/shared";
 import { type MonotonicWallClock, type TimerHandle, type TimerScheduler } from "./clock.js";
+import { type TaskAuditLogger } from "./observability.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { extractTaskSummaryFromEvents, type TaskJournalSummary } from "./task-view.js";
 
@@ -45,6 +46,7 @@ export type ExpirationCheckOutcome = Readonly<{
 export interface ApprovalExpirationHost {
   readonly clock: MonotonicWallClock;
   readonly scheduler: TimerScheduler;
+  readonly auditLogger?: TaskAuditLogger;
   getWorldRuntime(canonicalWorldId: string): Result<
     Readonly<{
       canonicalWorldId: string;
@@ -346,6 +348,18 @@ export class ApprovalExpirationManager {
       }
 
       this.cancelTaskTimer(params.taskId);
+      this.host.auditLogger?.emit({
+        event: "APPROVAL_EXPIRED",
+        taskId: params.taskId,
+        worldId: summary.worldId,
+        ...(summary.planHash !== undefined ? { planHash: summary.planHash } : {}),
+        fromPhase: "AWAITING_APPROVAL",
+        toPhase: "EXPIRED",
+        phase: "EXPIRED",
+        outcome: "EXPIRED",
+        errorCode: code,
+        reason: message,
+      });
       const updatedRead = await params.journal.read(params.taskId);
       if (!updatedRead.ok) {
         return updatedRead;

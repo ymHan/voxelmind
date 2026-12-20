@@ -194,6 +194,15 @@ export function createExecutionSyncGate(input: CreateExecutionSyncGateInput): Ex
     },
 
     checkCurrentPolicySync(): Result<true> {
+      if (
+        runtimeContext.policyUpdatedVersion !== undefined &&
+        runtimeContext.policyUpdatedVersion !== plan.policyVersion
+      ) {
+        return errFrom(
+          "POLICY_CHANGED",
+          `Policy version updated synchronously ("${plan.policyVersion}" -> "${runtimeContext.policyUpdatedVersion}")`,
+        );
+      }
       const res = checkPlanAgainstCurrentPolicySync(
         plan,
         runtimeContext.canonicalWorldId,

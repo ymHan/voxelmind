@@ -539,6 +539,8 @@ releaseQuarantine은 현재 격리 원인 전체에 해당하는 종결 증거�
 > **M2 06/12 승인·실행 시작 계약 반영 메모 (2026-12-20)**: `TaskService`·`JournalPort.startExecution()`·`Approval` 공개 계약을 불변으로 유지한 채, `@voxelmind/shared`에 신뢰된 사용자 확인 경계 계약(`UserConfirmationProof`, `IssueApprovalInput`, `IssuedApprovalResult`, `computePlanPreviewDigest`, `reassembleBuildPlanFromPages`, IPC `task.approve`/`task.execute`)을, `@voxelmind/build-engine`에 실행 직전 독립 재검증 계약(`revalidateStoredBuildPlan`)을 추가했다. 상세 검증은 [M2_APPROVAL_EXECUTION_VERIFICATION.md](M2_APPROVAL_EXECUTION_VERIFICATION.md)에 기록한다.
 >
 > **M2 07/12 순차 블록 실행 경계 반영 메모 (2026-12-20)**: `WorldPort.apply`, `WriteDispatch`, `WriteReceipt`, `WriteIntentJournalPayload`, `WriteResultJournalPayload` 공개 계약을 불변으로 유지한 채, `@voxelmind/build-engine`에 순차 실행기(`executeSequentialBuildPlan`), 비직렬화 단일 사용 허가(`SingleUseWritePermit`), 동기 `ExecutionSyncGate`/`createOperationWriteDispatch`, 4분류 결과 처리(`classifyWriteOutcome`/`persistWriteResult`), `EvaluationHandoffPayload`를 추가하고, `@voxelmind/agent-core`에 `ExecutionOwnershipGrant`·`ExecutionRuntimeContext`·`ExecutionRunner`를 연결했다. 상세 검증은 [M2_SEQUENTIAL_EXECUTION_VERIFICATION.md](M2_SEQUENTIAL_EXECUTION_VERIFICATION.md)에 기록한다.
+>
+> **M2 08/12 취소·예산·정책 감시·추적 로그 반영 메모 (2026-12-20)**: 기존 `TaskService`·`JournalPort`·`WorldPort` 공개 계약을 불변으로 유지한 채, `@voxelmind/agent-core`에 30초/10초 읽기 전용 사후 대조 예산(`ReconciliationBudgetContext`, `createReconciliationBudgetContext`), `ExecutionBudgetContext.elapsedMs()`/`snapshot()`, 제품 런타임 정책 감시(`WorldPolicyCoordinator`, `AgentCoreService.updateWorldPolicy()`), NFR-07 구조화 감사 로그 및 비밀정보 마스킹(`TaskAuditLogger`, `createSecretRedactor`)을 추가했다. 상세 검증은 [M2_CANCELLATION_BUDGET_VERIFICATION.md](M2_CANCELLATION_BUDGET_VERIFICATION.md)에 기록한다.
 
 ## 7. 계약 검증
 

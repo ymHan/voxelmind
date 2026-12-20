@@ -10,6 +10,7 @@ import {
   type MonotonicWallClock,
   type PolicyResolver,
   type ServiceStartReport,
+  type TaskAuditSink,
   type TimerScheduler,
   type TrustedWorldConfig,
   type UserConfirmationVerifier,
@@ -69,6 +70,8 @@ export type LocalTaskServiceOptions = Readonly<{
   onRevalidationSucceeded?: ExecutionHandoffHook;
   onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  onAuditLog?: TaskAuditSink;
+  secretValuesToRedact?: readonly string[];
   closureProofVerifier?: ClosureProofVerifier;
   observationProvenanceVerifier?: ObservationProvenanceVerifier;
   storageIo?: StorageIo;
@@ -204,6 +207,11 @@ export class LocalTaskServiceHost {
           }
         : undefined;
 
+    // Pre-generate fresh 32-byte CSPRNG session token so its literal value is registered in
+    // secret redaction BEFORE any service operations run (file is still written ONLY after core.start()).
+    const { rawToken, manager: tokenManager } = createSessionToken();
+    const secretsToRedact = [rawToken, ...(this.options.secretValuesToRedact ?? [])];
+
     const core = new AgentCoreService({
       dataDir: path.resolve(this.options.dataDir),
       principalId: this.principalId,
@@ -274,6 +282,8 @@ export class LocalTaskServiceHost {
       ...(this.options.onExecutionTrace !== undefined
         ? { onExecutionTrace: this.options.onExecutionTrace }
         : {}),
+      ...(this.options.onAuditLog !== undefined ? { onAuditLog: this.options.onAuditLog } : {}),
+      secretValuesToRedact: secretsToRedact,
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       onOwnershipLost: (event) => {
         if (this.options.onEmergencyShutdown !== undefined) {
@@ -294,8 +304,7 @@ export class LocalTaskServiceHost {
       return coreStartRes;
     }
 
-    // Issue fresh 32-byte CSPRNG session token (invalidating any previous service's token)
-    const { rawToken, manager: tokenManager } = createSessionToken();
+    // Write pre-generated 32-byte CSPRNG session token atomically (0600) after core is READY
     const tokenWriteRes = writeSessionTokenFileAtomic(runtimePaths.tokenPath, rawToken);
     if (!tokenWriteRes.ok) {
       await this.cleanupAfterStartFailure();

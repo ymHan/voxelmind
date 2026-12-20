@@ -36,7 +36,14 @@ import {
   type MonotonicWallClock,
   type TimerScheduler,
 } from "./clock.js";
+import {
+  createReconciliationBudgetContext,
+  type ReconciliationBudgetContext,
+  type ReconciliationBudgetReason,
+} from "./deadline.js";
 import { ExecutionStartCoordinator } from "./execution-start.js";
+import { TaskAuditLogger, type TaskAuditEvent } from "./observability.js";
+import { WorldPolicyCoordinator, type PolicyUpdateEvent } from "./policy-watch.js";
 import { TaskPreparationCoordinator } from "./prepare.js";
 import { type ExecutionBudgetContext, type ValidatedExecutionHandoff } from "./revalidation.js";
 import {
@@ -90,6 +97,8 @@ export class AgentCoreService implements TaskService {
   private startedAt: string;
   private readonly managedWorlds = new Map<string, ManagedWorldRuntime>();
   private readonly acquisitionOrder: string[] = [];
+  private readonly auditLogger: TaskAuditLogger;
+  private readonly policyCoordinator: WorldPolicyCoordinator;
   private readonly expiration: ApprovalExpirationManager;
   private readonly preparation: TaskPreparationCoordinator;
   private readonly approval: ApprovalCoordinator;
@@ -106,15 +115,32 @@ export class AgentCoreService implements TaskService {
     this.now = () => this.clock.nowIso();
     this.startedAt = this.now();
 
+    this.auditLogger = new TaskAuditLogger({
+      nowIso: this.now,
+      ...(config.onAuditLog !== undefined ? { sink: config.onAuditLog } : {}),
+      ...(config.secretValuesToRedact !== undefined
+        ? { secretValuesToRedact: config.secretValuesToRedact }
+        : {}),
+    });
+
+    this.policyCoordinator = new WorldPolicyCoordinator({
+      registry: this.registry,
+      ...(config.policyProvider !== undefined ? { fallbackProvider: config.policyProvider } : {}),
+      nowIso: this.now,
+    });
+
     this.expiration = new ApprovalExpirationManager({
       clock: this.clock,
       scheduler: this.scheduler,
+      auditLogger: this.auditLogger,
       getWorldRuntime: (canonicalWorldId) => this.resolveManagedRuntimeForTask(canonicalWorldId),
     });
 
     this.preparation = new TaskPreparationCoordinator({
       registry: this.registry,
       now: this.now,
+      scheduler: this.scheduler,
+      auditLogger: this.auditLogger,
       isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
       getWorldRuntimeForPreparation: (canonicalWorldId) =>
         this.resolveManagedRuntimeForTask(canonicalWorldId),
@@ -145,6 +171,7 @@ export class AgentCoreService implements TaskService {
       registry: this.registry,
       clock: this.clock,
       expiration: this.expiration,
+      auditLogger: this.auditLogger,
       isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
       getUserConfirmationVerifier: () => this.config.userConfirmationVerifier,
       locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
@@ -157,6 +184,7 @@ export class AgentCoreService implements TaskService {
       clock: this.clock,
       scheduler: this.scheduler,
       expiration: this.expiration,
+      auditLogger: this.auditLogger,
       ...(this.config.enableSequentialExecution !== undefined
         ? { enableSequentialExecution: this.config.enableSequentialExecution }
         : {}),
@@ -180,6 +208,21 @@ export class AgentCoreService implements TaskService {
         }
         return ok(statusRes.value.gate);
       },
+    });
+
+    // Synchronize trusted runtime policy updates directly into active execution runners
+    // and NFR-07 audit log inside the same synchronous turn as policy mutation!
+    this.policyCoordinator.subscribe((event) => {
+      this.executionStart.notifyPolicyUpdatedSync(event.canonicalWorldId, event.nextVersion);
+      this.auditLogger.emit({
+        event: "POLICY_UPDATED",
+        worldId: event.canonicalWorldId,
+        policyVersion: event.nextVersion,
+        ...(event.previousVersion !== undefined
+          ? { previousPolicyVersion: event.previousVersion }
+          : {}),
+        reason: "POLICY_CHANGED",
+      });
     });
   }
 
@@ -425,6 +468,68 @@ export class AgentCoreService implements TaskService {
     return this.executionStart.getExecutionBudget(taskId);
   }
 
+  /**
+   * Production trusted policy update boundary (M2 08).
+   * Validates the Policy, resolves the canonicalWorldId, atomically replaces the active
+   * trusted policy, and synchronously invalidates any active WriteDispatch on that world.
+   */
+  updateWorldPolicy(rawWorldId: string, nextPolicy: Policy): Result<PolicyUpdateEvent> {
+    return this.policyCoordinator.updatePolicy(rawWorldId, nextPolicy);
+  }
+
+  getCurrentPolicy(rawWorldId: string): Result<Policy> {
+    const resolved = this.registry.resolve(rawWorldId);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    return this.policyCoordinator.resolvePolicy(resolved.value.canonicalWorldId);
+  }
+
+  /**
+   * Creates a dedicated NFR-02 post-execution read-only reconciliation budget (30s total / 10s call)
+   * strictly isolated from the 120s execution budget for M2 09 reconciliation handoff.
+   */
+  createReconciliationBudget(
+    rawWorldId: string,
+    taskId: string,
+    reason: ReconciliationBudgetReason,
+    options?: Readonly<{ maxTotalMs?: number; maxCallMs?: number }>,
+  ): Result<ReconciliationBudgetContext> {
+    const resolved = this.registry.resolve(rawWorldId);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    const budgetRes = createReconciliationBudgetContext({
+      taskId,
+      worldId: resolved.value.canonicalWorldId,
+      reason,
+      clock: this.clock,
+      scheduler: this.scheduler,
+      ...(options?.maxTotalMs !== undefined ? { maxTotalMs: options.maxTotalMs } : {}),
+      ...(options?.maxCallMs !== undefined ? { maxCallMs: options.maxCallMs } : {}),
+    });
+    if (budgetRes.ok) {
+      this.auditLogger.emit({
+        event: "RECONCILIATION_BUDGET_CREATED",
+        taskId,
+        worldId: resolved.value.canonicalWorldId,
+        budgetKind: "RECONCILIATION",
+        elapsedMs: budgetRes.value.elapsedMs(),
+        remainingBudgetMs: budgetRes.value.remainingMs(),
+        reason,
+      });
+    }
+    return budgetRes;
+  }
+
+  getTaskAuditLog(taskId: string): readonly TaskAuditEvent[] {
+    return this.auditLogger.getTaskEvents(taskId);
+  }
+
+  getGlobalAuditLog(): readonly TaskAuditEvent[] {
+    return this.auditLogger.getGlobalEvents();
+  }
+
   async waitForPreparationIdle(taskId: string): Promise<void> {
     await this.preparation.waitForTaskIdle(taskId);
   }
@@ -450,6 +555,7 @@ export class AgentCoreService implements TaskService {
       await this.expiration.shutdown();
       await this.executionStart.shutdown();
       await this.preparation.shutdown();
+      this.policyCoordinator.clearListeners();
       const errors = await this.rollbackAcquiredWorlds();
       this.state = "STOPPED";
       if (errors.length > 0 && errors[0] !== undefined) {
@@ -568,13 +674,7 @@ export class AgentCoreService implements TaskService {
   }
 
   private resolvePolicy(canonicalWorldId: string): Result<Policy> {
-    if (this.config.policyProvider !== undefined) {
-      return this.config.policyProvider(canonicalWorldId);
-    }
-    return errFrom(
-      "UNSUPPORTED",
-      "No trusted Policy provider configured on AgentCoreService for task preparation",
-    );
+    return this.policyCoordinator.resolvePolicy(canonicalWorldId);
   }
 
   private resolveManagedRuntimeForTask(canonicalWorldId: string): Result<

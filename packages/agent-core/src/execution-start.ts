@@ -32,6 +32,7 @@ import {
   type ExecutionRuntimeContext,
 } from "./execution-context.js";
 import { ExecutionRunner, type EvaluationHandoffHook } from "./execution-runner.js";
+import { type TaskAuditLogger } from "./observability.js";
 import {
   createExecutionBudgetContext,
   runExecutionRevalidation,
@@ -55,6 +56,7 @@ export interface ExecutionStartHostContext {
   readonly clock: MonotonicWallClock;
   readonly scheduler: TimerScheduler;
   readonly expiration: ApprovalExpirationManager;
+  readonly auditLogger?: TaskAuditLogger;
   readonly enableSequentialExecution?: boolean;
   readonly onRevalidationSucceeded?: ExecutionHandoffHook;
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
@@ -106,6 +108,7 @@ export class ExecutionStartCoordinator {
       registry: host.registry,
       clock: host.clock,
       scheduler: host.scheduler,
+      ...(host.auditLogger !== undefined ? { auditLogger: host.auditLogger } : {}),
       ...(host.onExecutionReadyForEvaluation !== undefined
         ? { onExecutionReadyForEvaluation: host.onExecutionReadyForEvaluation }
         : {}),
@@ -161,6 +164,21 @@ export class ExecutionStartCoordinator {
     active.runtimeContext.currentPhase = "CANCELLING";
     active.runtimeContext.markCancelled();
     return true;
+  }
+
+  /**
+   * Synchronously propagates a trusted policy update to every active execution runner on the
+   * target canonical world inside the same event-loop turn as policy mutation.
+   */
+  notifyPolicyUpdatedSync(canonicalWorldId: string, nextVersion: string): number {
+    let notified = 0;
+    for (const active of this.activeByTaskId.values()) {
+      if (active.runtimeContext.canonicalWorldId === canonicalWorldId) {
+        active.runtimeContext.markPolicyUpdatedSync(nextVersion);
+        notified += 1;
+      }
+    }
+    return notified;
   }
 
   async waitForExecutionIdle(taskId: string): Promise<void> {
@@ -493,6 +511,20 @@ export class ExecutionStartCoordinator {
       clock: this.host.clock,
     });
     this.budgetByTaskId.set(taskId, budget);
+    this.host.auditLogger?.emit({
+      event: "EXECUTION_STARTED",
+      taskId,
+      worldId: canonicalWorldId,
+      executionId,
+      planHash: storedPlan.hash,
+      fromPhase: "AWAITING_APPROVAL",
+      toPhase: "REVALIDATING",
+      phase: "REVALIDATING",
+      policyVersion: preStartPolicy.version,
+      budgetKind: "EXECUTION",
+      elapsedMs: budget.elapsedMs(),
+      remainingBudgetMs: budget.remainingMs(),
+    });
 
     // Service-owned AbortController & shared ExecutionRuntimeContext across REVALIDATING -> EXECUTING
     const execAbortController = new AbortController();
@@ -541,11 +573,26 @@ export class ExecutionStartCoordinator {
       });
 
       if (!revalRes.ok) {
-        if (revalRes.error.code === "CANCELLED" || runtimeContext.cancelRequested) {
+        const safeRevalErr = this.host.auditLogger?.sanitizeError(revalRes.error) ?? revalRes.error;
+        if (safeRevalErr.code === "CANCELLED" || runtimeContext.cancelRequested) {
           const cancelledError = errFrom(
             "CANCELLED",
             "Execution cancelled during REVALIDATING with 0 world writes",
           ).error;
+          this.host.auditLogger?.emit({
+            event: "REVALIDATION_COMPLETED",
+            taskId,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: storedPlan.hash,
+            phase: "CANCELLED",
+            budgetKind: "EXECUTION",
+            elapsedMs: budget.elapsedMs(),
+            remainingBudgetMs: budget.remainingMs(),
+            outcome: "CANCELLED",
+            errorCode: "CANCELLED",
+            reason: cancelledError.message,
+          });
           await this.persistRevalidationTerminal({
             journal,
             taskId,
@@ -556,18 +603,32 @@ export class ExecutionStartCoordinator {
           return err(cancelledError);
         }
 
-        if (revalRes.error.code === "JOURNAL_ERROR") {
-          return revalRes;
+        if (safeRevalErr.code === "JOURNAL_ERROR") {
+          return err(safeRevalErr);
         }
 
+        this.host.auditLogger?.emit({
+          event: "REVALIDATION_COMPLETED",
+          taskId,
+          worldId: canonicalWorldId,
+          executionId,
+          planHash: storedPlan.hash,
+          phase: "FAILED",
+          budgetKind: "EXECUTION",
+          elapsedMs: budget.elapsedMs(),
+          remainingBudgetMs: budget.remainingMs(),
+          outcome: "FAILED",
+          errorCode: safeRevalErr.code,
+          reason: safeRevalErr.message,
+        });
         await this.persistRevalidationTerminal({
           journal,
           taskId,
           executionId,
           terminalPhase: "FAILED",
-          error: revalRes.error,
+          error: safeRevalErr,
         });
-        return revalRes;
+        return err(safeRevalErr);
       }
 
       // Check if explicit cancel() arrived right as revalidation completed
@@ -627,6 +688,19 @@ export class ExecutionStartCoordinator {
         revalidatedAt: this.host.clock.nowIso(),
       };
       this.handoffByTaskId.set(taskId, handoff);
+      this.host.auditLogger?.emit({
+        event: "REVALIDATION_COMPLETED",
+        taskId,
+        worldId: canonicalWorldId,
+        executionId,
+        planHash: storedPlan.hash,
+        phase: "REVALIDATING",
+        policyVersion: revalRes.value.policy.version,
+        budgetKind: "EXECUTION",
+        elapsedMs: budget.elapsedMs(),
+        remainingBudgetMs: budget.remainingMs(),
+        outcome: "SUCCESS",
+      });
 
       if (this.host.onRevalidationSucceeded !== undefined) {
         return await this.host.onRevalidationSucceeded(handoff);

@@ -125,3 +125,30 @@ export type {
   ExecutionTraceEvent,
   ExecutionTraceEventKind,
 } from "@voxelmind/build-engine";
+
+export {
+  NFR02_RECONCILIATION_MAX_CALL_MS,
+  NFR02_RECONCILIATION_MAX_TOTAL_MS,
+  createReconciliationBudgetContext,
+  raceWithMonotonicCallTimeout,
+  type BudgetKind,
+  type BudgetSnapshot,
+  type CreateReconciliationBudgetInput,
+  type ReconciliationBudgetContext,
+  type ReconciliationBudgetReason,
+} from "./deadline.js";
+
+export {
+  WorldPolicyCoordinator,
+  type PolicyUpdateEvent,
+  type PolicyUpdateListener,
+} from "./policy-watch.js";
+
+export {
+  TaskAuditLogger,
+  createSecretRedactor,
+  type SecretRedactor,
+  type TaskAuditEvent,
+  type TaskAuditEventKind,
+  type TaskAuditSink,
+} from "./observability.js";

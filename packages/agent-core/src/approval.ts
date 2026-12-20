@@ -31,6 +31,7 @@ import {
 } from "@voxelmind/shared";
 import { type ApprovalExpirationManager } from "./approval-expiration.js";
 import { type MonotonicWallClock } from "./clock.js";
+import { type TaskAuditLogger } from "./observability.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { extractTaskSummaryFromEvents, type TaskJournalSummary } from "./task-view.js";
 import { type WorldRegistry } from "./world-registry.js";
@@ -254,6 +255,7 @@ export interface ApprovalHostContext {
   readonly registry: WorldRegistry;
   readonly clock: MonotonicWallClock;
   readonly expiration: ApprovalExpirationManager;
+  readonly auditLogger?: TaskAuditLogger;
   isAcceptingWork(): boolean;
   getUserConfirmationVerifier(): UserConfirmationVerifier | undefined;
   locateTaskAcrossWorlds(taskId: string): Promise<
@@ -647,6 +649,16 @@ export class ApprovalCoordinator {
         "Approval deadline was reached during approval persistence",
       );
     }
+
+    this.host.auditLogger?.emit({
+      event: "APPROVAL_ISSUED",
+      taskId: input.taskId,
+      worldId: canonicalWorldId,
+      planHash: storedPlan.hash,
+      phase: "AWAITING_APPROVAL",
+      policyVersion: currentPolicy.version,
+      outcome: "SUCCESS",
+    });
 
     return ok({
       approvalId,

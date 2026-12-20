@@ -383,6 +383,7 @@ flowchart TD
 ### 08단계 — 취소 및 시간·예산 관리
 
 - **목적**: 단조 시계 기반 120초 실행 공통 예산, `min(10s, remaining)` 개별 호출 타임아웃, 실행·준비 중 취소(`CANCELLING → CANCELLED/PARTIAL`), 실행 중 정책 버전 변경(`POLICY_CHANGED`)을 완결한다.
+- **완료 증거 (2026-12-20)**: [M2_CANCELLATION_BUDGET_VERIFICATION.md](M2_CANCELLATION_BUDGET_VERIFICATION.md) `PASS` — `@voxelmind/agent-core` `deadline.ts`(30s/10s 읽기 전용 `ReconciliationBudgetContext` 및 `raceWithMonotonicCallTimeout`), `policy-watch.ts`(`WorldPolicyCoordinator`·`AgentCoreService.updateWorldPolicy()` 동기 직렬화), `observability.ts`(`TaskAuditLogger`·`SecretRedactor`), `apps/cli` UDS `session.token` 자동 마스킹·다중 CLI `BUSY`/취소·실제 `FileJournal` 전송 후 `TIMEOUT` `UNKNOWN` 재시작 격리 및 `AT-08`·`AT-11`·`NFR-02`·`NFR-07` 검증 완료(10개 패키지 71파일 346건 무캐시 2회 연속 통과).
 - **선행 조건**: 07단계 완료.
 - **구현 범위**: `MonotonicClock` 어댑터, 마감 직전/도달/초과 경계 처리, 취소·정책 갱신·`dispatch` 직렬화 통합, 사후 대조 10s/30s 별도 예산, 로그 추적성(`taskId`, `planHash`, `operationId`, 사용량, 비밀정보 제외).
 - **제외 범위**: 실제 LLM 요금 계산(M4).

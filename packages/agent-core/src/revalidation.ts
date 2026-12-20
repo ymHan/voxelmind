@@ -14,11 +14,8 @@ import {
   type WorldPort,
 } from "@voxelmind/shared";
 import { observeWorld } from "@voxelmind/world-engine";
-import {
-  createScopedCallSignalWithScheduler,
-  type MonotonicWallClock,
-  type TimerScheduler,
-} from "./clock.js";
+import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
+import { raceWithMonotonicCallTimeout, type BudgetSnapshot } from "./deadline.js";
 import { type ManagedWorldJournal } from "./service-bootstrap.js";
 import { type WorldRegistry } from "./world-registry.js";
 
@@ -38,9 +35,11 @@ export interface ExecutionBudgetContext {
   readonly maxExecutionMs: number;
   readonly maxCallMs: number;
   readonly deadlineMonoMs: number;
+  elapsedMs(): number;
   remainingMs(): number;
   nextCallTimeoutMs(): number;
   isExhausted(): boolean;
+  snapshot(): BudgetSnapshot;
 }
 
 export function createExecutionBudgetContext(params: {
@@ -55,9 +54,24 @@ export function createExecutionBudgetContext(params: {
   const startedMonoMs = params.clock.nowMonoMs();
   const deadlineMonoMs = startedMonoMs + maxExecutionMs;
 
+  const elapsedMs = (): number => Math.max(0, params.clock.nowMonoMs() - startedMonoMs);
   const remainingMs = (): number => Math.max(0, deadlineMonoMs - params.clock.nowMonoMs());
   const isExhausted = (): boolean => params.clock.nowMonoMs() >= deadlineMonoMs;
   const nextCallTimeoutMs = (): number => Math.min(maxCallMs, remainingMs());
+  const snapshot = (): BudgetSnapshot => ({
+    kind: "EXECUTION",
+    taskId: params.taskId,
+    executionId: params.executionId,
+    startedAtUtc: params.startedAtUtc,
+    startedMonoMs,
+    deadlineMonoMs,
+    maxTotalMs: maxExecutionMs,
+    maxCallMs,
+    elapsedMs: elapsedMs(),
+    remainingMs: remainingMs(),
+    nextCallTimeoutMs: nextCallTimeoutMs(),
+    exhausted: isExhausted(),
+  });
 
   return {
     taskId: params.taskId,
@@ -67,9 +81,11 @@ export function createExecutionBudgetContext(params: {
     maxExecutionMs,
     maxCallMs,
     deadlineMonoMs,
+    elapsedMs,
     remainingMs,
     nextCallTimeoutMs,
     isExhausted,
+    snapshot,
   };
 }
 
@@ -213,34 +229,29 @@ export async function runExecutionRevalidation(
     return errFrom("TIMEOUT", "No execution time budget remaining for REVALIDATING world read");
   }
 
-  const callSig = createScopedCallSignalWithScheduler(signal, callTimeoutMs, scheduler);
-  let obsRes: Result<Snapshot>;
-  try {
-    obsRes = await observeWorld({
-      world: worldPort,
-      worldId: canonicalWorldId,
-      region: plan.region,
-      policy: prePolicy,
-      signal: callSig.signal,
-    });
-  } catch {
-    obsRes = errFrom(
-      "WORLD_UNAVAILABLE",
-      "WorldPort threw an unexpected error during REVALIDATING",
-    );
-  } finally {
-    callSig.cleanup();
-  }
+  const obsRes: Result<Snapshot> = await raceWithMonotonicCallTimeout({
+    parentSignal: signal,
+    timeoutMs: callTimeoutMs,
+    scheduler,
+    invoke: (callSignal) =>
+      observeWorld({
+        world: worldPort,
+        worldId: canonicalWorldId,
+        region: plan.region,
+        policy: prePolicy,
+        signal: callSignal,
+      }),
+    timeoutMessage: "REVALIDATING world observation exceeded call timeout",
+    cancelledMessage: "Execution cancelled during REVALIDATING world observation",
+    throwMessage: "WorldPort threw an unexpected error during REVALIDATING",
+  });
 
   if (signal.aborted) {
     return errFrom("CANCELLED", "Execution cancelled during REVALIDATING world observation");
   }
 
   if (!obsRes.ok) {
-    const normalizedError: DomainError =
-      callSig.timedOut() && obsRes.error.code === "CANCELLED"
-        ? errFrom("TIMEOUT", "REVALIDATING world observation exceeded call timeout", true).error
-        : obsRes.error;
+    const normalizedError: DomainError = obsRes.error;
     return { ok: false, error: normalizedError };
   }
 
