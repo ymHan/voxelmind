@@ -350,9 +350,10 @@ flowchart TD
 - **완료 조건**: 준비 생명주기 전이·예산·취소·`BUSY` 테스트 통과, 쓰기 0회.
 - **관련 AT/NFR**: `AT-02`, `AT-08`, `AT-11`, `NFR-03`, `NFR-04`, `NFR-05`.
 
-### 06단계 — 승인 저장, 만료 및 원자적 실행 시작
+### 06단계 — 승인 저장, 만료 및 원자적 실행 시작 (완료)
 
 - **목적**: 신뢰된 앱 경계의 승인 영속 저장, 5분 승인 대기·발급 만료 구분(`APPROVAL_TIMEOUT` vs `APPROVAL_EXPIRED`), `execute`의 단일 영속 `startExecution` 커밋과 동시/재요청 직렬화를 구현한다.
+- **완료 증거 (2026-12-20)**: [M2_APPROVAL_EXECUTION_VERIFICATION.md](M2_APPROVAL_EXECUTION_VERIFICATION.md) `PASS` — `@voxelmind/shared` 승인 확인·페이지 재조립·IPC `task.approve`/`task.execute`, `@voxelmind/build-engine` `revalidateStoredBuildPlan()`, `@voxelmind/agent-core` 신뢰 승인 경계(Fail-Closed)·5분 단조/벽시계 만료·원자적 `execute()`·동시 2/10/50 멱등성·`NFR-02` 실행 예산 시작·전체 영역 `REVALIDATING`·`ValidatedExecutionHandoff`, `apps/cli` UDS IPC 통합·`FileJournal` `EIO`/`fsync` 장애·자식 프로세스 `SIGKILL` 복구 및 `AT-03`·`AT-09` 검증 완료(쓰기 0회, 10개 패키지 58파일 302건 2회 반복 통과).
 - **선행 조건**: 05단계 완료.
 - **구현 범위**: 추측 불가능한 `approvalId` 발급(CSPRNG), 주체·계획·세계·영역·스냅샷·정책 버전 결합 검사, 만료 타이머와 취소·`execute` 간 revision 직렬화, `REVALIDATING` 진입 및 스냅샷·정책 재검증.
 - **제외 범위**: 실제 블록 쓰기 루프(07단계).

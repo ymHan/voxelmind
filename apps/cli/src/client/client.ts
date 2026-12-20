@@ -5,20 +5,21 @@ import {
   IPC_PROTOCOL_VERSION,
   errFrom,
   ok,
+  reassembleBuildPlanFromPages,
   validateCancelTaskResult,
   validateIpcAuthenticateResult,
   validateIpcPingResult,
   validateIpcResponseEnvelope,
   validateIpcServiceStatusResult,
   validateIpcSessionCloseResult,
+  validateIpcTaskApproveResult,
+  validateIpcTaskExecuteResult,
   validateIpcTaskGetPlanPageResult,
   validateIpcTaskGetResult,
   validateIpcWorldStatusResult,
   validateTaskReceipt,
-  verifyBuildPlanIntegrity,
-  type BuildPlan,
   type CancelTaskResult,
-  type Cell,
+  type ExecutionSummary,
   type IpcAuthenticateResult,
   type IpcMethod,
   type IpcPingResult,
@@ -29,8 +30,11 @@ import {
   type IpcTaskGetPlanPageResult,
   type IpcTaskGetResult,
   type IpcWorldStatusResult,
-  type Operation,
+  type IssueApprovalInput,
+  type IssuedApprovalResult,
+  type OperationsPlanPage,
   type Result,
+  type TargetPlanPage,
   type TaskReceipt,
   type TaskRequest,
   type TaskView,
@@ -211,14 +215,45 @@ export class LocalServiceIpcClient {
     if (!rawRes.ok) {
       return rawRes;
     }
-    const { taskView, planInline, planPreview } = rawRes.value;
+    return this.materializeTaskGetResult(rawRes.value);
+  }
+
+  async approveTask(input: IssueApprovalInput): Promise<Result<IssuedApprovalResult>> {
+    return this.sendTypedRequest(
+      "task.approve",
+      input as unknown as Readonly<Record<string, unknown>>,
+      validateIpcTaskApproveResult,
+    );
+  }
+
+  async executeTask(
+    taskId: string,
+    approvalId: string,
+  ): Promise<Result<ExecutionSummary | TaskView>> {
+    const res = await this.sendTypedRequest(
+      "task.execute",
+      { taskId, approvalId },
+      validateIpcTaskExecuteResult,
+    );
+    if (!res.ok) {
+      return res;
+    }
+    if (res.value.kind === "SUMMARY") {
+      return ok(res.value.summary);
+    }
+    return this.materializeTaskGetResult(res.value.taskGet);
+  }
+
+  private async materializeTaskGetResult(raw: IpcTaskGetResult): Promise<Result<TaskView>> {
+    const { taskView, planInline, planPreview } = raw;
     if (planInline || planPreview === undefined) {
       return ok(taskView);
     }
 
-    const target: Cell[] = [];
+    const targetPages: TargetPlanPage[] = [];
     let targetOffset = 0;
-    while (target.length < planPreview.totalTargetCells) {
+    let targetItemsFetched = 0;
+    while (targetItemsFetched < planPreview.totalTargetCells) {
       const pageRes = await this.getPlanPage({
         taskId: planPreview.taskId,
         planHash: planPreview.planHash,
@@ -230,16 +265,8 @@ export class LocalServiceIpcClient {
       if (!pageRes.ok) {
         return pageRes;
       }
-      if (
-        pageRes.value.section !== "target" ||
-        pageRes.value.taskId !== planPreview.taskId ||
-        pageRes.value.planHash !== planPreview.planHash ||
-        pageRes.value.revision !== planPreview.revision
-      ) {
-        return errFrom(
-          "STALE_PLAN",
-          "Plan target page metadata did not match expected taskId/planHash/revision",
-        );
+      if (pageRes.value.section !== "target") {
+        return errFrom("STALE_PLAN", "Received non-target page when fetching target section");
       }
       if (pageRes.value.items.length === 0) {
         return errFrom(
@@ -247,16 +274,18 @@ export class LocalServiceIpcClient {
           "Received empty target page before reaching totalTargetCells",
         );
       }
-      target.push(...pageRes.value.items);
+      targetPages.push(pageRes.value);
+      targetItemsFetched += pageRes.value.items.length;
       if (pageRes.value.nextOffset === null) {
         break;
       }
       targetOffset = pageRes.value.nextOffset;
     }
 
-    const operations: Operation[] = [];
+    const operationPages: OperationsPlanPage[] = [];
     let opsOffset = 0;
-    while (operations.length < planPreview.totalOperations) {
+    let opsItemsFetched = 0;
+    while (opsItemsFetched < planPreview.totalOperations) {
       const pageRes = await this.getPlanPage({
         taskId: planPreview.taskId,
         planHash: planPreview.planHash,
@@ -268,15 +297,10 @@ export class LocalServiceIpcClient {
       if (!pageRes.ok) {
         return pageRes;
       }
-      if (
-        pageRes.value.section !== "operations" ||
-        pageRes.value.taskId !== planPreview.taskId ||
-        pageRes.value.planHash !== planPreview.planHash ||
-        pageRes.value.revision !== planPreview.revision
-      ) {
+      if (pageRes.value.section !== "operations") {
         return errFrom(
           "STALE_PLAN",
-          "Plan operations page metadata did not match expected taskId/planHash/revision",
+          "Received non-operations page when fetching operations section",
         );
       }
       if (pageRes.value.items.length === 0) {
@@ -285,45 +309,22 @@ export class LocalServiceIpcClient {
           "Received empty operations page before reaching totalOperations",
         );
       }
-      operations.push(...pageRes.value.items);
+      operationPages.push(pageRes.value);
+      opsItemsFetched += pageRes.value.items.length;
       if (pageRes.value.nextOffset === null) {
         break;
       }
       opsOffset = pageRes.value.nextOffset;
     }
 
-    if (
-      target.length !== planPreview.totalTargetCells ||
-      operations.length !== planPreview.totalOperations
-    ) {
-      return errFrom("JOURNAL_ERROR", "Reassembled BuildPlan cell/operation count mismatch");
-    }
-
-    const reassembledPlan: BuildPlan = {
-      schemaVersion: planPreview.schemaVersion,
-      kind: planPreview.kind,
-      taskId: planPreview.taskId,
-      ...(planPreview.sourceTaskId !== undefined ? { sourceTaskId: planPreview.sourceTaskId } : {}),
-      worldId: planPreview.worldId,
-      region: planPreview.region,
-      snapshotHash: planPreview.snapshotHash,
-      policyVersion: planPreview.policyVersion,
-      target,
-      operations,
-      hash: planPreview.planHash,
-    };
-
-    const integrity = verifyBuildPlanIntegrity(reassembledPlan);
-    if (!integrity.ok) {
-      return errFrom(
-        "STALE_PLAN",
-        `Reassembled BuildPlan failed integrity verification: ${integrity.error.message}`,
-      );
+    const planRes = reassembleBuildPlanFromPages(planPreview, targetPages, operationPages);
+    if (!planRes.ok) {
+      return planRes;
     }
 
     return ok({
       ...taskView,
-      plan: reassembledPlan,
+      plan: planRes.value,
     });
   }
 

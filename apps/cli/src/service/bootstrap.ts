@@ -3,10 +3,14 @@ import path from "node:path";
 import {
   AgentCoreService,
   WorldRegistry,
+  type ExecutionHandoffHook,
   type ManagedWorldBootstrapRecord,
+  type MonotonicWallClock,
   type PolicyResolver,
   type ServiceStartReport,
+  type TimerScheduler,
   type TrustedWorldConfig,
+  type UserConfirmationVerifier,
   type WorldPortResolver,
 } from "@voxelmind/agent-core";
 import {
@@ -53,6 +57,10 @@ export type LocalTaskServiceOptions = Readonly<{
   worldPortResolver?: WorldPortResolver;
   llmPort?: LlmPort;
   policyProvider?: PolicyResolver;
+  userConfirmationVerifier?: UserConfirmationVerifier;
+  clock?: MonotonicWallClock;
+  timerScheduler?: TimerScheduler;
+  onRevalidationSucceeded?: ExecutionHandoffHook;
   maxMessageBytes?: number;
   maxConnections?: number;
   idleTimeoutMs?: number;
@@ -175,6 +183,15 @@ export class LocalTaskServiceHost {
     const storageIo = createNodeStorageIo();
     const worldLockPort = new LinuxFlockWorldLockPort(this.options.worldLockOptions);
 
+    const clockOpt = this.options.clock;
+    const journalClock =
+      clockOpt !== undefined
+        ? {
+            now: () => clockOpt.nowIso(),
+            nowMs: () => clockOpt.nowWallMs(),
+          }
+        : undefined;
+
     const core = new AgentCoreService({
       dataDir: path.resolve(this.options.dataDir),
       principalId: this.principalId,
@@ -196,6 +213,7 @@ export class LocalTaskServiceHost {
           canonicalWorldId: input.canonicalWorldId,
           ownership: input.ownership,
           onOwnershipLost: input.onOwnershipLost,
+          ...(journalClock !== undefined ? { clock: journalClock } : {}),
         });
         return ok(journal);
       },
@@ -204,6 +222,7 @@ export class LocalTaskServiceHost {
         return recoverWorldOnRestart({
           journal: journal as FileJournal,
           worldId,
+          ...(journalClock !== undefined ? { clock: journalClock } : {}),
         });
       },
       ...(this.options.worldPort !== undefined ? { worldPort: this.options.worldPort } : {}),
@@ -213,6 +232,16 @@ export class LocalTaskServiceHost {
       ...(this.options.llmPort !== undefined ? { llmPort: this.options.llmPort } : {}),
       ...(this.options.policyProvider !== undefined
         ? { policyProvider: this.options.policyProvider }
+        : {}),
+      ...(this.options.userConfirmationVerifier !== undefined
+        ? { userConfirmationVerifier: this.options.userConfirmationVerifier }
+        : {}),
+      ...(this.options.clock !== undefined ? { clock: this.options.clock } : {}),
+      ...(this.options.timerScheduler !== undefined
+        ? { timerScheduler: this.options.timerScheduler }
+        : {}),
+      ...(this.options.onRevalidationSucceeded !== undefined
+        ? { onRevalidationSucceeded: this.options.onRevalidationSucceeded }
         : {}),
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       onOwnershipLost: (event) => {
@@ -252,6 +281,8 @@ export class LocalTaskServiceHost {
         getWorldStatus: (worldId) => core.getWorldStatus(worldId),
         prepareTask: (request, requestId, signal) => core.prepare(request, requestId, signal),
         getTask: (taskId) => core.get(taskId),
+        approveTask: (input) => core.issueApproval(input),
+        executeTask: (taskId, approvalId, signal) => core.execute(taskId, approvalId, signal),
         cancelTask: (taskId) => core.cancel(taskId),
       },
       ...(this.options.maxMessageBytes !== undefined

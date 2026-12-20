@@ -10,6 +10,7 @@ import {
   ok,
   validateIpcRequestEnvelope,
   type CancelTaskResult,
+  type ExecutionSummary,
   type IpcAuthenticateResult,
   type IpcPingResult,
   type IpcPlanPageSection,
@@ -17,9 +18,13 @@ import {
   type IpcRequestEnvelope,
   type IpcServiceStatusResult,
   type IpcSessionCloseResult,
+  type IpcTaskApprovePayload,
+  type IpcTaskExecuteResult,
   type IpcTaskGetPlanPageResult,
   type IpcTaskGetResult,
   type IpcWorldStatusResult,
+  type IssueApprovalInput,
+  type IssuedApprovalResult,
   type Result,
   type TaskReceipt,
   type TaskRequest,
@@ -43,6 +48,12 @@ export interface IpcServiceHandler {
     signal: AbortSignal,
   ): Promise<Result<TaskReceipt>>;
   getTask?(taskId: string): Promise<Result<TaskView>>;
+  approveTask?(input: IssueApprovalInput): Promise<Result<IssuedApprovalResult>>;
+  executeTask?(
+    taskId: string,
+    approvalId: string,
+    signal: AbortSignal,
+  ): Promise<Result<ExecutionSummary | TaskView>>;
   cancelTask?(taskId: string): Promise<Result<CancelTaskResult>>;
 }
 
@@ -451,6 +462,46 @@ export class UdsIpcServer {
           offset,
           limit,
         });
+      }
+      case "task.approve": {
+        if (this.handler.approveTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.approve is not enabled on this service");
+        }
+        const approveInput = req.payload as unknown as IpcTaskApprovePayload;
+        return this.handler.approveTask(approveInput);
+      }
+      case "task.execute": {
+        if (this.handler.executeTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.execute is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        const approvalId = String(req.payload["approvalId"] ?? "");
+        const preCommitController = new AbortController();
+        const execRes = await this.handler.executeTask(
+          taskId,
+          approvalId,
+          preCommitController.signal,
+        );
+        if (!execRes.ok) {
+          return execRes;
+        }
+        const val = execRes.value;
+        if ("phase" in val) {
+          const getRes = this.formatTaskGetResult(req.requestId, val);
+          if (!getRes.ok) {
+            return getRes;
+          }
+          const wrapped: IpcTaskExecuteResult = {
+            kind: "TASK_VIEW",
+            taskGet: getRes.value,
+          };
+          return ok(wrapped);
+        }
+        const wrapped: IpcTaskExecuteResult = {
+          kind: "SUMMARY",
+          summary: val,
+        };
+        return ok(wrapped);
       }
       case "task.cancel": {
         if (this.handler.cancelTask === undefined) {

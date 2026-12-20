@@ -9,6 +9,9 @@ import {
   type WorldOwnershipLease,
   type WorldPort,
 } from "@voxelmind/shared";
+import { type UserConfirmationVerifier } from "./approval.js";
+import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
+import { type ExecutionHandoffHook } from "./execution-start.js";
 import { type WorldRegistry } from "./world-registry.js";
 
 export type ManagedJournalHealthStatus =
@@ -82,6 +85,22 @@ export type AgentCoreServiceConfig = Readonly<{
   worldPortResolver?: WorldPortResolver;
   llmPort?: LlmPort;
   policyProvider?: PolicyResolver;
+  /**
+   * Optional trusted user confirmation boundary verifier (M2 06).
+   * Never defaults to an auto-approving implementation; omitting it causes issueApproval()
+   * to fail closed with FORBIDDEN.
+   */
+  userConfirmationVerifier?: UserConfirmationVerifier;
+  /**
+   * Optional monotonic + wall clock and timer scheduler for deterministic expiration and
+   * execution budget testing without real wall-clock sleeps.
+   */
+  clock?: MonotonicWallClock;
+  timerScheduler?: TimerScheduler;
+  /**
+   * Optional M2 07 execution handoff hook invoked strictly after REVALIDATING succeeds.
+   */
+  onRevalidationSucceeded?: ExecutionHandoffHook;
   now?: () => string;
   onOwnershipLost?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
 }>;

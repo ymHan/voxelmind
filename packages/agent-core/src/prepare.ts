@@ -60,6 +60,15 @@ export interface PreparationHostContext {
   getLlmPort(): Result<LlmPort>;
   getPolicy(canonicalWorldId: string): Result<Policy>;
   inspectWorldGate(canonicalWorldId: string): Promise<Result<WorldGate>>;
+  onEnteredAwaitingApproval?(params: Readonly<{ taskId: string; canonicalWorldId: string }>): void;
+  onCheckExpirationBeforeRead?(
+    params: Readonly<{
+      taskId: string;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+    }>,
+  ): Promise<void>;
+  onTaskCancelling?(taskId: string): boolean;
 }
 
 interface KnownRegistrationEntry {
@@ -328,14 +337,27 @@ export class TaskPreparationCoordinator {
     if (!foundRes.ok) {
       return foundRes;
     }
-    const { canonicalWorldId, events } = foundRes.value;
+    const { canonicalWorldId, journal, verifyLockHeld } = foundRes.value;
+    let events = foundRes.value.events;
 
-    const summaryRes = extractTaskSummaryFromEvents(events);
-    if (!summaryRes.ok) {
-      return summaryRes;
+    const initialSummaryRes = extractTaskSummaryFromEvents(events);
+    if (!initialSummaryRes.ok) {
+      return initialSummaryRes;
     }
-    if (summaryRes.value.principalId !== principalId) {
+    if (initialSummaryRes.value.principalId !== principalId) {
       return errFrom("FORBIDDEN", `Principal "${principalId}" is not authorized to read this task`);
+    }
+
+    if (
+      initialSummaryRes.value.phase === "AWAITING_APPROVAL" &&
+      this.host.onCheckExpirationBeforeRead !== undefined &&
+      journal.getHealth().status === "READY"
+    ) {
+      await this.host.onCheckExpirationBeforeRead({ taskId, journal, verifyLockHeld });
+      const refreshed = await journal.read(taskId);
+      if (refreshed.ok) {
+        events = refreshed.value;
+      }
     }
 
     const gateRes = await this.host.inspectWorldGate(canonicalWorldId);
@@ -358,7 +380,7 @@ export class TaskPreparationCoordinator {
     if (!foundRes.ok) {
       return foundRes;
     }
-    const { journal } = foundRes.value;
+    const { journal, verifyLockHeld } = foundRes.value;
 
     // Retry on REVISION_CONFLICT against authoritative journal state so concurrent
     // cancel() and background pipeline transitions resolve strictly via journal revision.
@@ -381,20 +403,36 @@ export class TaskPreparationCoordinator {
         );
       }
 
+      if (
+        summary.phase === "AWAITING_APPROVAL" &&
+        this.host.onCheckExpirationBeforeRead !== undefined &&
+        journal.getHealth().status === "READY"
+      ) {
+        await this.host.onCheckExpirationBeforeRead({ taskId, journal, verifyLockHeld });
+        const afterExpRead = await journal.read(taskId);
+        if (afterExpRead.ok) {
+          const afterExpSum = extractTaskSummaryFromEvents(afterExpRead.value);
+          if (afterExpSum.ok && isTerminalTaskPhase(afterExpSum.value.phase)) {
+            return ok({ accepted: false });
+          }
+        }
+      }
+
       if (isTerminalTaskPhase(summary.phase)) {
         return ok({ accepted: false });
       }
 
       if (summary.phase === "CANCELLING") {
-        this.registry.abortTask(taskId);
-        // If no background runner is active (e.g. already paused in AWAITING_APPROVAL), finalize now
-        if (this.registry.getActive(taskId) === undefined) {
+        const hadPrepRunner = this.registry.abortTask(taskId);
+        const hadExecRunner = this.host.onTaskCancelling?.(taskId) ?? false;
+        // If no background runner is active (e.g. already paused in AWAITING_APPROVAL/REVALIDATING), finalize now
+        if (!hadPrepRunner && !hadExecRunner) {
           await this.finalizeCancellingToCancelled(journal, taskId);
         }
         return ok({ accepted: true });
       }
 
-      // Non-terminal phase (CREATED/OBSERVING/PLANNING/VALIDATING/AWAITING_APPROVAL):
+      // Non-terminal phase (CREATED..REVALIDATING):
       // Persist CANCELLING transition BEFORE returning accepted: true
       const appendRes = await journal.append(taskId, summary.revision, {
         schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
@@ -421,10 +459,11 @@ export class TaskPreparationCoordinator {
         return appendRes;
       }
 
-      // Durably in CANCELLING -> abort any active in-flight preparation operations
-      const hadActiveRunner = this.registry.abortTask(taskId);
-      if (!hadActiveRunner) {
-        // No background runner (e.g. task was already in AWAITING_APPROVAL): finalize immediately
+      // Durably in CANCELLING -> cancel any approval timer & abort any active in-flight runners
+      const hadActivePrep = this.registry.abortTask(taskId);
+      const hadActiveExec = this.host.onTaskCancelling?.(taskId) ?? false;
+      if (!hadActivePrep && !hadActiveExec) {
+        // No background runner (e.g. already in AWAITING_APPROVAL or post-revalidation REVALIDATING): finalize immediately
         await this.finalizeCancellingToCancelled(journal, taskId);
       }
       return ok({ accepted: true });
@@ -471,11 +510,12 @@ export class TaskPreparationCoordinator {
     return ok(true);
   }
 
-  private async locateTaskAcrossWorlds(taskId: string): Promise<
+  async locateTaskAcrossWorlds(taskId: string): Promise<
     Result<
       Readonly<{
         canonicalWorldId: string;
         journal: ManagedWorldJournal;
+        verifyLockHeld: () => Result<true>;
         events: readonly import("@voxelmind/shared").JournalEvent[];
       }>
     >
@@ -489,6 +529,7 @@ export class TaskPreparationCoordinator {
           return ok({
             canonicalWorldId: cachedWorldId,
             journal: rtRes.value.journal,
+            verifyLockHeld: rtRes.value.verifyLockHeld,
             events: readRes.value,
           });
         }
@@ -506,6 +547,7 @@ export class TaskPreparationCoordinator {
         return ok({
           canonicalWorldId: rt.canonicalWorldId,
           journal: rt.journal,
+          verifyLockHeld: rt.verifyLockHeld,
           events: readRes.value,
         });
       }
@@ -1016,7 +1058,10 @@ export class TaskPreparationCoordinator {
       return;
     }
 
-    await transitionTo("AWAITING_APPROVAL");
+    const enteredAwaiting = await transitionTo("AWAITING_APPROVAL");
+    if (enteredAwaiting && this.host.onEnteredAwaitingApproval !== undefined) {
+      this.host.onEnteredAwaitingApproval({ taskId, canonicalWorldId });
+    }
   }
 
   private async finalizeCancellingToCancelled(
@@ -1066,6 +1111,37 @@ export class TaskPreparationCoordinator {
         continue;
       }
 
+      if (s.executionId !== undefined && s.result === undefined) {
+        const sumRes = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: `ev-cancel-summary-${s.executionId}`,
+          at: this.host.now(),
+          kind: "SUMMARY",
+          payload: {
+            summary: {
+              taskId,
+              executionId: s.executionId,
+              status: "CANCELLED",
+              confirmedApplied: [],
+              confirmedNotApplied: [],
+              notIssued: [],
+              unknown: [],
+              targetMismatches: [],
+              targetUnverified: [],
+              recoveryExcluded: [],
+              errors: [errFrom("CANCELLED", "Task cancelled with 0 world writes").error],
+            },
+          },
+        });
+        if (!sumRes.ok) {
+          if (sumRes.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return;
+        }
+        continue;
+      }
+
       const toCancelled = await journal.append(taskId, s.revision, {
         schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
         eventId: makeEventId("ev-cancelled"),
@@ -1079,7 +1155,7 @@ export class TaskPreparationCoordinator {
           error: {
             phase: "CANCELLING",
             code: "CANCELLED",
-            message: "Task preparation cancelled with 0 world writes",
+            message: "Task cancelled with 0 world writes",
           },
         },
       });

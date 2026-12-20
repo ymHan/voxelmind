@@ -25,3 +25,10 @@ export {
   type ValidationReport,
   type ValidationStage,
 } from "./validation.js";
+
+export {
+  revalidateStoredBuildPlan,
+  revalidateStoredBuildPlanBoundary,
+  type RevalidateStoredBuildPlanInput,
+  type RevalidationReport,
+} from "./revalidation.js";

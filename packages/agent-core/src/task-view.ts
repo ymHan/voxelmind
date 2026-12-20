@@ -1,18 +1,29 @@
 import {
+  doesApprovalMatchPlan,
   errFrom,
   ok,
+  type Approval,
   type BuildPlan,
   type ExecutionSummary,
   type JournalEvent,
   type PlanKind,
   type Reconciliation,
   type Result,
+  type Snapshot,
   type TaskError,
   type TaskPhase,
   type TaskProgress,
   type TaskView,
   type WorldGate,
 } from "@voxelmind/shared";
+
+export type StoredApprovalSummary = Readonly<{
+  approvalId: string;
+  approval: Approval;
+  eventId: string;
+  revision: number;
+  consumed: boolean;
+}>;
 
 export type TaskJournalSummary = Readonly<{
   taskId: string;
@@ -23,8 +34,15 @@ export type TaskJournalSummary = Readonly<{
   revision: number;
   sourceTaskId?: string;
   executionId?: string;
+  consumedApprovalId?: string;
+  executionPrincipalId?: string;
+  executionStartedAt?: string;
+  awaitingApprovalAt?: string;
   plan?: BuildPlan;
+  storedSnapshot?: Snapshot;
   planHash?: string;
+  approvals: ReadonlyMap<string, StoredApprovalSummary>;
+  hasValidTargetApproval: boolean;
   latestError?: TaskError;
   progress: TaskProgress;
   result?: ExecutionSummary;
@@ -55,23 +73,48 @@ export function extractTaskSummaryFromEvents(
 
   let phase: TaskPhase = "CREATED";
   let executionId: string | undefined;
+  let consumedApprovalId: string | undefined;
+  let executionPrincipalId: string | undefined;
+  let executionStartedAt: string | undefined;
+  let awaitingApprovalAt: string | undefined;
   let plan: BuildPlan | undefined;
+  let storedSnapshot: Snapshot | undefined;
   let latestError: TaskError | undefined;
   let result: ExecutionSummary | undefined;
   let reconciliation: Reconciliation | undefined;
+
+  const approvals = new Map<
+    string,
+    {
+      approvalId: string;
+      approval: Approval;
+      eventId: string;
+      revision: number;
+      consumed: boolean;
+    }
+  >();
 
   const appliedOps = new Set<string>();
   const resolvedOps = new Set<string>();
   const intentOps = new Set<string>();
   const unknownOps = new Set<string>();
 
-  for (const event of events) {
+  for (let idx = 0; idx < events.length; idx += 1) {
+    const event = events[idx];
+    if (event === undefined) {
+      continue;
+    }
+    const eventRevision = idx + 1;
+
     switch (event.kind) {
       case "TASK": {
         if (event.payload.eventType === "REGISTERED") {
           phase = event.payload.phase;
         } else {
           phase = event.payload.toPhase;
+          if (event.payload.toPhase === "AWAITING_APPROVAL") {
+            awaitingApprovalAt = event.at;
+          }
           if (event.payload.error !== undefined) {
             latestError = event.payload.error;
           } else if (event.payload.reason !== undefined) {
@@ -86,11 +129,29 @@ export function extractTaskSummaryFromEvents(
       }
       case "PLAN": {
         plan = event.payload.plan;
+        storedSnapshot = event.payload.snapshot;
+        break;
+      }
+      case "APPROVAL": {
+        approvals.set(event.payload.approvalId, {
+          approvalId: event.payload.approvalId,
+          approval: event.payload.approval,
+          eventId: event.eventId,
+          revision: eventRevision,
+          consumed: false,
+        });
         break;
       }
       case "EXECUTION_STARTED": {
         executionId = event.payload.executionId;
+        consumedApprovalId = event.payload.approvalId;
+        executionPrincipalId = event.payload.principalId;
+        executionStartedAt = event.payload.startedAt;
         phase = event.payload.phase;
+        const matched = approvals.get(event.payload.approvalId);
+        if (matched !== undefined) {
+          matched.consumed = true;
+        }
         break;
       }
       case "WRITE_INTENT": {
@@ -129,6 +190,19 @@ export function extractTaskSummaryFromEvents(
     }
   }
 
+  let hasValidTargetApproval = false;
+  if (plan !== undefined) {
+    for (const stored of approvals.values()) {
+      if (
+        stored.approval.principalId === principalId &&
+        doesApprovalMatchPlan(stored.approval, plan)
+      ) {
+        hasValidTargetApproval = true;
+        break;
+      }
+    }
+  }
+
   const progress: TaskProgress = {
     planned: plan !== undefined ? plan.operations.length : 0,
     confirmedApplied: appliedOps.size,
@@ -144,7 +218,14 @@ export function extractTaskSummaryFromEvents(
     revision: events.length,
     ...(sourceTaskId !== undefined ? { sourceTaskId } : {}),
     ...(executionId !== undefined ? { executionId } : {}),
+    ...(consumedApprovalId !== undefined ? { consumedApprovalId } : {}),
+    ...(executionPrincipalId !== undefined ? { executionPrincipalId } : {}),
+    ...(executionStartedAt !== undefined ? { executionStartedAt } : {}),
+    ...(awaitingApprovalAt !== undefined ? { awaitingApprovalAt } : {}),
     ...(plan !== undefined ? { plan, planHash: plan.hash } : {}),
+    ...(storedSnapshot !== undefined ? { storedSnapshot } : {}),
+    approvals,
+    hasValidTargetApproval,
     ...(latestError !== undefined ? { latestError } : {}),
     progress,
     ...(result !== undefined ? { result } : {}),

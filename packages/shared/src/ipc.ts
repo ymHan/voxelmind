@@ -1,4 +1,10 @@
 import {
+  validateIssueApprovalInput,
+  validateIssuedApprovalResult,
+  type IssueApprovalInput,
+  type IssuedApprovalResult,
+} from "./approval.js";
+import {
   isPlanKind,
   validateCell,
   validateOperation,
@@ -25,9 +31,11 @@ import {
 } from "./primitives.js";
 import { isSha256Hex } from "./snapshot-hash.js";
 import {
+  validateExecutionSummary,
   validateTaskReceipt,
   validateTaskView,
   validateWorldGate,
+  type ExecutionSummary,
   type TaskView,
   type WorldGate,
 } from "./task.js";
@@ -58,6 +66,8 @@ export const IPC_METHODS = [
   "task.prepare",
   "task.get",
   "task.getPlanPage",
+  "task.approve",
+  "task.execute",
   "task.cancel",
   "session.close",
 ] as const;
@@ -222,6 +232,24 @@ export type IpcTaskCancelPayload = Readonly<{
   taskId: string;
 }>;
 
+export type IpcTaskApprovePayload = IssueApprovalInput;
+export type IpcTaskApproveResult = IssuedApprovalResult;
+
+export type IpcTaskExecutePayload = Readonly<{
+  taskId: string;
+  approvalId: string;
+}>;
+
+export type IpcTaskExecuteResult =
+  | Readonly<{
+      kind: "SUMMARY";
+      summary: ExecutionSummary;
+    }>
+  | Readonly<{
+      kind: "TASK_VIEW";
+      taskGet: IpcTaskGetResult;
+    }>;
+
 export function isIpcMethod(value: unknown): value is IpcMethod {
   return typeof value === "string" && IPC_METHOD_SET.has(value);
 }
@@ -322,6 +350,30 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
     }
     if (!isNonEmptyId(pRes.value["taskId"])) {
       return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+  } else if (method === "task.approve") {
+    const approveRes = validateIssueApprovalInput(payload, "payload");
+    if (!approveRes.ok) {
+      return approveRes;
+    }
+  } else if (method === "task.execute") {
+    for (const forbidden of ["principalId", "plan", "approval", "expiresAt", "executionId"]) {
+      if (hasOwn(payload, forbidden)) {
+        return errFrom(
+          "FORBIDDEN",
+          `Client task.execute payload MUST NOT supply privileged field "${forbidden}"`,
+        );
+      }
+    }
+    const pRes = validateObjectKeys(payload, "payload", ["taskId", "approvalId"]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    if (!isNonEmptyId(pRes.value["taskId"])) {
+      return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+    if (!isNonEmptyId(pRes.value["approvalId"])) {
+      return errFrom("APPROVAL_REQUIRED", "payload.approvalId must be a non-empty trimmed ID");
     }
   } else if (method === "task.getPlanPage") {
     const pRes = validateObjectKeys(payload, "payload", [
@@ -838,6 +890,33 @@ export function validateIpcTaskGetPlanPageResult(value: unknown): Result<IpcTask
     nextOffset: nextOffsetRaw,
     items,
   });
+}
+
+export function validateIpcTaskApproveResult(value: unknown): Result<IpcTaskApproveResult> {
+  return validateIssuedApprovalResult(value, "taskApproveResult");
+}
+
+export function validateIpcTaskExecuteResult(value: unknown): Result<IpcTaskExecuteResult> {
+  const kindObj = validateObjectKeys(value, "taskExecuteResult", ["kind"], ["summary", "taskGet"]);
+  if (!kindObj.ok) {
+    return kindObj;
+  }
+  const kind = kindObj.value["kind"];
+  if (kind === "SUMMARY") {
+    const exact = validateObjectKeys(value, "taskExecuteResult", ["kind", "summary"]);
+    if (!exact.ok) return exact;
+    const sumRes = validateExecutionSummary(exact.value["summary"], "taskExecuteResult.summary");
+    if (!sumRes.ok) return sumRes;
+    return ok({ kind: "SUMMARY", summary: sumRes.value });
+  }
+  if (kind === "TASK_VIEW") {
+    const exact = validateObjectKeys(value, "taskExecuteResult", ["kind", "taskGet"]);
+    if (!exact.ok) return exact;
+    const getRes = validateIpcTaskGetResult(exact.value["taskGet"]);
+    if (!getRes.ok) return getRes;
+    return ok({ kind: "TASK_VIEW", taskGet: getRes.value });
+  }
+  return errFrom("INVALID_INPUT", 'taskExecuteResult.kind must be "SUMMARY" or "TASK_VIEW"');
 }
 
 export { validateTaskReceipt };

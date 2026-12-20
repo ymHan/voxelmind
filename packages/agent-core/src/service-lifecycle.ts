@@ -12,6 +12,8 @@ import {
   type IpcServiceStatusResult,
   type IpcWorldStatusResult,
   type IpcWorldSummary,
+  type IssueApprovalInput,
+  type IssuedApprovalResult,
   type LlmPort,
   type Policy,
   type Result,
@@ -25,7 +27,17 @@ import {
   type WorldPort,
   type WorldRuntimeState,
 } from "@voxelmind/shared";
+import { ApprovalCoordinator } from "./approval.js";
+import { ApprovalExpirationManager } from "./approval-expiration.js";
+import {
+  createNodeTimerScheduler,
+  createSystemMonotonicWallClock,
+  type MonotonicWallClock,
+  type TimerScheduler,
+} from "./clock.js";
+import { ExecutionStartCoordinator } from "./execution-start.js";
 import { TaskPreparationCoordinator } from "./prepare.js";
+import { type ExecutionBudgetContext, type ValidatedExecutionHandoff } from "./revalidation.js";
 import {
   type AgentCoreServiceConfig,
   type ManagedWorldJournal,
@@ -69,13 +81,18 @@ export class AgentCoreService implements TaskService {
   private readonly principalId: string;
   private readonly registry: WorldRegistry;
   private readonly config: AgentCoreServiceConfig;
+  private readonly clock: MonotonicWallClock;
+  private readonly scheduler: TimerScheduler;
   private readonly now: () => string;
 
   private state: ServiceLifecycleState = "INITIALIZING";
   private startedAt: string;
   private readonly managedWorlds = new Map<string, ManagedWorldRuntime>();
   private readonly acquisitionOrder: string[] = [];
+  private readonly expiration: ApprovalExpirationManager;
   private readonly preparation: TaskPreparationCoordinator;
+  private readonly approval: ApprovalCoordinator;
+  private readonly executionStart: ExecutionStartCoordinator;
   private shutdownPromise: Promise<Result<true>> | undefined;
 
   constructor(config: AgentCoreServiceConfig) {
@@ -83,8 +100,16 @@ export class AgentCoreService implements TaskService {
     this.dataDir = path.resolve(config.dataDir);
     this.principalId = config.principalId;
     this.registry = config.registry;
-    this.now = config.now ?? (() => new Date().toISOString());
+    this.clock = config.clock ?? createSystemMonotonicWallClock(config.now);
+    this.scheduler = config.timerScheduler ?? createNodeTimerScheduler();
+    this.now = () => this.clock.nowIso();
     this.startedAt = this.now();
+
+    this.expiration = new ApprovalExpirationManager({
+      clock: this.clock,
+      scheduler: this.scheduler,
+      getWorldRuntime: (canonicalWorldId) => this.resolveManagedRuntimeForTask(canonicalWorldId),
+    });
 
     this.preparation = new TaskPreparationCoordinator({
       registry: this.registry,
@@ -95,6 +120,48 @@ export class AgentCoreService implements TaskService {
       getAllWorldRuntimes: () => this.listAllManagedRuntimesForTask(),
       getWorldPort: (canonicalWorldId) => this.resolveWorldPort(canonicalWorldId),
       getLlmPort: () => this.resolveLlmPort(),
+      getPolicy: (canonicalWorldId) => this.resolvePolicy(canonicalWorldId),
+      inspectWorldGate: async (canonicalWorldId) => {
+        const statusRes = await this.getWorldStatus(canonicalWorldId);
+        if (!statusRes.ok) {
+          return statusRes;
+        }
+        return ok(statusRes.value.gate);
+      },
+      onEnteredAwaitingApproval: ({ taskId, canonicalWorldId }) => {
+        this.expiration.registerAwaitingApproval({ taskId, canonicalWorldId });
+      },
+      onCheckExpirationBeforeRead: async ({ taskId, journal, verifyLockHeld }) => {
+        await this.expiration.expireIfOverdue({ taskId, journal, verifyLockHeld });
+      },
+      onTaskCancelling: (taskId) => {
+        this.expiration.cancelTaskTimer(taskId);
+        return this.executionStart.abortActiveExecution(taskId);
+      },
+    });
+
+    this.approval = new ApprovalCoordinator({
+      registry: this.registry,
+      clock: this.clock,
+      expiration: this.expiration,
+      isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
+      getUserConfirmationVerifier: () => this.config.userConfirmationVerifier,
+      locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
+      getWorldPort: (canonicalWorldId) => this.resolveWorldPort(canonicalWorldId),
+      getPolicy: (canonicalWorldId) => this.resolvePolicy(canonicalWorldId),
+    });
+
+    this.executionStart = new ExecutionStartCoordinator({
+      registry: this.registry,
+      clock: this.clock,
+      scheduler: this.scheduler,
+      expiration: this.expiration,
+      ...(this.config.onRevalidationSucceeded !== undefined
+        ? { onRevalidationSucceeded: this.config.onRevalidationSucceeded }
+        : {}),
+      isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
+      locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
+      getWorldPort: (canonicalWorldId) => this.resolveWorldPort(canonicalWorldId),
       getPolicy: (canonicalWorldId) => this.resolvePolicy(canonicalWorldId),
       inspectWorldGate: async (canonicalWorldId) => {
         const statusRes = await this.getWorldStatus(canonicalWorldId);
@@ -328,13 +395,33 @@ export class AgentCoreService implements TaskService {
     return this.preparation.getActivePreparationCount();
   }
 
+  getActiveApprovalTimerCount(): number {
+    return this.expiration.getActiveTimerCount();
+  }
+
+  getActiveExecutionCount(): number {
+    return this.executionStart.getActiveExecutionCount();
+  }
+
+  getValidatedExecutionHandoff(taskId: string): ValidatedExecutionHandoff | undefined {
+    return this.executionStart.getValidatedHandoff(taskId);
+  }
+
+  getExecutionBudget(taskId: string): ExecutionBudgetContext | undefined {
+    return this.executionStart.getExecutionBudget(taskId);
+  }
+
   async waitForPreparationIdle(taskId: string): Promise<void> {
     await this.preparation.waitForTaskIdle(taskId);
   }
 
+  async waitForExecutionIdle(taskId: string): Promise<void> {
+    await this.executionStart.waitForExecutionIdle(taskId);
+  }
+
   /**
    * Idempotent graceful shutdown releasing all resources in strict reverse order:
-   * drain active background preparations -> FileJournal.close() -> consumer detach -> WorldLockHandle.release().
+   * cancel approval timers -> drain executions & preparations -> FileJournal.close() -> WorldLockHandle.release().
    */
   async shutdown(): Promise<Result<true>> {
     if (this.shutdownPromise !== undefined) {
@@ -346,6 +433,8 @@ export class AgentCoreService implements TaskService {
         return ok(true);
       }
       this.state = "SHUTTING_DOWN";
+      await this.expiration.shutdown();
+      await this.executionStart.shutdown();
       await this.preparation.shutdown();
       const errors = await this.rollbackAcquiredWorlds();
       this.state = "STOPPED";
@@ -397,17 +486,41 @@ export class AgentCoreService implements TaskService {
   }
 
   // ---------------------------------------------------------------------------
-  // TaskService contract stubs scheduled for M2 06~10.
-  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // M2 06 Trusted Approval Boundary & Atomic Execution Start (`issueApproval`, `execute`)
   // ---------------------------------------------------------------------------
 
-  async execute(
-    _taskId: string,
-    _approvalId: string,
-    _signal: AbortSignal,
-  ): Promise<Result<ExecutionSummary | TaskView>> {
-    return errFrom("UNSUPPORTED", "TaskService.execute is not enabled in M2 05 (scheduled M2 06)");
+  async issueApproval(input: IssueApprovalInput): Promise<Result<IssuedApprovalResult>> {
+    return this.issueApprovalForPrincipal(this.principalId, input);
   }
+
+  async issueApprovalForPrincipal(
+    principalId: string,
+    input: IssueApprovalInput,
+  ): Promise<Result<IssuedApprovalResult>> {
+    return this.approval.issueApproval(principalId, input);
+  }
+
+  async execute(
+    taskId: string,
+    approvalId: string,
+    signal: AbortSignal,
+  ): Promise<Result<ExecutionSummary | TaskView>> {
+    return this.executeForPrincipal(this.principalId, taskId, approvalId, signal);
+  }
+
+  async executeForPrincipal(
+    principalId: string,
+    taskId: string,
+    approvalId: string,
+    signal: AbortSignal,
+  ): Promise<Result<ExecutionSummary | TaskView>> {
+    return this.executionStart.execute(principalId, taskId, approvalId, signal);
+  }
+
+  // ---------------------------------------------------------------------------
+  // TaskService contract stub scheduled for M2 10.
+  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // ---------------------------------------------------------------------------
 
   async prepareRecovery(
     _taskId: string,
@@ -416,7 +529,7 @@ export class AgentCoreService implements TaskService {
   ): Promise<Result<TaskReceipt>> {
     return errFrom(
       "UNSUPPORTED",
-      "TaskService.prepareRecovery is not enabled in M2 05 (scheduled M2 10)",
+      "TaskService.prepareRecovery is not enabled in M2 06 (scheduled M2 10)",
     );
   }
 

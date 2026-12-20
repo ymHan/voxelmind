@@ -43,8 +43,9 @@ export function sanitizeIpcError(error: DomainError, activeSecret?: string): Dom
   if (activeSecret !== undefined && activeSecret.length > 0 && msg.includes(activeSecret)) {
     msg = msg.split(activeSecret).join("[REDACTED]");
   }
-  // Redact long hex secrets (64-char session tokens) and Bearer/auth credentials defensively
+  // Redact long hex secrets (64-char session tokens), CSPRNG approval IDs, and Bearer/auth credentials defensively
   msg = msg.replace(/\b[0-9a-f]{48,}\b/gi, "[REDACTED]");
+  msg = msg.replace(/\bappr_[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_APPROVAL_ID]");
   msg = msg.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, "$1 [REDACTED]");
   return {
     code: error.code,

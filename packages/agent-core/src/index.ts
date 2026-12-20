@@ -42,9 +42,56 @@ export {
 export {
   buildTaskViewFromEvents,
   extractTaskSummaryFromEvents,
+  type StoredApprovalSummary,
   type TaskJournalSummary,
 } from "./task-view.js";
 
 export { PreparationTaskRegistry, type ActivePreparationTask } from "./cancellation.js";
 
 export { TaskPreparationCoordinator, type PreparationHostContext } from "./prepare.js";
+
+export {
+  createNodeTimerScheduler,
+  createScopedCallSignalWithScheduler,
+  createSystemMonotonicWallClock,
+  type MonotonicWallClock,
+  type ScheduledCallSignal,
+  type TimerHandle,
+  type TimerScheduler,
+} from "./clock.js";
+
+export {
+  ApprovalExpirationManager,
+  type ApprovalExpirationHost,
+  type ApprovalExpiryComputation,
+  type ExpirationCheckOutcome,
+} from "./approval-expiration.js";
+
+export {
+  ApprovalCoordinator,
+  buildVerifiedPlanPreview,
+  createSignedConfirmationBoundary,
+  type ApprovalHostContext,
+  type PlanChangePreviewEntry,
+  type SignedConfirmationBoundary,
+  type UserConfirmationVerificationInput,
+  type UserConfirmationVerifier,
+  type VerifiedPlanPreview,
+} from "./approval.js";
+
+export {
+  NFR02_DEFAULT_MAX_CALL_MS,
+  NFR02_DEFAULT_MAX_EXECUTION_MS,
+  createExecutionBudgetContext,
+  runExecutionRevalidation,
+  type ExecutionBudgetContext,
+  type RunExecutionRevalidationInput,
+  type RunExecutionRevalidationOutput,
+  type ValidatedExecutionHandoff,
+} from "./revalidation.js";
+
+export {
+  ExecutionStartCoordinator,
+  type ExecutionHandoffHook,
+  type ExecutionStartHostContext,
+} from "./execution-start.js";
