@@ -1,5 +1,5 @@
 import { validateCell, validateDesign, type Cell, type Design } from "./contracts.js";
-import { errFrom, ok, type Result } from "./errors.js";
+import { errFrom, ok, type DomainError, type Result } from "./errors.js";
 import { isPositionInRegion, positionKey, validateRegion, type Region } from "./geometry.js";
 import {
   isNonEmptyId,
@@ -40,8 +40,34 @@ export type LlmGenerateDesignOutput = Readonly<{
   usage: TokenUsage;
 }>;
 
+/**
+ * Error return from LlmPort.generateDesign.
+ * Optional `usage` reports confirmed token consumption when known on a failed call;
+ * omitting `usage` means consumption is UNKNOWN (callers MUST NOT assume 0 tokens).
+ */
+export type LlmCallErrorResult = Readonly<{
+  ok: false;
+  error: DomainError;
+  usage?: TokenUsage;
+}>;
+
+export type LlmGenerateDesignResult =
+  Readonly<{ ok: true; value: LlmGenerateDesignOutput }> | LlmCallErrorResult;
+
+export type LlmReservationInput = Omit<LlmGenerateDesignInput, "signal">;
+
 export interface LlmPort {
+  /**
+   * Optional pre-call estimator returning expected input + reserved output tokens
+   * so callers can enforce remaining token budgets BEFORE dispatching a provider call.
+   */
+  estimateReservation?(input: LlmReservationInput): Result<TokenUsage>;
   generateDesign(input: LlmGenerateDesignInput): Promise<Result<LlmGenerateDesignOutput>>;
+  /**
+   * Optional detailed design generation returning confirmed failure token usage when known.
+   * Providers implementing only generateDesign() are treated as reporting unknown usage on error.
+   */
+  generateDesignDetailed?(input: LlmGenerateDesignInput): Promise<LlmGenerateDesignResult>;
 }
 
 export function validateModelWorldState(

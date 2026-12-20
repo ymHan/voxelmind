@@ -1,0 +1,1128 @@
+import { createHash, randomUUID } from "node:crypto";
+import { validateBuildPlanForPolicy } from "@voxelmind/build-engine";
+import { generateDesign } from "@voxelmind/design-engine";
+import {
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  errFrom,
+  isNonEmptyId,
+  isTerminalTaskPhase,
+  ok,
+  validatePolicy,
+  validateTaskRequest,
+  type CancelTaskResult,
+  type Design,
+  type DomainError,
+  type ErrorCode,
+  type JournalAppend,
+  type LlmPort,
+  type NonTerminalTaskPhase,
+  type Policy,
+  type Result,
+  type Snapshot,
+  type TaskError,
+  type TaskPhase,
+  type TaskReceipt,
+  type TaskRequest,
+  type TaskView,
+  type WorldGate,
+  type WorldPort,
+} from "@voxelmind/shared";
+import { compileBuildPlan } from "@voxelmind/voxel-engine";
+import { observeWorld, validateObservationRequest } from "@voxelmind/world-engine";
+import {
+  TaskModelBudgetTracker,
+  createScopedCallSignal,
+  shouldRetryModelError,
+  shouldRetryReadError,
+} from "./budget.js";
+import { PreparationTaskRegistry, type ActivePreparationTask } from "./cancellation.js";
+import { type ManagedWorldJournal } from "./service-bootstrap.js";
+import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
+import { type WorldRegistry } from "./world-registry.js";
+
+export interface PreparationHostContext {
+  readonly registry: WorldRegistry;
+  readonly now: () => string;
+  isAcceptingWork(): boolean;
+  getWorldRuntimeForPreparation(canonicalWorldId: string): Result<
+    Readonly<{
+      canonicalWorldId: string;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+    }>
+  >;
+  getAllWorldRuntimes(): readonly Readonly<{
+    canonicalWorldId: string;
+    journal: ManagedWorldJournal;
+    verifyLockHeld: () => Result<true>;
+  }>[];
+  getWorldPort(canonicalWorldId: string): Result<WorldPort>;
+  getLlmPort(): Result<LlmPort>;
+  getPolicy(canonicalWorldId: string): Result<Policy>;
+  inspectWorldGate(canonicalWorldId: string): Promise<Result<WorldGate>>;
+}
+
+interface KnownRegistrationEntry {
+  readonly taskId: string;
+  readonly inputDigest: string;
+}
+
+const VALIDATING_REJECTION_CODES: ReadonlySet<ErrorCode> = new Set([
+  "UNSUPPORTED",
+  "FORBIDDEN",
+  "OUT_OF_BOUNDS",
+  "INVALID_INPUT",
+  "LIMIT_EXCEEDED",
+  "POLICY_CHANGED",
+  "STALE_PLAN",
+]);
+
+function computeCanonicalRequestDigest(request: TaskRequest, canonicalWorldId: string): string {
+  const canonical = JSON.stringify({
+    v: 1,
+    kind: "BUILD",
+    worldId: canonicalWorldId,
+    region: {
+      min: { x: request.region.min.x, y: request.region.min.y, z: request.region.min.z },
+      max: { x: request.region.max.x, y: request.region.max.y, z: request.region.max.z },
+    },
+    goal: request.goal,
+    ...(request.sourceTaskId !== undefined ? { sourceTaskId: request.sourceTaskId } : {}),
+  });
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+function makeEventId(prefix: string): string {
+  return `${prefix}-${randomUUID()}`;
+}
+
+/**
+ * Coordinates M2 05/12 preparation lifecycle (`prepare`, `get`, `cancel`) on top of
+ * AgentCoreService's OS-locked ManagedWorldJournal and injected WorldPort/LlmPort/Policy.
+ *
+ * Guarantees:
+ * - Immediate TaskReceipt (`CREATED`) after durable JournalPort.register()
+ * - Single background preparation runner per taskId (requestId idempotency & no duplicates)
+ * - Strict revision-serialized phase transitions and cancellation race safety
+ * - 0 approvals issued, 0 startExecution calls, 0 WorldPort.apply writes
+ */
+export class TaskPreparationCoordinator {
+  private readonly host: PreparationHostContext;
+  private readonly registry = new PreparationTaskRegistry();
+  private readonly taskToWorld = new Map<string, string>();
+  private readonly knownRegistrations = new Map<string, KnownRegistrationEntry>();
+  private readonly inFlightPrepares = new Map<
+    string,
+    { inputDigest: string; promise: Promise<Result<TaskReceipt>> }
+  >();
+  private shuttingDown = false;
+
+  constructor(host: PreparationHostContext) {
+    this.host = host;
+  }
+
+  getActivePreparationCount(): number {
+    return this.registry.getActiveCount();
+  }
+
+  async waitForTaskIdle(taskId: string): Promise<void> {
+    await this.registry.waitForTask(taskId);
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    await this.registry.abortAllAndDrain();
+  }
+
+  async prepare(
+    principalId: string,
+    rawRequest: TaskRequest,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    if (this.shuttingDown || !this.host.isAcceptingWork()) {
+      return errFrom("WORLD_UNAVAILABLE", "Local task service is not accepting new work");
+    }
+
+    if (!isNonEmptyId(principalId)) {
+      return errFrom("FORBIDDEN", "Caller principalId is missing or invalid");
+    }
+    if (!isNonEmptyId(requestId)) {
+      return errFrom("INVALID_INPUT", "requestId must be a non-empty trimmed ID");
+    }
+    if (!(signal instanceof AbortSignal)) {
+      return errFrom("INVALID_INPUT", "signal must be an AbortSignal");
+    }
+
+    const reqCheck = validateTaskRequest(rawRequest, "request");
+    if (!reqCheck.ok) {
+      return reqCheck;
+    }
+    const validRequest = reqCheck.value;
+
+    // Resolve canonical worldId via trusted WorldRegistry (rejects unregistered aliases)
+    const worldEntryRes = this.host.registry.resolve(validRequest.worldId);
+    if (!worldEntryRes.ok) {
+      return worldEntryRes;
+    }
+    const canonicalWorldId = worldEntryRes.value.canonicalWorldId;
+
+    // Ensure preparation ports (WorldPort, LlmPort, Policy) are configured
+    const worldPortRes = this.host.getWorldPort(canonicalWorldId);
+    if (!worldPortRes.ok) {
+      return worldPortRes;
+    }
+    const llmPortRes = this.host.getLlmPort();
+    if (!llmPortRes.ok) {
+      return llmPortRes;
+    }
+
+    const runtimeRes = this.host.getWorldRuntimeForPreparation(canonicalWorldId);
+    if (!runtimeRes.ok) {
+      return runtimeRes;
+    }
+    const runtime = runtimeRes.value;
+
+    const normalizedRequest: TaskRequest = {
+      goal: validRequest.goal,
+      worldId: canonicalWorldId,
+      region: {
+        min: { ...validRequest.region.min },
+        max: { ...validRequest.region.max },
+      },
+      ...(validRequest.sourceTaskId !== undefined
+        ? { sourceTaskId: validRequest.sourceTaskId }
+        : {}),
+    };
+
+    const inputDigest = computeCanonicalRequestDigest(normalizedRequest, canonicalWorldId);
+    const dedupeKey = `${principalId}\0${canonicalWorldId}\0${requestId}`;
+
+    // Deduplicate concurrent identical (principalId, worldId, requestId) prepare() calls
+    const inFlight = this.inFlightPrepares.get(dedupeKey);
+    if (inFlight !== undefined) {
+      if (inFlight.inputDigest !== inputDigest) {
+        return errFrom(
+          "INVALID_INPUT",
+          `requestId "${requestId}" is already in flight with different request input`,
+        );
+      }
+      return inFlight.promise;
+    }
+
+    const executePrepare = async (): Promise<Result<TaskReceipt>> => {
+      if (signal.aborted) {
+        return errFrom("CANCELLED", "Task preparation aborted before registration commit");
+      }
+
+      const known = this.knownRegistrations.get(dedupeKey);
+      if (known !== undefined && known.inputDigest !== inputDigest) {
+        return errFrom(
+          "INVALID_INPUT",
+          `requestId "${requestId}" was already used with different registration input`,
+        );
+      }
+
+      // Load trusted Policy
+      const policyRes = this.loadAndValidatePolicy(canonicalWorldId);
+      if (!policyRes.ok) {
+        return policyRes;
+      }
+      const policy = policyRes.value;
+
+      // For new registrations (not already cached as known idempotent retry), validate sourceTaskId
+      // ownership & trusted policy bounds BEFORE committing to journal (0 journal/world/LLM calls on AT-02)
+      if (known === undefined) {
+        if (normalizedRequest.sourceTaskId !== undefined) {
+          const sourceCheck = await this.validateSourceTaskAccess(
+            principalId,
+            normalizedRequest.sourceTaskId,
+          );
+          if (!sourceCheck.ok) {
+            return sourceCheck;
+          }
+        }
+
+        const scopeCheck = validateObservationRequest({
+          worldId: canonicalWorldId,
+          region: normalizedRequest.region,
+          policy,
+        });
+        if (!scopeCheck.ok) {
+          return scopeCheck;
+        }
+      }
+
+      // Re-check abort right before durable register commit
+      if (signal.aborted) {
+        return errFrom("CANCELLED", "Task preparation aborted immediately before registration");
+      }
+
+      // Verify OS lock is still held before committing
+      const lockCheck = runtime.verifyLockHeld();
+      if (!lockCheck.ok) {
+        return lockCheck;
+      }
+
+      const regRes = await runtime.journal.register(
+        { kind: "BUILD", request: normalizedRequest },
+        principalId,
+        requestId,
+      );
+      if (!regRes.ok) {
+        return regRes;
+      }
+
+      const { taskId } = regRes.value;
+      this.taskToWorld.set(taskId, canonicalWorldId);
+      this.knownRegistrations.set(dedupeKey, { taskId, inputDigest });
+
+      // Launch background pipeline ONLY ONCE and ONLY if the durable task is still in CREATED!
+      // Post-restart INTERRUPTED/terminal tasks or already-running tasks NEVER get re-launched!
+      if (!this.registry.hasLaunched(taskId)) {
+        const currentEvents = await runtime.journal.read(taskId);
+        if (currentEvents.ok) {
+          const summary = extractTaskSummaryFromEvents(currentEvents.value);
+          if (summary.ok && summary.value.phase === "CREATED") {
+            if (this.registry.markLaunched(taskId)) {
+              this.launchBackgroundPipeline({
+                taskId,
+                principalId,
+                canonicalWorldId,
+                request: normalizedRequest,
+                initialPolicy: policy,
+                initialRevision: summary.value.revision,
+                journal: runtime.journal,
+                verifyLockHeld: runtime.verifyLockHeld,
+                worldPort: worldPortRes.value,
+                llmPort: llmPortRes.value,
+              });
+            }
+          }
+        }
+      }
+
+      return ok({ taskId, phase: "CREATED" });
+    };
+
+    const promise = executePrepare();
+    this.inFlightPrepares.set(dedupeKey, { inputDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlightPrepares.get(dedupeKey)?.promise === promise) {
+        this.inFlightPrepares.delete(dedupeKey);
+      }
+    }
+  }
+
+  async get(principalId: string, taskId: string): Promise<Result<TaskView>> {
+    if (!isNonEmptyId(principalId)) {
+      return errFrom("FORBIDDEN", "Caller principalId is missing or invalid");
+    }
+    if (!isNonEmptyId(taskId)) {
+      return errFrom("INVALID_INPUT", "taskId must be a non-empty ID");
+    }
+
+    const foundRes = await this.locateTaskAcrossWorlds(taskId);
+    if (!foundRes.ok) {
+      return foundRes;
+    }
+    const { canonicalWorldId, events } = foundRes.value;
+
+    const summaryRes = extractTaskSummaryFromEvents(events);
+    if (!summaryRes.ok) {
+      return summaryRes;
+    }
+    if (summaryRes.value.principalId !== principalId) {
+      return errFrom("FORBIDDEN", `Principal "${principalId}" is not authorized to read this task`);
+    }
+
+    const gateRes = await this.host.inspectWorldGate(canonicalWorldId);
+    if (!gateRes.ok) {
+      return gateRes;
+    }
+
+    return buildTaskViewFromEvents(events, gateRes.value);
+  }
+
+  async cancel(principalId: string, taskId: string): Promise<Result<CancelTaskResult>> {
+    if (!isNonEmptyId(principalId)) {
+      return errFrom("FORBIDDEN", "Caller principalId is missing or invalid");
+    }
+    if (!isNonEmptyId(taskId)) {
+      return errFrom("INVALID_INPUT", "taskId must be a non-empty ID");
+    }
+
+    const foundRes = await this.locateTaskAcrossWorlds(taskId);
+    if (!foundRes.ok) {
+      return foundRes;
+    }
+    const { journal } = foundRes.value;
+
+    // Retry on REVISION_CONFLICT against authoritative journal state so concurrent
+    // cancel() and background pipeline transitions resolve strictly via journal revision.
+    const MAX_CONFLICT_RETRIES = 16;
+    for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt += 1) {
+      const readRes = await journal.read(taskId);
+      if (!readRes.ok) {
+        return readRes;
+      }
+      const summaryRes = extractTaskSummaryFromEvents(readRes.value);
+      if (!summaryRes.ok) {
+        return summaryRes;
+      }
+      const summary = summaryRes.value;
+
+      if (summary.principalId !== principalId) {
+        return errFrom(
+          "FORBIDDEN",
+          `Principal "${principalId}" is not authorized to cancel this task`,
+        );
+      }
+
+      if (isTerminalTaskPhase(summary.phase)) {
+        return ok({ accepted: false });
+      }
+
+      if (summary.phase === "CANCELLING") {
+        this.registry.abortTask(taskId);
+        // If no background runner is active (e.g. already paused in AWAITING_APPROVAL), finalize now
+        if (this.registry.getActive(taskId) === undefined) {
+          await this.finalizeCancellingToCancelled(journal, taskId);
+        }
+        return ok({ accepted: true });
+      }
+
+      // Non-terminal phase (CREATED/OBSERVING/PLANNING/VALIDATING/AWAITING_APPROVAL):
+      // Persist CANCELLING transition BEFORE returning accepted: true
+      const appendRes = await journal.append(taskId, summary.revision, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: makeEventId("ev-cancel"),
+        at: this.host.now(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: summary.phase,
+          toPhase: "CANCELLING",
+          reason: "CANCELLED",
+          error: {
+            phase: summary.phase,
+            code: "CANCELLED",
+            message: "Task cancellation requested by caller",
+          },
+        },
+      });
+
+      if (!appendRes.ok) {
+        if (appendRes.error.code === "REVISION_CONFLICT") {
+          continue;
+        }
+        return appendRes;
+      }
+
+      // Durably in CANCELLING -> abort any active in-flight preparation operations
+      const hadActiveRunner = this.registry.abortTask(taskId);
+      if (!hadActiveRunner) {
+        // No background runner (e.g. task was already in AWAITING_APPROVAL): finalize immediately
+        await this.finalizeCancellingToCancelled(journal, taskId);
+      }
+      return ok({ accepted: true });
+    }
+
+    return errFrom("REVISION_CONFLICT", `Unable to serialize cancellation for task "${taskId}"`);
+  }
+
+  private loadAndValidatePolicy(canonicalWorldId: string): Result<Policy> {
+    const rawPolicyRes = this.host.getPolicy(canonicalWorldId);
+    if (!rawPolicyRes.ok) {
+      return rawPolicyRes;
+    }
+    return validatePolicy(rawPolicyRes.value, "policy");
+  }
+
+  private async validateSourceTaskAccess(
+    principalId: string,
+    sourceTaskId: string,
+  ): Promise<Result<true>> {
+    const found = await this.locateTaskAcrossWorlds(sourceTaskId);
+    if (!found.ok) {
+      return errFrom(
+        found.error.code === "JOURNAL_ERROR" ? "JOURNAL_ERROR" : "INVALID_INPUT",
+        `sourceTaskId "${sourceTaskId}" does not exist`,
+      );
+    }
+    const summaryRes = extractTaskSummaryFromEvents(found.value.events);
+    if (!summaryRes.ok) {
+      return summaryRes;
+    }
+    if (summaryRes.value.principalId !== principalId) {
+      return errFrom(
+        "FORBIDDEN",
+        `Principal "${principalId}" cannot reference sourceTaskId "${sourceTaskId}"`,
+      );
+    }
+    if (!isTerminalTaskPhase(summaryRes.value.phase)) {
+      return errFrom(
+        "INVALID_INPUT",
+        `sourceTaskId "${sourceTaskId}" is still active (${summaryRes.value.phase})`,
+      );
+    }
+    return ok(true);
+  }
+
+  private async locateTaskAcrossWorlds(taskId: string): Promise<
+    Result<
+      Readonly<{
+        canonicalWorldId: string;
+        journal: ManagedWorldJournal;
+        events: readonly import("@voxelmind/shared").JournalEvent[];
+      }>
+    >
+  > {
+    const cachedWorldId = this.taskToWorld.get(taskId);
+    if (cachedWorldId !== undefined) {
+      const rtRes = this.host.getWorldRuntimeForPreparation(cachedWorldId);
+      if (rtRes.ok) {
+        const readRes = await rtRes.value.journal.read(taskId);
+        if (readRes.ok) {
+          return ok({
+            canonicalWorldId: cachedWorldId,
+            journal: rtRes.value.journal,
+            events: readRes.value,
+          });
+        }
+        if (readRes.error.code === "JOURNAL_ERROR") {
+          return readRes;
+        }
+      }
+    }
+
+    let lastJournalError: DomainError | undefined;
+    for (const rt of this.host.getAllWorldRuntimes()) {
+      const readRes = await rt.journal.read(taskId);
+      if (readRes.ok) {
+        this.taskToWorld.set(taskId, rt.canonicalWorldId);
+        return ok({
+          canonicalWorldId: rt.canonicalWorldId,
+          journal: rt.journal,
+          events: readRes.value,
+        });
+      }
+      if (readRes.error.code === "JOURNAL_ERROR") {
+        lastJournalError = readRes.error;
+      }
+    }
+
+    if (lastJournalError !== undefined) {
+      return { ok: false, error: lastJournalError };
+    }
+    return errFrom("INVALID_INPUT", `Task "${taskId}" does not exist`);
+  }
+
+  private launchBackgroundPipeline(params: {
+    taskId: string;
+    principalId: string;
+    canonicalWorldId: string;
+    request: TaskRequest;
+    initialPolicy: Policy;
+    initialRevision: number;
+    journal: ManagedWorldJournal;
+    verifyLockHeld: () => Result<true>;
+    worldPort: WorldPort;
+    llmPort: LlmPort;
+  }): void {
+    const abortController = new AbortController();
+    const activeEntry: ActivePreparationTask = {
+      taskId: params.taskId,
+      canonicalWorldId: params.canonicalWorldId,
+      principalId: params.principalId,
+      abortController,
+      cancelRequested: false,
+      donePromise: Promise.resolve(),
+    };
+
+    const run = async (): Promise<void> => {
+      try {
+        await this.executePreparationPipeline(params, activeEntry);
+      } catch {
+        // Isolate all unexpected background errors so no unhandledRejection ever escapes
+        try {
+          if (activeEntry.cancelRequested || activeEntry.abortController.signal.aborted) {
+            await this.finalizeCancellingToCancelled(params.journal, params.taskId);
+          } else {
+            await this.commitTerminalFromLatest(
+              params.journal,
+              params.taskId,
+              "FAILED",
+              errFrom("INTERNAL_ERROR", "Unexpected error during background task preparation")
+                .error,
+            );
+          }
+        } catch {
+          // Ignore secondary cleanup error during teardown/store failure
+        }
+      } finally {
+        this.registry.deleteActive(params.taskId);
+        // Handle late race where cancel() committed CANCELLING right as runner exited
+        if (activeEntry.cancelRequested || activeEntry.abortController.signal.aborted) {
+          try {
+            await this.finalizeCancellingToCancelled(params.journal, params.taskId);
+          } catch {
+            // Ignore secondary shutdown error
+          }
+        }
+      }
+    };
+
+    activeEntry.donePromise = run();
+    this.registry.setActive(activeEntry);
+  }
+
+  private async executePreparationPipeline(
+    params: {
+      taskId: string;
+      principalId: string;
+      canonicalWorldId: string;
+      request: TaskRequest;
+      initialPolicy: Policy;
+      initialRevision: number;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+      worldPort: WorldPort;
+      llmPort: LlmPort;
+    },
+    active: ActivePreparationTask,
+  ): Promise<void> {
+    const { taskId, canonicalWorldId, request, initialPolicy, journal, worldPort, llmPort } =
+      params;
+    const signal = active.abortController.signal;
+
+    let currentPhase: NonTerminalTaskPhase = "CREATED";
+    let currentRevision = params.initialRevision;
+
+    const isCancelled = (): boolean => active.cancelRequested || signal.aborted;
+
+    const checkEnvironmentStillValid = async (): Promise<Result<Policy>> => {
+      const lockCheck = params.verifyLockHeld();
+      if (!lockCheck.ok) {
+        return lockCheck;
+      }
+      const quarantinedRes = await journal.listQuarantined(canonicalWorldId);
+      if (!quarantinedRes.ok) {
+        return quarantinedRes;
+      }
+      if (quarantinedRes.value.length > 0) {
+        return errFrom(
+          "WORLD_QUARANTINED",
+          `World "${canonicalWorldId}" became quarantined during preparation`,
+        );
+      }
+      const latestPolicyRes = this.loadAndValidatePolicy(canonicalWorldId);
+      if (!latestPolicyRes.ok) {
+        return latestPolicyRes;
+      }
+      if (latestPolicyRes.value.version !== initialPolicy.version) {
+        return errFrom(
+          "POLICY_CHANGED",
+          `Trusted policy version changed during preparation ("${initialPolicy.version}" -> "${latestPolicyRes.value.version}")`,
+        );
+      }
+      return latestPolicyRes;
+    };
+
+    const appendGuarded = async (
+      event: JournalAppend,
+    ): Promise<Result<{ revision: number }> | "STOPPED_CANCELLED"> => {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return "STOPPED_CANCELLED";
+      }
+      const res = await journal.append(taskId, currentRevision, event);
+      if (res.ok) {
+        currentRevision = res.value.revision;
+        return ok({ revision: currentRevision });
+      }
+      if (res.error.code === "REVISION_CONFLICT") {
+        // Re-read authoritative state: if cancel() won the revision race, finalize CANCELLED and stop!
+        const reread = await journal.read(taskId);
+        if (reread.ok) {
+          const s = extractTaskSummaryFromEvents(reread.value);
+          if (s.ok) {
+            currentRevision = s.value.revision;
+            if (s.value.phase === "CANCELLING" || s.value.phase === "CANCELLED") {
+              active.cancelRequested = true;
+              await this.finalizeCancellingToCancelled(journal, taskId);
+              return "STOPPED_CANCELLED";
+            }
+            if (isTerminalTaskPhase(s.value.phase)) {
+              return "STOPPED_CANCELLED";
+            }
+          }
+        }
+      }
+      return res;
+    };
+
+    const transitionTo = async (
+      toPhase: Exclude<TaskPhase, "CREATED" | "REVALIDATING">,
+      error?: DomainError,
+    ): Promise<boolean> => {
+      const taskError: TaskError | undefined =
+        error !== undefined
+          ? { phase: currentPhase, code: error.code, message: error.message }
+          : undefined;
+      const res = await appendGuarded({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: makeEventId(`ev-${toPhase.toLowerCase()}`),
+        at: this.host.now(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: currentPhase,
+          toPhase,
+          ...(error !== undefined && taskError !== undefined
+            ? { reason: error.code, error: taskError }
+            : {}),
+        },
+      });
+      if (res === "STOPPED_CANCELLED" || !res.ok) {
+        return false;
+      }
+      if (!isTerminalTaskPhase(toPhase)) {
+        currentPhase = toPhase;
+      }
+      return true;
+    };
+
+    const handleFailure = async (
+      error: DomainError,
+      allowRejectFromPlanning = false,
+    ): Promise<void> => {
+      if (isCancelled() || error.code === "CANCELLED") {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+      if (error.code === "JOURNAL_ERROR") {
+        // Journal is unavailable or STORE_UNCERTAIN; stop without fabricating state
+        return;
+      }
+      if (error.code === "NEEDS_INPUT" && currentPhase === "PLANNING") {
+        await transitionTo("NEEDS_INPUT", error);
+        return;
+      }
+      if (currentPhase === "VALIDATING" && VALIDATING_REJECTION_CODES.has(error.code)) {
+        await transitionTo("REJECTED", error);
+        return;
+      }
+      if (
+        allowRejectFromPlanning &&
+        currentPhase === "PLANNING" &&
+        VALIDATING_REJECTION_CODES.has(error.code)
+      ) {
+        const movedToValidating = await transitionTo("VALIDATING");
+        if (movedToValidating) {
+          await transitionTo("REJECTED", error);
+        }
+        return;
+      }
+      await transitionTo("FAILED", error);
+    };
+
+    // -------------------------------------------------------------------------
+    // Stage 1: CREATED -> OBSERVING
+    // -------------------------------------------------------------------------
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+
+    const envBeforeObserve = await checkEnvironmentStillValid();
+    if (!envBeforeObserve.ok) {
+      await handleFailure(envBeforeObserve.error);
+      return;
+    }
+
+    if (!(await transitionTo("OBSERVING"))) {
+      return;
+    }
+
+    let snapshot: Snapshot | undefined;
+    let readRetriesUsed = 0;
+    for (;;) {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+      const envCheck = await checkEnvironmentStillValid();
+      if (!envCheck.ok) {
+        await handleFailure(envCheck.error);
+        return;
+      }
+      const callSig = createScopedCallSignal(signal, envCheck.value.maxCallMs);
+      let obsRes: Result<Snapshot>;
+      try {
+        obsRes = await observeWorld({
+          world: worldPort,
+          worldId: canonicalWorldId,
+          region: request.region,
+          policy: envCheck.value,
+          signal: callSig.signal,
+        });
+      } catch {
+        obsRes = errFrom("WORLD_UNAVAILABLE", "WorldPort threw an unexpected error during read");
+      } finally {
+        callSig.cleanup();
+      }
+
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+
+      if (obsRes.ok) {
+        snapshot = obsRes.value;
+        break;
+      }
+
+      const normalizedError: DomainError =
+        callSig.timedOut() && obsRes.error.code === "CANCELLED"
+          ? errFrom("TIMEOUT", "World observation exceeded maxCallMs timeout", true).error
+          : obsRes.error;
+
+      const postReadEnv = await checkEnvironmentStillValid();
+      const policyChanged = !postReadEnv.ok && postReadEnv.error.code === "POLICY_CHANGED";
+
+      if (
+        shouldRetryReadError({
+          error: normalizedError,
+          retriesUsed: readRetriesUsed,
+          cancelled: isCancelled(),
+          policyChanged,
+        })
+      ) {
+        readRetriesUsed += 1;
+        continue;
+      }
+
+      await handleFailure(policyChanged ? postReadEnv.error : normalizedError);
+      return;
+    }
+
+    // Re-check policy & cancellation after async observation completes
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+    const envAfterObserve = await checkEnvironmentStillValid();
+    if (!envAfterObserve.ok) {
+      await handleFailure(envAfterObserve.error);
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 2: OBSERVING -> PLANNING (Design Engine + Voxel Engine)
+    // -------------------------------------------------------------------------
+    if (!(await transitionTo("PLANNING"))) {
+      return;
+    }
+
+    const budgetTracker = TaskModelBudgetTracker.fromPolicy(initialPolicy);
+    let design: Design | undefined;
+    let modelRetriesUsed = 0;
+
+    for (;;) {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+
+      const envCheck = await checkEnvironmentStillValid();
+      if (!envCheck.ok) {
+        await handleFailure(envCheck.error);
+        return;
+      }
+      budgetTracker.applyPolicyLimits(envCheck.value);
+
+      const budgetPre = budgetTracker.canReserveCall();
+      if (!budgetPre.ok) {
+        await handleFailure(budgetPre.error);
+        return;
+      }
+
+      const callSig = createScopedCallSignal(signal, envCheck.value.maxCallMs);
+      let designRes: Awaited<ReturnType<typeof generateDesign>>;
+      try {
+        designRes = await generateDesign({
+          goal: request.goal,
+          snapshot,
+          policy: envCheck.value,
+          llm: llmPort,
+          budget: budgetTracker.toDesignCallBudget(),
+          signal: callSig.signal,
+        });
+      } finally {
+        callSig.cleanup();
+      }
+
+      // Always record dispatched call in single authoritative budget tracker
+      if (designRes.callDispatched) {
+        const usageForTracker = designRes.ok ? designRes.value.usage : designRes.usage;
+        const recordRes = budgetTracker.recordDispatchedCall(usageForTracker);
+        if (!recordRes.ok && designRes.ok) {
+          // Exceeded cumulative task token budget on returned usage
+          await handleFailure(recordRes.error);
+          return;
+        }
+      }
+
+      // Even if provider ignored AbortSignal and returned late design, cancel ALWAYS wins!
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+
+      const postLlmEnv = await checkEnvironmentStillValid();
+      if (!postLlmEnv.ok) {
+        await handleFailure(postLlmEnv.error);
+        return;
+      }
+
+      if (designRes.ok) {
+        design = designRes.value.design;
+        break;
+      }
+
+      const normalizedError: DomainError =
+        callSig.timedOut() && designRes.error.code === "CANCELLED"
+          ? errFrom("TIMEOUT", "Model design call exceeded maxCallMs timeout", true).error
+          : designRes.error;
+
+      if (
+        shouldRetryModelError({
+          error: normalizedError,
+          retriesUsed: modelRetriesUsed,
+          cancelled: isCancelled(),
+          policyChanged: false,
+          budget: budgetTracker,
+        })
+      ) {
+        modelRetriesUsed += 1;
+        continue;
+      }
+
+      // Domain scope rejections from LLM (UNSUPPORTED / OUT_OF_BOUNDS / FORBIDDEN) go to REJECTED;
+      // NEEDS_INPUT goes to NEEDS_INPUT; budget/provider/timeout errors go to FAILED.
+      const isLlmDomainRejection =
+        normalizedError.code === "UNSUPPORTED" ||
+        normalizedError.code === "OUT_OF_BOUNDS" ||
+        normalizedError.code === "FORBIDDEN";
+      await handleFailure(normalizedError, isLlmDomainRejection);
+      return;
+    }
+
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+
+    const envBeforeCompile = await checkEnvironmentStillValid();
+    if (!envBeforeCompile.ok) {
+      await handleFailure(envBeforeCompile.error);
+      return;
+    }
+
+    const compileRes = compileBuildPlan({
+      taskId,
+      design,
+      snapshot,
+      policy: envBeforeCompile.value,
+    });
+    if (!compileRes.ok) {
+      await handleFailure(compileRes.error, true);
+      return;
+    }
+    const compiledPlan = compileRes.value;
+
+    // -------------------------------------------------------------------------
+    // Stage 3: PLANNING -> VALIDATING (Independent Build Engine validation)
+    // -------------------------------------------------------------------------
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+
+    if (!(await transitionTo("VALIDATING"))) {
+      return;
+    }
+
+    const envForValidation = await checkEnvironmentStillValid();
+    if (!envForValidation.ok) {
+      await handleFailure(envForValidation.error);
+      return;
+    }
+
+    const validationRes = validateBuildPlanForPolicy({
+      expectedTaskId: taskId,
+      request,
+      design,
+      snapshot,
+      plan: compiledPlan,
+      policy: envForValidation.value,
+      capabilities: worldPort.capabilities(),
+    });
+    if (!validationRes.ok) {
+      await handleFailure(validationRes.error);
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 4: Persist verified immutable PLAN -> VALIDATING -> AWAITING_APPROVAL
+    // -------------------------------------------------------------------------
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+
+    const envBeforePlanSave = await checkEnvironmentStillValid();
+    if (!envBeforePlanSave.ok) {
+      await handleFailure(envBeforePlanSave.error);
+      return;
+    }
+
+    const planAppendRes = await appendGuarded({
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: makeEventId("ev-plan"),
+      at: this.host.now(),
+      kind: "PLAN",
+      payload: {
+        plan: compiledPlan,
+        snapshot,
+      },
+    });
+    if (planAppendRes === "STOPPED_CANCELLED") {
+      return;
+    }
+    if (!planAppendRes.ok) {
+      // NEVER enter AWAITING_APPROVAL if persisting the immutable plan failed!
+      await handleFailure(planAppendRes.error);
+      return;
+    }
+
+    // Final check for policy change or cancellation right before publishing AWAITING_APPROVAL
+    const envBeforePublish = await checkEnvironmentStillValid();
+    if (!envBeforePublish.ok) {
+      await handleFailure(envBeforePublish.error);
+      return;
+    }
+
+    await transitionTo("AWAITING_APPROVAL");
+  }
+
+  private async finalizeCancellingToCancelled(
+    journal: ManagedWorldJournal,
+    taskId: string,
+  ): Promise<void> {
+    const MAX_RETRIES = 8;
+    for (let i = 0; i < MAX_RETRIES; i += 1) {
+      const readRes = await journal.read(taskId);
+      if (!readRes.ok) {
+        return;
+      }
+      const summaryRes = extractTaskSummaryFromEvents(readRes.value);
+      if (!summaryRes.ok) {
+        return;
+      }
+      const s = summaryRes.value;
+      if (isTerminalTaskPhase(s.phase)) {
+        return;
+      }
+
+      if (s.phase !== "CANCELLING") {
+        const toCancelling = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: makeEventId("ev-cancel-sync"),
+          at: this.host.now(),
+          kind: "TASK",
+          payload: {
+            eventType: "PHASE_CHANGED",
+            fromPhase: s.phase,
+            toPhase: "CANCELLING",
+            reason: "CANCELLED",
+            error: {
+              phase: s.phase,
+              code: "CANCELLED",
+              message: "Task cancelled during preparation",
+            },
+          },
+        });
+        if (!toCancelling.ok) {
+          if (toCancelling.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return;
+        }
+        // Proceed immediately to CANCELLED on next iteration
+        continue;
+      }
+
+      const toCancelled = await journal.append(taskId, s.revision, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: makeEventId("ev-cancelled"),
+        at: this.host.now(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: "CANCELLING",
+          toPhase: "CANCELLED",
+          reason: "CANCELLED",
+          error: {
+            phase: "CANCELLING",
+            code: "CANCELLED",
+            message: "Task preparation cancelled with 0 world writes",
+          },
+        },
+      });
+      if (toCancelled.ok || toCancelled.error.code !== "REVISION_CONFLICT") {
+        return;
+      }
+    }
+  }
+
+  private async commitTerminalFromLatest(
+    journal: ManagedWorldJournal,
+    taskId: string,
+    toPhase: "FAILED",
+    error: DomainError,
+  ): Promise<void> {
+    const readRes = await journal.read(taskId);
+    if (!readRes.ok) {
+      return;
+    }
+    const summaryRes = extractTaskSummaryFromEvents(readRes.value);
+    if (!summaryRes.ok || isTerminalTaskPhase(summaryRes.value.phase)) {
+      return;
+    }
+    if (summaryRes.value.phase === "CANCELLING") {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+    await journal.append(taskId, summaryRes.value.revision, {
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: makeEventId("ev-failed"),
+      at: this.host.now(),
+      kind: "TASK",
+      payload: {
+        eventType: "PHASE_CHANGED",
+        fromPhase: summaryRes.value.phase,
+        toPhase,
+        reason: error.code,
+        error: {
+          phase: summaryRes.value.phase,
+          code: error.code,
+          message: error.message,
+        },
+      },
+    });
+  }
+}

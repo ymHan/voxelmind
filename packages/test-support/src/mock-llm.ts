@@ -9,7 +9,9 @@ import {
   type DomainError,
   type LlmGenerateDesignInput,
   type LlmGenerateDesignOutput,
+  type LlmGenerateDesignResult,
   type LlmPort,
+  type LlmReservationInput,
   type ModelWorldState,
   type Result,
   type TokenUsage,
@@ -23,17 +25,20 @@ export type MockLlmResponseSpec =
       design: Design;
       usage: TokenUsage;
       gate?: SignalGate;
+      ignoreAbort?: boolean;
     }>
   | Readonly<{
       kind: "RAW_UNTRUSTED_OUTPUT";
       rawOutput: unknown;
       gate?: SignalGate;
+      ignoreAbort?: boolean;
     }>
   | Readonly<{
       kind: "ERROR";
       error: DomainError;
       usage?: TokenUsage;
       gate?: SignalGate;
+      ignoreAbort?: boolean;
     }>;
 
 export type RecordedLlmRequest = Readonly<{
@@ -47,11 +52,13 @@ export type RecordedLlmRequest = Readonly<{
 export interface MockLlmOptions {
   readonly defaultResponse?: MockLlmResponseSpec;
   readonly responses?: readonly MockLlmResponseSpec[];
+  readonly reservation?: TokenUsage;
 }
 
 export interface MockLlmControl {
   enqueue(...responses: readonly MockLlmResponseSpec[]): void;
   setDefaultResponse(response: MockLlmResponseSpec | undefined): void;
+  setReservation(reservation: TokenUsage | undefined): void;
   getCallCount(): number;
   getTotalTokenUsage(): TokenUsage;
   getRecordedRequests(): readonly RecordedLlmRequest[];
@@ -97,6 +104,7 @@ export class MockLlmProvider implements LlmPort {
 
   private readonly queue: MockLlmResponseSpec[] = [];
   private defaultResponse: MockLlmResponseSpec | undefined;
+  private reservation: TokenUsage | undefined;
   private callCount = 0;
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
@@ -104,6 +112,7 @@ export class MockLlmProvider implements LlmPort {
 
   constructor(options: MockLlmOptions = {}) {
     this.defaultResponse = options.defaultResponse;
+    this.reservation = options.reservation;
     if (options.responses !== undefined) {
       this.queue.push(...options.responses);
     }
@@ -114,6 +123,9 @@ export class MockLlmProvider implements LlmPort {
       },
       setDefaultResponse: (response) => {
         this.defaultResponse = response;
+      },
+      setReservation: (reservation) => {
+        this.reservation = reservation;
       },
       getCallCount: () => this.callCount,
       getTotalTokenUsage: () => ({
@@ -130,6 +142,7 @@ export class MockLlmProvider implements LlmPort {
         })),
       reset: () => {
         this.queue.length = 0;
+        this.reservation = undefined;
         this.callCount = 0;
         this.totalInputTokens = 0;
         this.totalOutputTokens = 0;
@@ -138,7 +151,22 @@ export class MockLlmProvider implements LlmPort {
     };
   }
 
+  estimateReservation(_input: LlmReservationInput): Result<TokenUsage> {
+    if (this.reservation === undefined) {
+      return ok({ inputTokens: 0, outputTokens: 0 });
+    }
+    return ok({ ...this.reservation });
+  }
+
   async generateDesign(input: LlmGenerateDesignInput): Promise<Result<LlmGenerateDesignOutput>> {
+    const res = await this.generateDesignDetailed(input);
+    if (res.ok) {
+      return res;
+    }
+    return err(res.error);
+  }
+
+  async generateDesignDetailed(input: LlmGenerateDesignInput): Promise<LlmGenerateDesignResult> {
     const inputCheck = validateLlmGenerateDesignInput(input);
     if (!inputCheck.ok) {
       return inputCheck;
@@ -168,13 +196,17 @@ export class MockLlmProvider implements LlmPort {
     }
 
     if (spec.gate !== undefined) {
-      const gateState = await waitForGateOrAbort(spec.gate, validInput.signal);
-      if (gateState === "ABORTED") {
-        return errFrom("CANCELLED", "LLM request aborted while awaiting response");
+      if (spec.ignoreAbort === true) {
+        await spec.gate.promise;
+      } else {
+        const gateState = await waitForGateOrAbort(spec.gate, validInput.signal);
+        if (gateState === "ABORTED") {
+          return errFrom("CANCELLED", "LLM request aborted while awaiting response");
+        }
       }
     }
 
-    if (validInput.signal.aborted) {
+    if (spec.ignoreAbort !== true && validInput.signal.aborted) {
       return errFrom("CANCELLED", "LLM request aborted before returning response");
     }
 
@@ -182,6 +214,11 @@ export class MockLlmProvider implements LlmPort {
       if (spec.usage !== undefined) {
         this.totalInputTokens += spec.usage.inputTokens;
         this.totalOutputTokens += spec.usage.outputTokens;
+        return {
+          ok: false,
+          error: { ...spec.error },
+          usage: { ...spec.usage },
+        };
       }
       return err({ ...spec.error });
     }

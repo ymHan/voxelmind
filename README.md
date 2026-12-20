@@ -12,9 +12,9 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 
 쓰기 결과를 확인할 수 없으면 재전송을 금지하고, 서버 처리가 끝났다는 증거와 다시 관찰한 세계 상태를 저장할 때까지 해당 세계의 추가 변경을 차단하도록 설계했습니다. [실행 계약](docs/INTERFACES.md) · [보안 정책](docs/SECURITY.md)
 
-## 현재 구현 상태 (M0 · M1 완료, M2 04/12 진행 중)
+## 현재 구현 상태 (M0 · M1 완료, M2 05/12 진행 중)
 
-현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2 01~04단계(설계 기준선 확정, 파일 영속 저널, 재시작·격리 증거 계약 v2, 제품용 OS 배타 잠금·Agent Core 기반·로컬 UDS 서비스/클라이언트)** 까지 완료되었으며, 작업 준비·승인·실행·복구 루프 및 전체 CLI 명령(M2 05~12), 실제 Minecraft 연동(M3), 실제 LLM API 연동(M4), MCP(M5)는 아직 구현 전입니다. 상세 검증 결과는 [M1 검증 보고서](docs/M1_VERIFICATION.md), [M2 World Lock PoC 보고서](docs/M2_WORLD_LOCK_POC.md), [M2 로컬 서비스 기반 검증 보고서](docs/M2_SERVICE_BOOTSTRAP_VERIFICATION.md)에서 확인할 수 있습니다.
+현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2 01~05단계(설계 기준선 확정, 파일 영속 저널, 재시작·격리 증거 계약 v2, 제품용 OS 배타 잠금·Agent Core 기반·로컬 UDS 서비스/클라이언트, `@voxelmind/design-engine` 및 `prepare`/`get`/`cancel` 작업 준비 생명주기)** 까지 완료되었으며, 승인·실행·복구 루프 및 전체 CLI 명령(M2 06~12), 실제 Minecraft 연동(M3), 실제 LLM API 연동(M4), MCP(M5)는 아직 구현 전입니다. 상세 검증 결과는 [M1 검증 보고서](docs/M1_VERIFICATION.md), [M2 World Lock PoC 보고서](docs/M2_WORLD_LOCK_POC.md), [M2 로컬 서비스 기반 검증 보고서](docs/M2_SERVICE_BOOTSTRAP_VERIFICATION.md), [M2 작업 준비 검증 보고서](docs/M2_PREPARATION_VERIFICATION.md)에서 확인할 수 있습니다.
 
 ### 구현된 패키지
 
@@ -25,10 +25,11 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 | `@voxelmind/world-engine`  | `packages/world-engine`  | `WorldPort` 주입 기반 읽기 전용 세계 관찰(`observeWorld`), 스냅샷 생성·무결성 검증, 결정론적 차이 계산(`diffSnapshots`)                   |
 | `@voxelmind/voxel-engine`  | `packages/voxel-engine`  | 순수 결정론적 `BUILD` 계획 컴파일러(`compileBuildPlan`), 비파괴 규칙, `(y, x, z)` 정렬, 전체 `target`과 `operations` 분리                 |
 | `@voxelmind/build-engine`  | `packages/build-engine`  | `compileBuildPlan`에 의존하지 않는 쓰기 없는 정책 검증기(`validateBuildPlanForPolicy`, `authorized: false`), 변조·권한·기능·NFR-01 검사   |
+| `@voxelmind/design-engine` | `packages/design-engine` | 무손실 `ModelWorldState` 압축(`default-exceptions-v1`), NFR-03 모델 호출·토큰 예산 추적, `LlmPort` 주입 기반 `generateDesign()`           |
 | `@voxelmind/journal-store` | `packages/journal-store` | append-only 프레이밍 파일 저널(`FileJournal`), 손상 A~H·`STORE_UNCERTAIN` 격리, `recoverWorldOnRestart`, 제품 `OS_WORLD_LOCK` 소유권 검증 |
 | `@voxelmind/world-lock`    | `packages/world-lock`    | Node-API v8 Linux 직접 `flock(2)` 커널 잠금 어댑터(`LinuxFlockWorldLockPort`, `acquireServiceEndpointLock`), `O_CLOEXEC`/`O_NOFOLLOW`     |
-| `@voxelmind/agent-core`    | `packages/agent-core`    | 신뢰된 `WorldRegistry` 별칭 정규화, `AgentCoreService` 부트스트랩·생명주기·재시작 복원 오케스트레이션·안전 종료(추상 포트 의존)           |
-| `@voxelmind/cli`           | `apps/cli`               | 로컬 서비스 조립부(`LocalTaskServiceHost`), `0700`/`0600` UDS NDJSON IPC 서버·세션 인증, IPC 클라이언트(`LocalServiceIpcClient`) 기반     |
+| `@voxelmind/agent-core`    | `packages/agent-core`    | 신뢰된 `WorldRegistry`, `AgentCoreService` 부트스트랩·생명주기·`prepare`/`get`/`cancel` 준비 파이프라인·재시작 복원·안전 종료             |
+| `@voxelmind/cli`           | `apps/cli`               | 로컬 서비스 조립부(`LocalTaskServiceHost`), `0700`/`0600` UDS NDJSON IPC 서버·세션 인증, 64 KiB 분할 미리보기 포함 IPC 클라이언트         |
 
 ### 모의 환경 기준 집 검증 결과
 

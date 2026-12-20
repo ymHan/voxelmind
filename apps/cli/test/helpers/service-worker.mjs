@@ -441,4 +441,95 @@ if (config.action === "run-service") {
     revision: rev,
   });
   setInterval(() => {}, 1000);
+} else if (config.action === "prepare-midflight-and-wait-sigkill") {
+  // Separate OS process running real LocalTaskServiceHost + OS flock + FileJournal,
+  // stalling in PLANNING so the parent can SIGKILL it mid-preparation!
+  const region = config.region;
+  const worldId = config.worldId;
+  const policy = {
+    version: "policy-v1",
+    worldId,
+    region,
+    allowedBlocks: ["minecraft:stone", "minecraft:oak_planks"],
+    maxAxis: 16,
+    maxVolume: 4096,
+    maxChanges: 512,
+    maxExecutionMs: 120_000,
+    maxCallMs: 60_000,
+    maxModelCalls: 2,
+    maxTokens: 8_000,
+  };
+  const cells = [];
+  for (let y = region.min.y; y <= region.max.y; y += 1) {
+    for (let x = region.min.x; x <= region.max.x; x += 1) {
+      for (let z = region.min.z; z <= region.max.z; z += 1) {
+        cells.push({ position: { x, y, z }, block: "minecraft:air" });
+      }
+    }
+  }
+  const snapHash = computeSnapshotHash({ worldId, region, cells });
+  const stubWorld = {
+    capabilities: () => ({
+      conditionalWrite: true,
+      exclusiveEditing: false,
+      placementWithoutSupport: true,
+      readableBlocks: ["minecraft:air", "minecraft:stone", "minecraft:oak_planks"],
+      writableBlocks: ["minecraft:stone", "minecraft:oak_planks"],
+    }),
+    read: async () => ({
+      ok: true,
+      value: { worldId, region, cells, hash: snapHash, observedAt: "2026-12-16T00:00:00.000Z" },
+    }),
+    apply: async () => ({
+      ok: false,
+      error: { code: "UNSUPPORTED", message: "no writes", retryable: false },
+    }),
+    resolve: async (_w, opId) => ({
+      ok: true,
+      value: { operationId: opId, processing: "UNKNOWN", outcome: "UNKNOWN" },
+    }),
+    verifyOwnership: async () => ({ ok: true, value: { owned: false } }),
+  };
+  let notifiedPlanning = false;
+  let taskIdHolder = "";
+  const hangingLlm = {
+    generateDesign: () =>
+      new Promise(() => {
+        if (!notifiedPlanning) {
+          notifiedPlanning = true;
+          sendIpc({
+            type: "IN_PLANNING_READY_FOR_SIGKILL",
+            pid: process.pid,
+            taskId: taskIdHolder,
+          });
+        }
+      }),
+  };
+
+  const host = new LocalTaskServiceHost({
+    dataDir: config.dataDir,
+    runtimeDir: config.runtimeDir,
+    worlds: [{ canonicalWorldId: worldId }],
+    worldPort: stubWorld,
+    llmPort: hangingLlm,
+    policyProvider: () => ({ ok: true, value: policy }),
+  });
+  const started = await host.start();
+  if (!started.ok) {
+    sendIpc({ type: "ERROR", error: started.error });
+    process.exit(2);
+  }
+  const prep = await host
+    .getAgentCore()
+    .prepare(
+      { goal: "Midflight crash house", worldId, region },
+      config.requestId,
+      new AbortController().signal,
+    );
+  if (!prep.ok) {
+    sendIpc({ type: "ERROR", error: prep.error });
+    process.exit(3);
+  }
+  taskIdHolder = prep.value.taskId;
+  setInterval(() => {}, 1000);
 }

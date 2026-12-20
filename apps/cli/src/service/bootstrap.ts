@@ -4,8 +4,10 @@ import {
   AgentCoreService,
   WorldRegistry,
   type ManagedWorldBootstrapRecord,
+  type PolicyResolver,
   type ServiceStartReport,
   type TrustedWorldConfig,
+  type WorldPortResolver,
 } from "@voxelmind/agent-core";
 import {
   FileJournal,
@@ -18,8 +20,10 @@ import {
   errFrom,
   ok,
   type DomainError,
+  type LlmPort,
   type Result,
   type ServiceLifecycleState,
+  type WorldPort,
 } from "@voxelmind/shared";
 import {
   LinuxFlockWorldLockPort,
@@ -45,6 +49,10 @@ export type LocalTaskServiceOptions = Readonly<{
   worlds: readonly TrustedWorldConfig[];
   initialWorldIds?: readonly string[];
   worldLockOptions?: LinuxFlockWorldLockOptions;
+  worldPort?: WorldPort;
+  worldPortResolver?: WorldPortResolver;
+  llmPort?: LlmPort;
+  policyProvider?: PolicyResolver;
   maxMessageBytes?: number;
   maxConnections?: number;
   idleTimeoutMs?: number;
@@ -198,6 +206,14 @@ export class LocalTaskServiceHost {
           worldId,
         });
       },
+      ...(this.options.worldPort !== undefined ? { worldPort: this.options.worldPort } : {}),
+      ...(this.options.worldPortResolver !== undefined
+        ? { worldPortResolver: this.options.worldPortResolver }
+        : {}),
+      ...(this.options.llmPort !== undefined ? { llmPort: this.options.llmPort } : {}),
+      ...(this.options.policyProvider !== undefined
+        ? { policyProvider: this.options.policyProvider }
+        : {}),
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       onOwnershipLost: (event) => {
         if (this.options.onEmergencyShutdown !== undefined) {
@@ -234,6 +250,9 @@ export class LocalTaskServiceHost {
         principalId: this.principalId,
         getServiceStatus: () => core.getServiceStatus(),
         getWorldStatus: (worldId) => core.getWorldStatus(worldId),
+        prepareTask: (request, requestId, signal) => core.prepare(request, requestId, signal),
+        getTask: (taskId) => core.get(taskId),
+        cancelTask: (taskId) => core.cancel(taskId),
       },
       ...(this.options.maxMessageBytes !== undefined
         ? { maxMessageBytes: this.options.maxMessageBytes }

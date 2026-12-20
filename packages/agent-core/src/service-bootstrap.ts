@@ -1,10 +1,13 @@
 import {
   type DomainError,
   type JournalPort,
+  type LlmPort,
+  type Policy,
   type QuarantinedWriteRef,
   type Result,
   type WorldLockPort,
   type WorldOwnershipLease,
+  type WorldPort,
 } from "@voxelmind/shared";
 import { type WorldRegistry } from "./world-registry.js";
 
@@ -55,6 +58,9 @@ export type WorldRestartRecoverer = (
 
 export type StorageEnvironmentValidator = (dataDir: string) => Result<true>;
 
+export type WorldPortResolver = (canonicalWorldId: string) => Result<WorldPort>;
+export type PolicyResolver = (canonicalWorldId: string) => Result<Policy>;
+
 export type AgentCoreServiceConfig = Readonly<{
   dataDir: string;
   principalId: string;
@@ -67,6 +73,15 @@ export type AgentCoreServiceConfig = Readonly<{
   journalFactory: WorldJournalFactory;
   restartRecoverer: WorldRestartRecoverer;
   validateStorageEnvironment?: StorageEnvironmentValidator;
+  /**
+   * Optional M2 05 preparation ports. When provided, TaskService.prepare() runs the full
+   * OBSERVING -> PLANNING -> VALIDATING -> AWAITING_APPROVAL preparation lifecycle.
+   * When omitted (e.g. minimal bootstrap mode), prepare() returns explicit UNSUPPORTED.
+   */
+  worldPort?: WorldPort;
+  worldPortResolver?: WorldPortResolver;
+  llmPort?: LlmPort;
+  policyProvider?: PolicyResolver;
   now?: () => string;
   onOwnershipLost?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
 }>;

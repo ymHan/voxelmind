@@ -10,7 +10,14 @@
     }
   },
   "dependencies": {
-    "@voxelmind/shared": "workspace:*"
+    "@voxelmind/build-engine": "workspace:*",
+    "@voxelmind/design-engine": "workspace:*",
+    "@voxelmind/shared": "workspace:*",
+    "@voxelmind/voxel-engine": "workspace:*",
+    "@voxelmind/world-engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@voxelmind/test-support": "workspace:*"
   },
   "scripts": {
     "build": "tsc",

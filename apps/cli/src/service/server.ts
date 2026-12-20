@@ -2,18 +2,28 @@ import fs from "node:fs";
 import net from "node:net";
 import {
   IPC_MAX_MESSAGE_BYTES,
+  IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS,
+  IPC_MAX_PLAN_TARGET_PAGE_ITEMS,
   IPC_PROTOCOL_VERSION,
   err,
   errFrom,
   ok,
   validateIpcRequestEnvelope,
+  type CancelTaskResult,
   type IpcAuthenticateResult,
   type IpcPingResult,
+  type IpcPlanPageSection,
+  type IpcPlanPreviewDescriptor,
   type IpcRequestEnvelope,
   type IpcServiceStatusResult,
   type IpcSessionCloseResult,
+  type IpcTaskGetPlanPageResult,
+  type IpcTaskGetResult,
   type IpcWorldStatusResult,
   type Result,
+  type TaskReceipt,
+  type TaskRequest,
+  type TaskView,
 } from "@voxelmind/shared";
 import { NdjsonLineDecoder } from "../ipc/framing.js";
 import { encodeNdjsonMessage, makeIpcResponse, sanitizeIpcError } from "../ipc/protocol.js";
@@ -27,6 +37,13 @@ export interface IpcServiceHandler {
   readonly principalId: string;
   getServiceStatus(): Promise<Result<IpcServiceStatusResult>>;
   getWorldStatus(worldId: string): Promise<Result<IpcWorldStatusResult>>;
+  prepareTask?(
+    request: TaskRequest,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>>;
+  getTask?(taskId: string): Promise<Result<TaskView>>;
+  cancelTask?(taskId: string): Promise<Result<CancelTaskResult>>;
 }
 
 export type UdsIpcServerOptions = Readonly<{
@@ -390,11 +407,172 @@ export class UdsIpcServer {
         const worldId = String(req.payload["worldId"] ?? "");
         return this.handler.getWorldStatus(worldId);
       }
+      case "task.prepare": {
+        if (this.handler.prepareTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.prepare is not enabled on this service");
+        }
+        const request = req.payload["request"] as TaskRequest;
+        const requestId = String(req.payload["requestId"] ?? "");
+        // Per INTERFACES.md §4: connection drop after registration commit does NOT cancel task.
+        // Background preparation uses its own AbortController inside AgentCoreService.
+        const preCommitController = new AbortController();
+        return this.handler.prepareTask(request, requestId, preCommitController.signal);
+      }
+      case "task.get": {
+        if (this.handler.getTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.get is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        const viewRes = await this.handler.getTask(taskId);
+        if (!viewRes.ok) {
+          return viewRes;
+        }
+        return this.formatTaskGetResult(req.requestId, viewRes.value);
+      }
+      case "task.getPlanPage": {
+        if (this.handler.getTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.getPlanPage is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        const planHash = String(req.payload["planHash"] ?? "");
+        const revision = Number(req.payload["revision"]);
+        const section = req.payload["section"] as IpcPlanPageSection;
+        const offset = Number(req.payload["offset"]);
+        const limit = Number(req.payload["limit"]);
+        const viewRes = await this.handler.getTask(taskId);
+        if (!viewRes.ok) {
+          return viewRes;
+        }
+        return this.buildPlanPageResult(viewRes.value, {
+          taskId,
+          planHash,
+          revision,
+          section,
+          offset,
+          limit,
+        });
+      }
+      case "task.cancel": {
+        if (this.handler.cancelTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.cancel is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        return this.handler.cancelTask(taskId);
+      }
       case "session.close": {
         const closeValue: IpcSessionCloseResult = { closing: true };
         return ok(closeValue);
       }
     }
+  }
+
+  private formatTaskGetResult(requestId: string, view: TaskView): Result<IpcTaskGetResult> {
+    const inlineCandidate: IpcTaskGetResult = {
+      taskView: view,
+      planInline: true,
+    };
+    const inlineEncoded = encodeNdjsonMessage(
+      makeIpcResponse(requestId, ok(inlineCandidate)),
+      this.maxMessageBytes,
+    );
+    if (inlineEncoded.ok || view.plan === undefined) {
+      return ok(inlineCandidate);
+    }
+
+    // Inline plan exceeds bounded 64 KiB frame: never silently omit target/operations;
+    // return compact TaskView + explicit planPreview bound to (taskId, planHash, revision).
+    const { plan, ...viewWithoutPlan } = view;
+    const planPreview: IpcPlanPreviewDescriptor = {
+      taskId: view.taskId,
+      planHash: plan.hash,
+      revision: view.revision,
+      schemaVersion: plan.schemaVersion,
+      kind: plan.kind,
+      ...(plan.sourceTaskId !== undefined ? { sourceTaskId: plan.sourceTaskId } : {}),
+      worldId: plan.worldId,
+      region: plan.region,
+      snapshotHash: plan.snapshotHash,
+      policyVersion: plan.policyVersion,
+      totalTargetCells: plan.target.length,
+      totalOperations: plan.operations.length,
+      maxTargetPageItems: IPC_MAX_PLAN_TARGET_PAGE_ITEMS,
+      maxOperationsPageItems: IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS,
+    };
+    return ok({
+      taskView: viewWithoutPlan,
+      planInline: false,
+      planPreview,
+    });
+  }
+
+  private buildPlanPageResult(
+    view: TaskView,
+    params: Readonly<{
+      taskId: string;
+      planHash: string;
+      revision: number;
+      section: IpcPlanPageSection;
+      offset: number;
+      limit: number;
+    }>,
+  ): Result<IpcTaskGetPlanPageResult> {
+    if (view.plan === undefined) {
+      return errFrom("INVALID_INPUT", `Task "${params.taskId}" does not have a stored plan`);
+    }
+    if (view.plan.hash !== params.planHash) {
+      return errFrom(
+        "STALE_PLAN",
+        `Requested planHash does not match current stored plan on task "${params.taskId}"`,
+      );
+    }
+    if (view.revision !== params.revision) {
+      return errFrom(
+        "REVISION_CONFLICT",
+        `Requested revision ${params.revision} does not match current task revision ${view.revision}`,
+      );
+    }
+
+    if (params.section === "target") {
+      const totalCount = view.plan.target.length;
+      if (params.offset > totalCount) {
+        return errFrom(
+          "INVALID_INPUT",
+          `Page offset ${params.offset} exceeds target length ${totalCount}`,
+        );
+      }
+      const items = view.plan.target.slice(params.offset, params.offset + params.limit);
+      const next = params.offset + items.length;
+      return ok({
+        taskId: view.taskId,
+        planHash: view.plan.hash,
+        revision: view.revision,
+        section: "target",
+        offset: params.offset,
+        totalCount,
+        nextOffset: next < totalCount ? next : null,
+        items,
+      });
+    }
+
+    const totalCount = view.plan.operations.length;
+    if (params.offset > totalCount) {
+      return errFrom(
+        "INVALID_INPUT",
+        `Page offset ${params.offset} exceeds operations length ${totalCount}`,
+      );
+    }
+    const items = view.plan.operations.slice(params.offset, params.offset + params.limit);
+    const next = params.offset + items.length;
+    return ok({
+      taskId: view.taskId,
+      planHash: view.plan.hash,
+      revision: view.revision,
+      section: "operations",
+      offset: params.offset,
+      totalCount,
+      nextOffset: next < totalCount ? next : null,
+      items,
+    });
   }
 
   private writeEnvelope(socket: net.Socket, requestId: string, result: Result<unknown>): void {

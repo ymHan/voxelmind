@@ -226,12 +226,32 @@ importers:
       '@voxelmind/world-lock':
         specifier: workspace:*
         version: link:../../packages/world-lock
+    devDependencies:
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../../packages/test-support
 
   packages/agent-core:
     dependencies:
+      '@voxelmind/build-engine':
+        specifier: workspace:*
+        version: link:../build-engine
+      '@voxelmind/design-engine':
+        specifier: workspace:*
+        version: link:../design-engine
       '@voxelmind/shared':
         specifier: workspace:*
         version: link:../shared
+      '@voxelmind/voxel-engine':
+        specifier: workspace:*
+        version: link:../voxel-engine
+      '@voxelmind/world-engine':
+        specifier: workspace:*
+        version: link:../world-engine
+    devDependencies:
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../test-support
 
   packages/build-engine:
     dependencies:
@@ -248,6 +268,16 @@ importers:
       '@voxelmind/world-engine':
         specifier: workspace:*
         version: link:../world-engine
+
+  packages/design-engine:
+    dependencies:
+      '@voxelmind/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../test-support
 
   packages/journal-store:
     dependencies:

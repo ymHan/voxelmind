@@ -1,14 +1,36 @@
-import { errFrom, ok, type Result } from "./errors.js";
 import {
+  isPlanKind,
+  validateCell,
+  validateOperation,
+  validateTaskRequest,
+  type Cell,
+  type Operation,
+  type PlanKind,
+  type TaskRequest,
+} from "./contracts.js";
+import { errFrom, ok, type Result } from "./errors.js";
+import { validateRegion, type Region } from "./geometry.js";
+import {
+  SCHEMA_VERSION,
+  hasOwn,
   isNonEmptyId,
   isNonEmptyString,
   isNonNegativeSafeInteger,
   isPlainObject,
+  isPositiveSafeInteger,
   isUtcIsoTimestamp,
   validateObjectKeys,
   validateResult,
+  type SchemaVersion,
 } from "./primitives.js";
-import { validateWorldGate, type WorldGate } from "./task.js";
+import { isSha256Hex } from "./snapshot-hash.js";
+import {
+  validateTaskReceipt,
+  validateTaskView,
+  validateWorldGate,
+  type TaskView,
+  type WorldGate,
+} from "./task.js";
 import { isWorldKey } from "./world-key.js";
 
 export const IPC_PROTOCOL_VERSION = "1" as const;
@@ -21,11 +43,22 @@ export type IpcProtocolVersion = typeof IPC_PROTOCOL_VERSION;
  */
 export const IPC_MAX_MESSAGE_BYTES = 64 * 1024;
 
+/**
+ * Bounded per-page item limits for paginated BuildPlan preview retrieval over 64 KiB UDS frames.
+ * 250 target cells ≈ 16.5 KiB; 120 operations ≈ 21 KiB (safely below IPC_MAX_MESSAGE_BYTES).
+ */
+export const IPC_MAX_PLAN_TARGET_PAGE_ITEMS = 250;
+export const IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS = 120;
+
 export const IPC_METHODS = [
   "session.authenticate",
   "service.ping",
   "service.status",
   "world.status",
+  "task.prepare",
+  "task.get",
+  "task.getPlanPage",
+  "task.cancel",
   "session.close",
 ] as const;
 
@@ -119,12 +152,91 @@ export type IpcSessionCloseResult = Readonly<{
   closing: true;
 }>;
 
+export type IpcTaskPreparePayload = Readonly<{
+  request: TaskRequest;
+  requestId: string;
+}>;
+
+export type IpcTaskGetPayload = Readonly<{
+  taskId: string;
+}>;
+
+export type IpcPlanPreviewDescriptor = Readonly<{
+  taskId: string;
+  planHash: string;
+  revision: number;
+  schemaVersion: SchemaVersion;
+  kind: PlanKind;
+  sourceTaskId?: string;
+  worldId: string;
+  region: Region;
+  snapshotHash: string;
+  policyVersion: string;
+  totalTargetCells: number;
+  totalOperations: number;
+  maxTargetPageItems: number;
+  maxOperationsPageItems: number;
+}>;
+
+export type IpcTaskGetResult = Readonly<{
+  taskView: TaskView;
+  planInline: boolean;
+  planPreview?: IpcPlanPreviewDescriptor;
+}>;
+
+export const IPC_PLAN_PAGE_SECTIONS = ["target", "operations"] as const;
+export type IpcPlanPageSection = (typeof IPC_PLAN_PAGE_SECTIONS)[number];
+
+export type IpcTaskGetPlanPagePayload = Readonly<{
+  taskId: string;
+  planHash: string;
+  revision: number;
+  section: IpcPlanPageSection;
+  offset: number;
+  limit: number;
+}>;
+
+export type IpcTaskGetPlanPageResult =
+  | Readonly<{
+      taskId: string;
+      planHash: string;
+      revision: number;
+      section: "target";
+      offset: number;
+      totalCount: number;
+      nextOffset: number | null;
+      items: readonly Cell[];
+    }>
+  | Readonly<{
+      taskId: string;
+      planHash: string;
+      revision: number;
+      section: "operations";
+      offset: number;
+      totalCount: number;
+      nextOffset: number | null;
+      items: readonly Operation[];
+    }>;
+
+export type IpcTaskCancelPayload = Readonly<{
+  taskId: string;
+}>;
+
 export function isIpcMethod(value: unknown): value is IpcMethod {
   return typeof value === "string" && IPC_METHOD_SET.has(value);
 }
 
 function containsInjectedPrincipalField(obj: Record<string, unknown>): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, "principalId");
+  if (Object.prototype.hasOwnProperty.call(obj, "principalId")) {
+    return true;
+  }
+  if (
+    isPlainObject(obj["request"]) &&
+    Object.prototype.hasOwnProperty.call(obj["request"], "principalId")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnvelope> {
@@ -190,6 +302,63 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
     }
     if (!isNonEmptyString(pRes.value["worldId"])) {
       return errFrom("INVALID_INPUT", "payload.worldId must be a non-empty string");
+    }
+  } else if (method === "task.prepare") {
+    const pRes = validateObjectKeys(payload, "payload", ["request", "requestId"]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    const reqRes = validateTaskRequest(pRes.value["request"], "payload.request");
+    if (!reqRes.ok) {
+      return reqRes;
+    }
+    if (!isNonEmptyId(pRes.value["requestId"])) {
+      return errFrom("INVALID_INPUT", "payload.requestId must be a non-empty trimmed ID");
+    }
+  } else if (method === "task.get" || method === "task.cancel") {
+    const pRes = validateObjectKeys(payload, "payload", ["taskId"]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    if (!isNonEmptyId(pRes.value["taskId"])) {
+      return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+  } else if (method === "task.getPlanPage") {
+    const pRes = validateObjectKeys(payload, "payload", [
+      "taskId",
+      "planHash",
+      "revision",
+      "section",
+      "offset",
+      "limit",
+    ]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    const r = pRes.value;
+    if (!isNonEmptyId(r["taskId"])) {
+      return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
+    }
+    if (!isSha256Hex(r["planHash"])) {
+      return errFrom("INVALID_INPUT", "payload.planHash must be a valid SHA-256 hex digest");
+    }
+    if (!isPositiveSafeInteger(r["revision"])) {
+      return errFrom("INVALID_INPUT", "payload.revision must be a positive safe integer");
+    }
+    const section = r["section"];
+    if (section !== "target" && section !== "operations") {
+      return errFrom("INVALID_INPUT", 'payload.section must be "target" or "operations"');
+    }
+    if (!isNonNegativeSafeInteger(r["offset"])) {
+      return errFrom("INVALID_INPUT", "payload.offset must be a non-negative safe integer");
+    }
+    const maxLimit =
+      section === "target" ? IPC_MAX_PLAN_TARGET_PAGE_ITEMS : IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS;
+    if (!isPositiveSafeInteger(r["limit"]) || r["limit"] > maxLimit) {
+      return errFrom(
+        "LIMIT_EXCEEDED",
+        `payload.limit must be between 1 and ${maxLimit} for section "${section}"`,
+      );
     }
   } else {
     // service.ping, service.status, session.close take an empty payload object
@@ -448,3 +617,227 @@ export function validateIpcSessionCloseResult(value: unknown): Result<IpcSession
   }
   return ok({ closing: true });
 }
+
+export function validateIpcPlanPreviewDescriptor(
+  value: unknown,
+  label = "planPreview",
+): Result<IpcPlanPreviewDescriptor> {
+  const objRes = validateObjectKeys(
+    value,
+    label,
+    [
+      "taskId",
+      "planHash",
+      "revision",
+      "schemaVersion",
+      "kind",
+      "worldId",
+      "region",
+      "snapshotHash",
+      "policyVersion",
+      "totalTargetCells",
+      "totalOperations",
+      "maxTargetPageItems",
+      "maxOperationsPageItems",
+    ],
+    ["sourceTaskId"],
+  );
+  if (!objRes.ok) return objRes;
+  const r = objRes.value;
+
+  if (!isNonEmptyId(r["taskId"])) {
+    return errFrom("INVALID_INPUT", `${label}.taskId must be a non-empty ID`);
+  }
+  if (!isSha256Hex(r["planHash"])) {
+    return errFrom("INVALID_INPUT", `${label}.planHash must be a valid SHA-256 hex digest`);
+  }
+  if (!isPositiveSafeInteger(r["revision"])) {
+    return errFrom("INVALID_INPUT", `${label}.revision must be a positive safe integer`);
+  }
+  if (r["schemaVersion"] !== SCHEMA_VERSION) {
+    return errFrom("INVALID_INPUT", `${label}.schemaVersion must be "${SCHEMA_VERSION}"`);
+  }
+  if (!isPlanKind(r["kind"])) {
+    return errFrom("INVALID_INPUT", `${label}.kind must be "BUILD" or "RECOVERY"`);
+  }
+  let sourceTaskId: string | undefined;
+  if (hasOwn(r, "sourceTaskId")) {
+    if (!isNonEmptyId(r["sourceTaskId"])) {
+      return errFrom("INVALID_INPUT", `${label}.sourceTaskId must be a non-empty ID`);
+    }
+    sourceTaskId = r["sourceTaskId"];
+  }
+  if (!isNonEmptyId(r["worldId"])) {
+    return errFrom("INVALID_INPUT", `${label}.worldId must be a non-empty ID`);
+  }
+  const regionRes = validateRegion(r["region"], `${label}.region`);
+  if (!regionRes.ok) return regionRes;
+  if (!isSha256Hex(r["snapshotHash"])) {
+    return errFrom("INVALID_INPUT", `${label}.snapshotHash must be a valid SHA-256 hex digest`);
+  }
+  if (!isNonEmptyId(r["policyVersion"])) {
+    return errFrom("INVALID_INPUT", `${label}.policyVersion must be a non-empty ID`);
+  }
+  if (!isNonNegativeSafeInteger(r["totalTargetCells"])) {
+    return errFrom("INVALID_INPUT", `${label}.totalTargetCells must be >= 0 integer`);
+  }
+  if (!isNonNegativeSafeInteger(r["totalOperations"])) {
+    return errFrom("INVALID_INPUT", `${label}.totalOperations must be >= 0 integer`);
+  }
+  if (
+    !isPositiveSafeInteger(r["maxTargetPageItems"]) ||
+    r["maxTargetPageItems"] > IPC_MAX_PLAN_TARGET_PAGE_ITEMS
+  ) {
+    return errFrom("INVALID_INPUT", `${label}.maxTargetPageItems is invalid`);
+  }
+  if (
+    !isPositiveSafeInteger(r["maxOperationsPageItems"]) ||
+    r["maxOperationsPageItems"] > IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS
+  ) {
+    return errFrom("INVALID_INPUT", `${label}.maxOperationsPageItems is invalid`);
+  }
+
+  return ok({
+    taskId: r["taskId"],
+    planHash: r["planHash"],
+    revision: r["revision"],
+    schemaVersion: SCHEMA_VERSION,
+    kind: r["kind"],
+    ...(sourceTaskId !== undefined ? { sourceTaskId } : {}),
+    worldId: r["worldId"],
+    region: regionRes.value,
+    snapshotHash: r["snapshotHash"],
+    policyVersion: r["policyVersion"],
+    totalTargetCells: r["totalTargetCells"],
+    totalOperations: r["totalOperations"],
+    maxTargetPageItems: r["maxTargetPageItems"],
+    maxOperationsPageItems: r["maxOperationsPageItems"],
+  });
+}
+
+export function validateIpcTaskGetResult(value: unknown): Result<IpcTaskGetResult> {
+  const objRes = validateObjectKeys(
+    value,
+    "taskGetResult",
+    ["taskView", "planInline"],
+    ["planPreview"],
+  );
+  if (!objRes.ok) return objRes;
+  const r = objRes.value;
+
+  const viewRes = validateTaskView(r["taskView"], "taskGetResult.taskView");
+  if (!viewRes.ok) return viewRes;
+  if (typeof r["planInline"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "taskGetResult.planInline must be a boolean");
+  }
+
+  let planPreview: IpcPlanPreviewDescriptor | undefined;
+  if (hasOwn(r, "planPreview")) {
+    const prevRes = validateIpcPlanPreviewDescriptor(r["planPreview"], "taskGetResult.planPreview");
+    if (!prevRes.ok) return prevRes;
+    planPreview = prevRes.value;
+    if (
+      planPreview.taskId !== viewRes.value.taskId ||
+      planPreview.revision !== viewRes.value.revision ||
+      planPreview.planHash !== viewRes.value.planHash
+    ) {
+      return errFrom(
+        "INVALID_INPUT",
+        "taskGetResult.planPreview metadata does not match taskView taskId/revision/planHash",
+      );
+    }
+  }
+
+  if (!r["planInline"] && viewRes.value.planHash !== undefined && planPreview === undefined) {
+    return errFrom(
+      "INVALID_INPUT",
+      "taskGetResult.planPreview is required when planInline is false and planHash is present",
+    );
+  }
+
+  return ok({
+    taskView: viewRes.value,
+    planInline: r["planInline"],
+    ...(planPreview !== undefined ? { planPreview } : {}),
+  });
+}
+
+export function validateIpcTaskGetPlanPageResult(value: unknown): Result<IpcTaskGetPlanPageResult> {
+  const objRes = validateObjectKeys(value, "taskPlanPage", [
+    "taskId",
+    "planHash",
+    "revision",
+    "section",
+    "offset",
+    "totalCount",
+    "nextOffset",
+    "items",
+  ]);
+  if (!objRes.ok) return objRes;
+  const r = objRes.value;
+
+  if (!isNonEmptyId(r["taskId"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.taskId must be a non-empty ID");
+  }
+  if (!isSha256Hex(r["planHash"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.planHash must be a valid SHA-256 hex digest");
+  }
+  if (!isPositiveSafeInteger(r["revision"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.revision must be a positive safe integer");
+  }
+  const section = r["section"];
+  if (section !== "target" && section !== "operations") {
+    return errFrom("INVALID_INPUT", 'taskPlanPage.section must be "target" or "operations"');
+  }
+  if (!isNonNegativeSafeInteger(r["offset"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.offset must be a non-negative integer");
+  }
+  if (!isNonNegativeSafeInteger(r["totalCount"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.totalCount must be a non-negative integer");
+  }
+  const nextOffsetRaw = r["nextOffset"];
+  if (nextOffsetRaw !== null && !isNonNegativeSafeInteger(nextOffsetRaw)) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.nextOffset must be null or non-negative integer");
+  }
+  if (!Array.isArray(r["items"])) {
+    return errFrom("INVALID_INPUT", "taskPlanPage.items must be an array");
+  }
+
+  if (section === "target") {
+    const items: Cell[] = [];
+    for (let i = 0; i < r["items"].length; i += 1) {
+      const cRes = validateCell(r["items"][i], `taskPlanPage.items[${i}]`);
+      if (!cRes.ok) return cRes;
+      items.push(cRes.value);
+    }
+    return ok({
+      taskId: r["taskId"],
+      planHash: r["planHash"],
+      revision: r["revision"],
+      section: "target",
+      offset: r["offset"],
+      totalCount: r["totalCount"],
+      nextOffset: nextOffsetRaw,
+      items,
+    });
+  }
+
+  const items: Operation[] = [];
+  for (let i = 0; i < r["items"].length; i += 1) {
+    const opRes = validateOperation(r["items"][i], `taskPlanPage.items[${i}]`);
+    if (!opRes.ok) return opRes;
+    items.push(opRes.value);
+  }
+  return ok({
+    taskId: r["taskId"],
+    planHash: r["planHash"],
+    revision: r["revision"],
+    section: "operations",
+    offset: r["offset"],
+    totalCount: r["totalCount"],
+    nextOffset: nextOffsetRaw,
+    items,
+  });
+}
+
+export { validateTaskReceipt };

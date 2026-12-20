@@ -335,9 +335,10 @@ flowchart TD
 - **완료 조건**: 프로세스 간 OS 배타 잠금 및 9종 잠금 장애 시나리오 통합 테스트 통과.
 - **관련 AT/NFR**: `AT-08`, `AT-09`, `NFR-05`, `NFR-08`.
 
-### 05단계 — 작업 준비 생명주기 (`design-engine` + `prepare`/`get`/`cancel`)
+### 05단계 — 작업 준비 생명주기 (`design-engine` + `prepare`/`get`/`cancel`) (완료)
 
 - **목적**: `prepare`의 즉시 `taskId` 반환, 백그라운드 `CREATED → OBSERVING → PLANNING → VALIDATING → AWAITING_APPROVAL` 파이프라인, 준비 중 `get`/`cancel`, `NEEDS_INPUT`/`REJECTED`, 모델 예산 검사를 구현한다.
+- **완료 증거 (2026-12-16)**: [M2_PREPARATION_VERIFICATION.md](M2_PREPARATION_VERIFICATION.md) `PASS` — `@voxelmind/design-engine`(무손실 `default-exceptions-v1` 압축, NFR-03 호출·토큰 예산 추적, `generateDesign()`), `@voxelmind/agent-core` 준비 상태 머신(`prepare`/`get`/`cancel`, `requestId` 멱등성, `revision` 취소 경쟁, `NEEDS_INPUT` 보완, 읽기·모델 최대 1회 재시도, 정책 변경·격리 차단), `apps/cli` UDS IPC 준비·조회·64 KiB 분할 계획 미리보기(`task.getPlanPage`), 기준 집 및 `SIGKILL` 재시작 검증 완료(쓰기 0회, 10개 패키지 50파일 268건 2회 반복 통과).
 - **선행 조건**: 04단계 완료.
 - **구현 범위**: `packages/design-engine`(`LlmPort` 주입, `ModelWorldState` 압축, 호출 전 토큰/횟수 예산 검증, 최대 1회 읽기/모델 재시도), `agent-core` 준비 상태 머신, `requestId` 멱등성, 준비 중 취소(늦은 준비 결과의 상태 복원 차단), 작업 잠금(`BUSY`).
 - **제외 범위**: 승인 발급·실행 시작(06단계), 블록 쓰기(07단계).

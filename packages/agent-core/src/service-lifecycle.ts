@@ -12,6 +12,8 @@ import {
   type IpcServiceStatusResult,
   type IpcWorldStatusResult,
   type IpcWorldSummary,
+  type LlmPort,
+  type Policy,
   type Result,
   type ServiceLifecycleState,
   type TaskReceipt,
@@ -20,8 +22,10 @@ import {
   type TaskView,
   type WorldGate,
   type WorldLockHandle,
+  type WorldPort,
   type WorldRuntimeState,
 } from "@voxelmind/shared";
+import { TaskPreparationCoordinator } from "./prepare.js";
 import {
   type AgentCoreServiceConfig,
   type ManagedWorldJournal,
@@ -71,6 +75,7 @@ export class AgentCoreService implements TaskService {
   private startedAt: string;
   private readonly managedWorlds = new Map<string, ManagedWorldRuntime>();
   private readonly acquisitionOrder: string[] = [];
+  private readonly preparation: TaskPreparationCoordinator;
   private shutdownPromise: Promise<Result<true>> | undefined;
 
   constructor(config: AgentCoreServiceConfig) {
@@ -80,6 +85,25 @@ export class AgentCoreService implements TaskService {
     this.registry = config.registry;
     this.now = config.now ?? (() => new Date().toISOString());
     this.startedAt = this.now();
+
+    this.preparation = new TaskPreparationCoordinator({
+      registry: this.registry,
+      now: this.now,
+      isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
+      getWorldRuntimeForPreparation: (canonicalWorldId) =>
+        this.resolveManagedRuntimeForTask(canonicalWorldId),
+      getAllWorldRuntimes: () => this.listAllManagedRuntimesForTask(),
+      getWorldPort: (canonicalWorldId) => this.resolveWorldPort(canonicalWorldId),
+      getLlmPort: () => this.resolveLlmPort(),
+      getPolicy: (canonicalWorldId) => this.resolvePolicy(canonicalWorldId),
+      inspectWorldGate: async (canonicalWorldId) => {
+        const statusRes = await this.getWorldStatus(canonicalWorldId);
+        if (!statusRes.ok) {
+          return statusRes;
+        }
+        return ok(statusRes.value.gate);
+      },
+    });
   }
 
   getLifecycleState(): ServiceLifecycleState {
@@ -300,9 +324,17 @@ export class AgentCoreService implements TaskService {
     return ok(true);
   }
 
+  getActivePreparationCount(): number {
+    return this.preparation.getActivePreparationCount();
+  }
+
+  async waitForPreparationIdle(taskId: string): Promise<void> {
+    await this.preparation.waitForTaskIdle(taskId);
+  }
+
   /**
    * Idempotent graceful shutdown releasing all resources in strict reverse order:
-   * FileJournal.close() -> consumer detach -> WorldLockHandle.release().
+   * drain active background preparations -> FileJournal.close() -> consumer detach -> WorldLockHandle.release().
    */
   async shutdown(): Promise<Result<true>> {
     if (this.shutdownPromise !== undefined) {
@@ -314,6 +346,7 @@ export class AgentCoreService implements TaskService {
         return ok(true);
       }
       this.state = "SHUTTING_DOWN";
+      await this.preparation.shutdown();
       const errors = await this.rollbackAcquiredWorlds();
       this.state = "STOPPED";
       if (errors.length > 0 && errors[0] !== undefined) {
@@ -326,38 +359,54 @@ export class AgentCoreService implements TaskService {
   }
 
   // ---------------------------------------------------------------------------
-  // TaskService contract stubs (intentionally not implemented until M2 05~10).
-  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // TaskService M2 05 preparation methods (`prepare`, `get`, `cancel`) with
+  // principal-bound variants for trusted service/IPC session boundaries.
   // ---------------------------------------------------------------------------
 
   async prepare(
-    _request: TaskRequest,
-    _requestId: string,
-    _signal: AbortSignal,
+    request: TaskRequest,
+    requestId: string,
+    signal: AbortSignal,
   ): Promise<Result<TaskReceipt>> {
-    return errFrom(
-      "UNSUPPORTED",
-      "TaskService.prepare is not enabled in M2 04-B (scheduled M2 05)",
-    );
+    return this.prepareForPrincipal(this.principalId, request, requestId, signal);
   }
+
+  async prepareForPrincipal(
+    principalId: string,
+    request: TaskRequest,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    return this.preparation.prepare(principalId, request, requestId, signal);
+  }
+
+  async get(taskId: string): Promise<Result<TaskView>> {
+    return this.getForPrincipal(this.principalId, taskId);
+  }
+
+  async getForPrincipal(principalId: string, taskId: string): Promise<Result<TaskView>> {
+    return this.preparation.get(principalId, taskId);
+  }
+
+  async cancel(taskId: string): Promise<Result<CancelTaskResult>> {
+    return this.cancelForPrincipal(this.principalId, taskId);
+  }
+
+  async cancelForPrincipal(principalId: string, taskId: string): Promise<Result<CancelTaskResult>> {
+    return this.preparation.cancel(principalId, taskId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // TaskService contract stubs scheduled for M2 06~10.
+  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // ---------------------------------------------------------------------------
 
   async execute(
     _taskId: string,
     _approvalId: string,
     _signal: AbortSignal,
   ): Promise<Result<ExecutionSummary | TaskView>> {
-    return errFrom(
-      "UNSUPPORTED",
-      "TaskService.execute is not enabled in M2 04-B (scheduled M2 06)",
-    );
-  }
-
-  async cancel(_taskId: string): Promise<Result<CancelTaskResult>> {
-    return errFrom("UNSUPPORTED", "TaskService.cancel is not enabled in M2 04-B (scheduled M2 05)");
-  }
-
-  async get(_taskId: string): Promise<Result<TaskView>> {
-    return errFrom("UNSUPPORTED", "TaskService.get is not enabled in M2 04-B (scheduled M2 05)");
+    return errFrom("UNSUPPORTED", "TaskService.execute is not enabled in M2 05 (scheduled M2 06)");
   }
 
   async prepareRecovery(
@@ -367,8 +416,103 @@ export class AgentCoreService implements TaskService {
   ): Promise<Result<TaskReceipt>> {
     return errFrom(
       "UNSUPPORTED",
-      "TaskService.prepareRecovery is not enabled in M2 04-B (scheduled M2 10)",
+      "TaskService.prepareRecovery is not enabled in M2 05 (scheduled M2 10)",
     );
+  }
+
+  private resolveWorldPort(canonicalWorldId: string): Result<WorldPort> {
+    if (this.config.worldPortResolver !== undefined) {
+      return this.config.worldPortResolver(canonicalWorldId);
+    }
+    if (this.config.worldPort !== undefined) {
+      return ok(this.config.worldPort);
+    }
+    return errFrom(
+      "UNSUPPORTED",
+      "No WorldPort configured on AgentCoreService for task preparation",
+    );
+  }
+
+  private resolveLlmPort(): Result<LlmPort> {
+    if (this.config.llmPort !== undefined) {
+      return ok(this.config.llmPort);
+    }
+    return errFrom("UNSUPPORTED", "No LlmPort configured on AgentCoreService for task preparation");
+  }
+
+  private resolvePolicy(canonicalWorldId: string): Result<Policy> {
+    if (this.config.policyProvider !== undefined) {
+      return this.config.policyProvider(canonicalWorldId);
+    }
+    return errFrom(
+      "UNSUPPORTED",
+      "No trusted Policy provider configured on AgentCoreService for task preparation",
+    );
+  }
+
+  private resolveManagedRuntimeForTask(canonicalWorldId: string): Result<
+    Readonly<{
+      canonicalWorldId: string;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+    }>
+  > {
+    const runtime = this.managedWorlds.get(canonicalWorldId);
+    if (runtime === undefined) {
+      return errFrom(
+        "WORLD_UNAVAILABLE",
+        `World "${canonicalWorldId}" is registered but not attached to this service`,
+      );
+    }
+    if (runtime.state === "READ_ONLY_CORRUPTED" || runtime.state === "STORE_UNCERTAIN") {
+      return errFrom(
+        "JOURNAL_ERROR",
+        `World "${canonicalWorldId}" journal is in ${runtime.state} state`,
+      );
+    }
+    return ok({
+      canonicalWorldId: runtime.entry.canonicalWorldId,
+      journal: runtime.journal,
+      verifyLockHeld: () => {
+        const check = runtime.lockHandle.assertHeld({ verifyPathInode: true });
+        if (!check.ok) {
+          this.handleWorldOwnershipLoss(runtime, check.error);
+          return check;
+        }
+        return ok(true);
+      },
+    });
+  }
+
+  private listAllManagedRuntimesForTask(): readonly Readonly<{
+    canonicalWorldId: string;
+    journal: ManagedWorldJournal;
+    verifyLockHeld: () => Result<true>;
+  }>[] {
+    const list: Readonly<{
+      canonicalWorldId: string;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+    }>[] = [];
+    for (const id of this.acquisitionOrder) {
+      const runtime = this.managedWorlds.get(id);
+      if (runtime === undefined) {
+        continue;
+      }
+      list.push({
+        canonicalWorldId: runtime.entry.canonicalWorldId,
+        journal: runtime.journal,
+        verifyLockHeld: () => {
+          const check = runtime.lockHandle.assertHeld({ verifyPathInode: true });
+          if (!check.ok) {
+            this.handleWorldOwnershipLoss(runtime, check.error);
+            return check;
+          }
+          return ok(true);
+        },
+      });
+    }
+    return list;
   }
 
   private async initializeWorld(entry: RegisteredWorldEntry): Promise<Result<ManagedWorldRuntime>> {

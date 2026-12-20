@@ -5,20 +5,35 @@ import {
   IPC_PROTOCOL_VERSION,
   errFrom,
   ok,
+  validateCancelTaskResult,
   validateIpcAuthenticateResult,
   validateIpcPingResult,
   validateIpcResponseEnvelope,
   validateIpcServiceStatusResult,
   validateIpcSessionCloseResult,
+  validateIpcTaskGetPlanPageResult,
+  validateIpcTaskGetResult,
   validateIpcWorldStatusResult,
+  validateTaskReceipt,
+  verifyBuildPlanIntegrity,
+  type BuildPlan,
+  type CancelTaskResult,
+  type Cell,
   type IpcAuthenticateResult,
   type IpcMethod,
   type IpcPingResult,
   type IpcRequestEnvelope,
   type IpcServiceStatusResult,
   type IpcSessionCloseResult,
+  type IpcTaskGetPlanPagePayload,
+  type IpcTaskGetPlanPageResult,
+  type IpcTaskGetResult,
   type IpcWorldStatusResult,
+  type Operation,
   type Result,
+  type TaskReceipt,
+  type TaskRequest,
+  type TaskView,
 } from "@voxelmind/shared";
 import { NdjsonLineDecoder } from "../ipc/framing.js";
 import { encodeNdjsonMessage } from "../ipc/protocol.js";
@@ -167,6 +182,153 @@ export class LocalServiceIpcClient {
 
   async getWorldStatus(worldId: string): Promise<Result<IpcWorldStatusResult>> {
     return this.sendTypedRequest("world.status", { worldId }, validateIpcWorldStatusResult);
+  }
+
+  async prepare(request: TaskRequest, requestId: string): Promise<Result<TaskReceipt>> {
+    return this.sendTypedRequest("task.prepare", { request, requestId }, validateTaskReceipt);
+  }
+
+  async getTaskRaw(taskId: string): Promise<Result<IpcTaskGetResult>> {
+    return this.sendTypedRequest("task.get", { taskId }, validateIpcTaskGetResult);
+  }
+
+  async getPlanPage(payload: IpcTaskGetPlanPagePayload): Promise<Result<IpcTaskGetPlanPageResult>> {
+    return this.sendTypedRequest(
+      "task.getPlanPage",
+      payload as unknown as Readonly<Record<string, unknown>>,
+      validateIpcTaskGetPlanPageResult,
+    );
+  }
+
+  /**
+   * Retrieves a complete authoritative TaskView over UDS IPC.
+   * When a large BuildPlan exceeds the 64 KiB single-frame limit, automatically fetches
+   * bounded target & operations pages pinned to (taskId, planHash, revision) and verifies
+   * canonical BuildPlan SHA-256 integrity before returning.
+   */
+  async getTask(taskId: string): Promise<Result<TaskView>> {
+    const rawRes = await this.getTaskRaw(taskId);
+    if (!rawRes.ok) {
+      return rawRes;
+    }
+    const { taskView, planInline, planPreview } = rawRes.value;
+    if (planInline || planPreview === undefined) {
+      return ok(taskView);
+    }
+
+    const target: Cell[] = [];
+    let targetOffset = 0;
+    while (target.length < planPreview.totalTargetCells) {
+      const pageRes = await this.getPlanPage({
+        taskId: planPreview.taskId,
+        planHash: planPreview.planHash,
+        revision: planPreview.revision,
+        section: "target",
+        offset: targetOffset,
+        limit: planPreview.maxTargetPageItems,
+      });
+      if (!pageRes.ok) {
+        return pageRes;
+      }
+      if (
+        pageRes.value.section !== "target" ||
+        pageRes.value.taskId !== planPreview.taskId ||
+        pageRes.value.planHash !== planPreview.planHash ||
+        pageRes.value.revision !== planPreview.revision
+      ) {
+        return errFrom(
+          "STALE_PLAN",
+          "Plan target page metadata did not match expected taskId/planHash/revision",
+        );
+      }
+      if (pageRes.value.items.length === 0) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          "Received empty target page before reaching totalTargetCells",
+        );
+      }
+      target.push(...pageRes.value.items);
+      if (pageRes.value.nextOffset === null) {
+        break;
+      }
+      targetOffset = pageRes.value.nextOffset;
+    }
+
+    const operations: Operation[] = [];
+    let opsOffset = 0;
+    while (operations.length < planPreview.totalOperations) {
+      const pageRes = await this.getPlanPage({
+        taskId: planPreview.taskId,
+        planHash: planPreview.planHash,
+        revision: planPreview.revision,
+        section: "operations",
+        offset: opsOffset,
+        limit: planPreview.maxOperationsPageItems,
+      });
+      if (!pageRes.ok) {
+        return pageRes;
+      }
+      if (
+        pageRes.value.section !== "operations" ||
+        pageRes.value.taskId !== planPreview.taskId ||
+        pageRes.value.planHash !== planPreview.planHash ||
+        pageRes.value.revision !== planPreview.revision
+      ) {
+        return errFrom(
+          "STALE_PLAN",
+          "Plan operations page metadata did not match expected taskId/planHash/revision",
+        );
+      }
+      if (pageRes.value.items.length === 0) {
+        return errFrom(
+          "JOURNAL_ERROR",
+          "Received empty operations page before reaching totalOperations",
+        );
+      }
+      operations.push(...pageRes.value.items);
+      if (pageRes.value.nextOffset === null) {
+        break;
+      }
+      opsOffset = pageRes.value.nextOffset;
+    }
+
+    if (
+      target.length !== planPreview.totalTargetCells ||
+      operations.length !== planPreview.totalOperations
+    ) {
+      return errFrom("JOURNAL_ERROR", "Reassembled BuildPlan cell/operation count mismatch");
+    }
+
+    const reassembledPlan: BuildPlan = {
+      schemaVersion: planPreview.schemaVersion,
+      kind: planPreview.kind,
+      taskId: planPreview.taskId,
+      ...(planPreview.sourceTaskId !== undefined ? { sourceTaskId: planPreview.sourceTaskId } : {}),
+      worldId: planPreview.worldId,
+      region: planPreview.region,
+      snapshotHash: planPreview.snapshotHash,
+      policyVersion: planPreview.policyVersion,
+      target,
+      operations,
+      hash: planPreview.planHash,
+    };
+
+    const integrity = verifyBuildPlanIntegrity(reassembledPlan);
+    if (!integrity.ok) {
+      return errFrom(
+        "STALE_PLAN",
+        `Reassembled BuildPlan failed integrity verification: ${integrity.error.message}`,
+      );
+    }
+
+    return ok({
+      ...taskView,
+      plan: reassembledPlan,
+    });
+  }
+
+  async cancelTask(taskId: string): Promise<Result<CancelTaskResult>> {
+    return this.sendTypedRequest("task.cancel", { taskId }, validateCancelTaskResult);
   }
 
   async close(): Promise<Result<IpcSessionCloseResult>> {
