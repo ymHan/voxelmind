@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   checkAdapterPreconditions,
+  evaluateBuildPlanAfterExecution,
   executeSequentialBuildPlan,
   type EvaluationHandoffPayload,
+  type EvaluationTraceEvent,
   type ExecutionTraceEvent,
 } from "@voxelmind/build-engine";
 import {
@@ -17,6 +19,7 @@ import {
   verifyBuildPlanIntegrity,
   type DomainError,
   type ExecutionSummary,
+  type ObservationProvenanceVerifier,
   type Policy,
   type Result,
   type TaskView,
@@ -45,8 +48,11 @@ export interface ExecutionRunnerHost {
   readonly clock: MonotonicWallClock;
   readonly scheduler: TimerScheduler;
   readonly auditLogger?: TaskAuditLogger;
+  readonly enableFinalEvaluation?: boolean;
+  readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  readonly onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
   getActiveExecutionId(taskId: string): string | undefined;
   isShuttingDown(): boolean;
   getWorldPort(canonicalWorldId: string): Result<WorldPort>;
@@ -76,6 +82,7 @@ export type RunValidatedExecutionInput = Readonly<{
 export class ExecutionRunner {
   private readonly host: ExecutionRunnerHost;
   private readonly evaluationHandoffByTaskId = new Map<string, EvaluationHandoffPayload>();
+  private readonly evaluatedExecutionIds = new Set<string>();
 
   constructor(host: ExecutionRunnerHost) {
     this.host = host;
@@ -92,6 +99,7 @@ export class ExecutionRunner {
 
   clearAll(): void {
     this.evaluationHandoffByTaskId.clear();
+    this.evaluatedExecutionIds.clear();
   }
 
   async runFromValidatedHandoff(
@@ -401,6 +409,132 @@ export class ExecutionRunner {
 
         if (this.host.onExecutionReadyForEvaluation !== undefined) {
           return await this.host.onExecutionReadyForEvaluation(structuredClone(finalHandoff));
+        }
+
+        // M2 09 Product Full-Target Post-Execution Final Evaluation (EVALUATING -> COMPLETED | PARTIAL | FAILED | CANCELLED)
+        if (this.host.enableFinalEvaluation === true) {
+          if (this.evaluatedExecutionIds.has(executionId)) {
+            return errFrom(
+              "FORBIDDEN",
+              `Execution "${executionId}" has already been evaluated; duplicate evaluation is forbidden`,
+            );
+          }
+          this.evaluatedExecutionIds.add(executionId);
+
+          const evalRes = await evaluateBuildPlanAfterExecution({
+            handoff: finalHandoff,
+            worldPort,
+            journal,
+            syncGate,
+            // Share the EXACT live ExecutionBudgetContext started at REVALIDATING entry!
+            budget: runtimeContext.budget,
+            scheduler: {
+              setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+            },
+            signal: runtimeContext.abortController.signal,
+            nowIso: () => this.host.clock.nowIso(),
+            ...(this.host.observationProvenanceVerifier !== undefined
+              ? { observationProvenanceVerifier: this.host.observationProvenanceVerifier }
+              : {}),
+            ...(this.host.onEvaluationTrace !== undefined
+              ? { onTrace: this.host.onEvaluationTrace }
+              : {}),
+          });
+
+          if (!evalRes.ok) {
+            const safeErr = this.host.auditLogger?.sanitizeError(evalRes.error) ?? evalRes.error;
+            return err(safeErr);
+          }
+
+          const evalOutcome = evalRes.value;
+          const sanitizedSummary: ExecutionSummary = {
+            ...evalOutcome.summary,
+            errors: evalOutcome.summary.errors.map(
+              (e) => this.host.auditLogger?.sanitizeError(e) ?? e,
+            ),
+          };
+          const safeEvalError =
+            evalOutcome.error !== undefined
+              ? (this.host.auditLogger?.sanitizeError(evalOutcome.error) ?? evalOutcome.error)
+              : undefined;
+
+          if (evalOutcome.storeUncertain) {
+            this.host.auditLogger?.emit({
+              event: "EVALUATION_COMPLETED",
+              taskId,
+              worldId: canonicalWorldId,
+              executionId,
+              planHash: immutablePlan.hash,
+              phase: runtimeContext.currentPhase,
+              budgetKind: "EXECUTION",
+              elapsedMs: runtimeContext.budget.elapsedMs(),
+              remainingBudgetMs: runtimeContext.budget.remainingMs(),
+              outcome: "FAILED",
+              ...(safeEvalError !== undefined
+                ? { errorCode: safeEvalError.code, reason: safeEvalError.message }
+                : {}),
+              confirmedAppliedCount: sanitizedSummary.confirmedApplied.length,
+              confirmedNotAppliedCount: sanitizedSummary.confirmedNotApplied.length,
+              notIssuedCount: sanitizedSummary.notIssued.length,
+              unknownCount: sanitizedSummary.unknown.length,
+              targetMismatchCount: sanitizedSummary.targetMismatches.length,
+              targetUnverifiedCount: sanitizedSummary.targetUnverified.length,
+            });
+            return err(
+              safeEvalError ??
+                errFrom("JOURNAL_ERROR", "Journal store uncertain during final evaluation").error,
+            );
+          }
+
+          const persistedEval = await this.persistFinalEvaluationOutcome({
+            journal,
+            taskId,
+            executionId,
+            runtimeContext,
+            desiredStatus: evalOutcome.terminalStatus,
+            summary: sanitizedSummary,
+            ...(safeEvalError !== undefined ? { error: safeEvalError } : {}),
+          });
+          if (!persistedEval.ok) {
+            // Result persistence failed -> NEVER return false COMPLETED!
+            return persistedEval;
+          }
+
+          runtimeContext.currentPhase = persistedEval.value.status;
+          this.host.auditLogger?.emit({
+            event: "EVALUATION_COMPLETED",
+            taskId,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: immutablePlan.hash,
+            fromPhase: "EVALUATING",
+            toPhase: persistedEval.value.status,
+            phase: persistedEval.value.status,
+            budgetKind: "EXECUTION",
+            elapsedMs: runtimeContext.budget.elapsedMs(),
+            remainingBudgetMs: runtimeContext.budget.remainingMs(),
+            outcome:
+              persistedEval.value.status === "COMPLETED"
+                ? "SUCCESS"
+                : persistedEval.value.status === "PARTIAL"
+                  ? "PARTIAL"
+                  : persistedEval.value.status === "CANCELLED"
+                    ? "CANCELLED"
+                    : "FAILED",
+            ...(persistedEval.value.errors[0] !== undefined
+              ? {
+                  errorCode: persistedEval.value.errors[0].code,
+                  reason: persistedEval.value.errors[0].message,
+                }
+              : {}),
+            confirmedAppliedCount: persistedEval.value.confirmedApplied.length,
+            confirmedNotAppliedCount: persistedEval.value.confirmedNotApplied.length,
+            notIssuedCount: persistedEval.value.notIssued.length,
+            unknownCount: persistedEval.value.unknown.length,
+            targetMismatchCount: persistedEval.value.targetMismatches.length,
+            targetUnverifiedCount: persistedEval.value.targetUnverified.length,
+          });
+          return ok(persistedEval.value);
         }
 
         const latestEvents = await journal.read(taskId);
@@ -749,6 +883,172 @@ export class ExecutionRunner {
     }
 
     return appendRes;
+  }
+
+  private async persistFinalEvaluationOutcome(params: {
+    journal: ManagedWorldJournal;
+    taskId: string;
+    executionId: string;
+    runtimeContext: ExecutionRuntimeContext;
+    desiredStatus: "COMPLETED" | "CANCELLED" | "FAILED" | "PARTIAL";
+    summary: ExecutionSummary;
+    error?: DomainError;
+  }): Promise<Result<ExecutionSummary>> {
+    const { journal, taskId, executionId, runtimeContext, desiredStatus, summary, error } = params;
+    const MAX_RETRIES = 12;
+
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+      const readRes = await journal.read(taskId);
+      if (!readRes.ok) {
+        return readRes;
+      }
+      const sumRes = extractTaskSummaryFromEvents(readRes.value);
+      if (!sumRes.ok) {
+        return sumRes;
+      }
+      const s = sumRes.value;
+
+      if (isTerminalTaskPhase(s.phase)) {
+        if (s.result !== undefined) {
+          return ok(structuredClone(s.result));
+        }
+        return ok(structuredClone(summary));
+      }
+
+      const hasAppliedOrUnknown =
+        summary.confirmedApplied.length > 0 ||
+        summary.unknown.length > 0 ||
+        s.progress.confirmedApplied > 0 ||
+        s.progress.unknown > 0;
+
+      // Enforce cancellation & deadline right before durable final commit!
+      let effectiveStatus: "COMPLETED" | "CANCELLED" | "FAILED" | "PARTIAL" = desiredStatus;
+      let effectiveErrors: readonly DomainError[] = summary.errors;
+      let effectiveError: DomainError | undefined = error;
+
+      if (
+        s.phase === "CANCELLING" ||
+        runtimeContext.cancelRequested ||
+        runtimeContext.abortController.signal.aborted
+      ) {
+        const cancelErr = errFrom(
+          "CANCELLED",
+          "Execution cancelled while committing final evaluation outcome",
+        ).error;
+        effectiveStatus = hasAppliedOrUnknown ? "PARTIAL" : "CANCELLED";
+        effectiveErrors = summary.errors.some((e) => e.code === "CANCELLED")
+          ? summary.errors
+          : [...summary.errors, cancelErr];
+        effectiveError = cancelErr;
+      } else if (effectiveStatus === "COMPLETED" && runtimeContext.budget.isExhausted()) {
+        const timeoutErr = errFrom(
+          "TIMEOUT",
+          "Execution time budget expired before durable COMPLETED commit",
+        ).error;
+        effectiveStatus = hasAppliedOrUnknown ? "PARTIAL" : "FAILED";
+        effectiveErrors = [...summary.errors, timeoutErr];
+        effectiveError = timeoutErr;
+      } else if (effectiveStatus !== "COMPLETED" && hasAppliedOrUnknown) {
+        effectiveStatus = "PARTIAL";
+      }
+
+      const effectiveSummaryVal = validateExecutionSummary({
+        ...summary,
+        status: effectiveStatus,
+        errors: effectiveErrors,
+      });
+      if (!effectiveSummaryVal.ok) {
+        return effectiveSummaryVal;
+      }
+      const effectiveSummary = effectiveSummaryVal.value;
+
+      // Step A: Persist SUMMARY first (only if not yet saved or if status was downgraded by concurrent cancel/timeout)
+      if (s.result === undefined || s.result.status !== effectiveSummary.status) {
+        const sumEventId =
+          s.result === undefined
+            ? `ev-eval-summary-${executionId}`
+            : `ev-eval-summary-${executionId}-${effectiveStatus.toLowerCase()}-${randomUUID()}`;
+        const sumAppend = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: sumEventId,
+          at: this.host.clock.nowIso(),
+          kind: "SUMMARY",
+          payload: { summary: effectiveSummary },
+        });
+        if (!sumAppend.ok) {
+          if (sumAppend.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return sumAppend;
+        }
+        continue;
+      }
+
+      // Step B: If transitioning to CANCELLED from EVALUATING, transition to CANCELLING first per TASK_PHASE_TRANSITIONS
+      if (effectiveStatus === "CANCELLED" && s.phase !== "CANCELLING") {
+        const toCancelling = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: `ev-eval-cancelling-${randomUUID()}`,
+          at: this.host.clock.nowIso(),
+          kind: "TASK",
+          payload: {
+            eventType: "PHASE_CHANGED",
+            fromPhase: s.phase,
+            toPhase: "CANCELLING",
+            reason: "CANCELLED",
+            error: {
+              phase: s.phase,
+              code: "CANCELLED",
+              message: effectiveError?.message ?? "Execution cancelled during final evaluation",
+            },
+          },
+        });
+        if (!toCancelling.ok) {
+          if (toCancelling.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return toCancelling;
+        }
+        continue;
+      }
+
+      // Step C: Commit terminal PHASE_CHANGED (EVALUATING -> COMPLETED | PARTIAL | FAILED, or CANCELLING -> CANCELLED | PARTIAL)
+      const toTerminal = await journal.append(taskId, s.revision, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId:
+          effectiveStatus === "COMPLETED"
+            ? `ev-eval-completed-${executionId}`
+            : `ev-eval-${effectiveStatus.toLowerCase()}-${randomUUID()}`,
+        at: this.host.clock.nowIso(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: s.phase,
+          toPhase: effectiveStatus,
+          ...(effectiveError !== undefined
+            ? {
+                reason: effectiveError.code,
+                error: {
+                  phase: s.phase,
+                  code: effectiveError.code,
+                  message: effectiveError.message,
+                },
+              }
+            : {}),
+        },
+      });
+      if (toTerminal.ok) {
+        return ok(structuredClone(effectiveSummary));
+      }
+      if (toTerminal.error.code !== "REVISION_CONFLICT") {
+        return toTerminal;
+      }
+    }
+
+    return errFrom(
+      "REVISION_CONFLICT",
+      `Unable to persist final evaluation outcome for task "${taskId}" after retries`,
+    );
   }
 
   private async persistTerminalOutcome(params: {

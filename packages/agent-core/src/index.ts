@@ -121,10 +121,25 @@ export {
 } from "./execution-runner.js";
 
 export type {
+  BuildPlanEvaluationOutcome,
   EvaluationHandoffPayload,
+  EvaluationTraceEvent,
+  EvaluationTraceEventKind,
   ExecutionTraceEvent,
   ExecutionTraceEventKind,
+  ReconciliationBudgetRunner,
+  ReconciliationTraceEvent,
+  ReconciliationTraceEventKind,
+  TaskReconciliationResult,
+  WorldQuarantineReconciliationResult,
 } from "@voxelmind/build-engine";
+
+export {
+  ReconciliationCoordinator,
+  type ReconcileTaskOptions,
+  type ReconcileWorldQuarantineOptions,
+  type ReconciliationHostContext,
+} from "./reconciliation-coordinator.js";
 
 export {
   NFR02_RECONCILIATION_MAX_CALL_MS,

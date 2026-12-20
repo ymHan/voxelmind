@@ -1,8 +1,14 @@
-import { type ExecutionTraceEvent } from "@voxelmind/build-engine";
 import {
+  type EvaluationTraceEvent,
+  type ExecutionTraceEvent,
+  type ReconciliationTraceEvent,
+} from "@voxelmind/build-engine";
+import {
+  type ClosureProofVerifier,
   type DomainError,
   type JournalPort,
   type LlmPort,
+  type ObservationProvenanceVerifier,
   type Policy,
   type QuarantinedWriteRef,
   type Result,
@@ -108,6 +114,26 @@ export type AgentCoreServiceConfig = Readonly<{
    */
   enableSequentialExecution?: boolean;
   /**
+   * Optional M2 09 full-target post-execution final evaluation flag.
+   * Defaults to false so M2 06 (0-write) and M2 07 (EVALUATING handoff) setups preserve
+   * their exact phase boundary semantics. When true (and onExecutionReadyForEvaluation is
+   * not overridden), ExecutionRunner runs `evaluateBuildPlanAfterExecution()` over the
+   * full BuildPlan.target and durably persists COMPLETED / PARTIAL / FAILED / CANCELLED.
+   */
+  enableFinalEvaluation?: boolean;
+  /**
+   * Optional M2 09 post-restart automatic read-only reconciliation flag.
+   * When true, service startup runs read-only reconciliation (30s/10s budget, 0 writes)
+   * on interrupted and quarantined tasks right after recoverWorldOnRestart().
+   */
+  enableRestartReconciliation?: boolean;
+  /**
+   * Optional trusted ADR-0008 closure and observation provenance verifiers used by
+   * final evaluation and world quarantine reconciliation.
+   */
+  closureProofVerifier?: ClosureProofVerifier;
+  observationProvenanceVerifier?: ObservationProvenanceVerifier;
+  /**
    * Optional M2 06/07 execution handoff hook invoked strictly after REVALIDATING succeeds.
    */
   onRevalidationSucceeded?: ExecutionHandoffHook;
@@ -120,6 +146,14 @@ export type AgentCoreServiceConfig = Readonly<{
    * Optional causal execution trace observer for testing / diagnostics.
    */
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  /**
+   * Optional M2 09 final evaluation trace observer for testing / diagnostics.
+   */
+  onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
+  /**
+   * Optional M2 09 reconciliation / quarantine release trace observer.
+   */
+  onReconciliationTrace?: (event: ReconciliationTraceEvent) => void;
   /**
    * Optional NFR-07 structured task/execution audit sink (all secrets redacted before emission).
    */

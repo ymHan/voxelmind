@@ -20,7 +20,11 @@ export type TaskAuditEventKind =
   | "POLICY_UPDATED"
   | "EXECUTION_STOPPED"
   | "EVALUATION_HANDOFF"
-  | "RECONCILIATION_BUDGET_CREATED";
+  | "EVALUATION_COMPLETED"
+  | "RECONCILIATION_BUDGET_CREATED"
+  | "RECONCILIATION_COMPLETED"
+  | "QUARANTINE_RELEASED"
+  | "QUARANTINE_RELEASE_BLOCKED";
 
 /**
  * NFR-07 structured observability audit record.
@@ -50,6 +54,9 @@ export type TaskAuditEvent = Readonly<{
   confirmedNotAppliedCount?: number;
   notIssuedCount?: number;
   unknownCount?: number;
+  targetMismatchCount?: number;
+  targetUnverifiedCount?: number;
+  quarantineReleased?: boolean;
   policyVersion?: string;
   previousPolicyVersion?: string;
 }>;

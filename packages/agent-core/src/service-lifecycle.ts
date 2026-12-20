@@ -1,5 +1,9 @@
 import path from "node:path";
-import { type EvaluationHandoffPayload } from "@voxelmind/build-engine";
+import {
+  type EvaluationHandoffPayload,
+  type TaskReconciliationResult,
+  type WorldQuarantineReconciliationResult,
+} from "@voxelmind/build-engine";
 import {
   IPC_PROTOCOL_VERSION,
   err,
@@ -8,6 +12,7 @@ import {
   isNonEmptyString,
   ok,
   type CancelTaskResult,
+  type ClosureEvidenceRef,
   type DomainError,
   type ExecutionSummary,
   type IpcServiceStatusResult,
@@ -45,12 +50,18 @@ import { ExecutionStartCoordinator } from "./execution-start.js";
 import { TaskAuditLogger, type TaskAuditEvent } from "./observability.js";
 import { WorldPolicyCoordinator, type PolicyUpdateEvent } from "./policy-watch.js";
 import { TaskPreparationCoordinator } from "./prepare.js";
+import {
+  ReconciliationCoordinator,
+  type ReconcileTaskOptions,
+  type ReconcileWorldQuarantineOptions,
+} from "./reconciliation-coordinator.js";
 import { type ExecutionBudgetContext, type ValidatedExecutionHandoff } from "./revalidation.js";
 import {
   type AgentCoreServiceConfig,
   type ManagedWorldJournal,
   type WorldRestartRecoverySummary,
 } from "./service-bootstrap.js";
+import { extractTaskSummaryFromEvents } from "./task-view.js";
 import { type RegisteredWorldEntry, type WorldRegistry } from "./world-registry.js";
 
 export type ManagedWorldBootstrapRecord = Readonly<{
@@ -103,6 +114,7 @@ export class AgentCoreService implements TaskService {
   private readonly preparation: TaskPreparationCoordinator;
   private readonly approval: ApprovalCoordinator;
   private readonly executionStart: ExecutionStartCoordinator;
+  private readonly reconciliation: ReconciliationCoordinator;
   private shutdownPromise: Promise<Result<true>> | undefined;
 
   constructor(config: AgentCoreServiceConfig) {
@@ -188,6 +200,12 @@ export class AgentCoreService implements TaskService {
       ...(this.config.enableSequentialExecution !== undefined
         ? { enableSequentialExecution: this.config.enableSequentialExecution }
         : {}),
+      ...(this.config.enableFinalEvaluation !== undefined
+        ? { enableFinalEvaluation: this.config.enableFinalEvaluation }
+        : {}),
+      ...(this.config.observationProvenanceVerifier !== undefined
+        ? { observationProvenanceVerifier: this.config.observationProvenanceVerifier }
+        : {}),
       ...(this.config.onRevalidationSucceeded !== undefined
         ? { onRevalidationSucceeded: this.config.onRevalidationSucceeded }
         : {}),
@@ -196,6 +214,9 @@ export class AgentCoreService implements TaskService {
         : {}),
       ...(this.config.onExecutionTrace !== undefined
         ? { onExecutionTrace: this.config.onExecutionTrace }
+        : {}),
+      ...(this.config.onEvaluationTrace !== undefined
+        ? { onEvaluationTrace: this.config.onEvaluationTrace }
         : {}),
       isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
       locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
@@ -208,6 +229,27 @@ export class AgentCoreService implements TaskService {
         }
         return ok(statusRes.value.gate);
       },
+    });
+
+    this.reconciliation = new ReconciliationCoordinator({
+      registry: this.registry,
+      clock: this.clock,
+      scheduler: this.scheduler,
+      auditLogger: this.auditLogger,
+      ...(this.config.closureProofVerifier !== undefined
+        ? { closureProofVerifier: this.config.closureProofVerifier }
+        : {}),
+      ...(this.config.observationProvenanceVerifier !== undefined
+        ? { observationProvenanceVerifier: this.config.observationProvenanceVerifier }
+        : {}),
+      ...(this.config.onReconciliationTrace !== undefined
+        ? { onReconciliationTrace: this.config.onReconciliationTrace }
+        : {}),
+      isAvailable: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
+      locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
+      getWorldRuntime: (canonicalWorldId) => this.resolveManagedRuntimeForTask(canonicalWorldId),
+      getWorldPort: (canonicalWorldId) => this.resolveWorldPort(canonicalWorldId),
+      getPolicy: (canonicalWorldId) => this.resolvePolicy(canonicalWorldId),
     });
 
     // Synchronize trusted runtime policy updates directly into active execution runners
@@ -309,6 +351,9 @@ export class AgentCoreService implements TaskService {
     }
 
     this.recomputeServiceLifecycleState();
+    if (this.config.enableRestartReconciliation === true) {
+      await this.runPostRestartReconciliations();
+    }
     return ok(this.buildStartReport());
   }
 
@@ -528,6 +573,36 @@ export class AgentCoreService implements TaskService {
 
   getGlobalAuditLog(): readonly TaskAuditEvent[] {
     return this.auditLogger.getGlobalEvents();
+  }
+
+  /**
+   * M2 09 product read-only task reconciliation (30s/10s budget, 0 world writes).
+   * Persists a separate RECONCILIATION record without mutating original ExecutionSummary or phase.
+   */
+  async reconcileTask(
+    taskId: string,
+    options?: ReconcileTaskOptions,
+  ): Promise<Result<TaskReconciliationResult>> {
+    return this.reconcileTaskForPrincipal(this.principalId, taskId, options);
+  }
+
+  async reconcileTaskForPrincipal(
+    principalId: string,
+    taskId: string,
+    options?: ReconcileTaskOptions,
+  ): Promise<Result<TaskReconciliationResult>> {
+    return this.reconciliation.reconcileTask(principalId, taskId, options);
+  }
+
+  /**
+   * M2 09 product ADR-0008 / AT-10 world quarantine reconciliation and atomic release
+   * (30s/10s budget, 0 world writes). Keeps quarantine intact if ANY condition fails.
+   */
+  async reconcileWorldQuarantine(
+    rawWorldId: string,
+    options?: ReconcileWorldQuarantineOptions,
+  ): Promise<Result<WorldQuarantineReconciliationResult>> {
+    return this.reconciliation.reconcileWorldQuarantine(rawWorldId, options);
   }
 
   async waitForPreparationIdle(taskId: string): Promise<void> {
@@ -887,12 +962,40 @@ export class AgentCoreService implements TaskService {
     }
 
     const unresolvedOpIds = quarantinedRes.value.map((q) => q.operationId);
+    const closureEvidence: ClosureEvidenceRef[] = [];
+    if (quarantinedRes.value.length > 0) {
+      const seenTasks = new Set<string>();
+      const unresolvedSet = new Set(unresolvedOpIds);
+      for (const q of quarantinedRes.value) {
+        if (seenTasks.has(q.taskId)) {
+          continue;
+        }
+        seenTasks.add(q.taskId);
+        const evsRes = await runtime.journal.read(q.taskId);
+        if (!evsRes.ok) {
+          continue;
+        }
+        const sumRes = extractTaskSummaryFromEvents(evsRes.value);
+        if (!sumRes.ok) {
+          continue;
+        }
+        for (const [opId, cwPayload] of sumRes.value.closureVerifiedByOperationId.entries()) {
+          if (unresolvedSet.has(opId)) {
+            closureEvidence.push({
+              operationId: opId,
+              reference: cwPayload.closed.closureEvidence,
+            });
+          }
+        }
+      }
+    }
+
     const gate: WorldGate =
       unresolvedOpIds.length > 0
         ? {
             status: "QUARANTINED",
             unresolvedOperationIds: unresolvedOpIds,
-            closureEvidence: [],
+            closureEvidence,
           }
         : unfinishedRes.value.length > 0
           ? {
@@ -933,6 +1036,40 @@ export class AgentCoreService implements TaskService {
         });
       } catch {
         // Isolate observer callback error
+      }
+    }
+  }
+
+  private async runPostRestartReconciliations(): Promise<void> {
+    for (const canonicalId of this.acquisitionOrder) {
+      const runtime = this.managedWorlds.get(canonicalId);
+      if (runtime === undefined || runtime.recovery === undefined) {
+        continue;
+      }
+      if (runtime.state === "READ_ONLY_CORRUPTED" || runtime.state === "STORE_UNCERTAIN") {
+        continue;
+      }
+      const taskIdsToReconcile = new Set<string>(runtime.recovery.interruptedTaskIds);
+      for (const q of runtime.recovery.quarantinedWrites) {
+        taskIdsToReconcile.add(q.taskId);
+      }
+      for (const tid of taskIdsToReconcile) {
+        try {
+          const evsRes = await runtime.journal.read(tid);
+          if (!evsRes.ok) {
+            continue;
+          }
+          const sumRes = extractTaskSummaryFromEvents(evsRes.value);
+          if (!sumRes.ok) {
+            continue;
+          }
+          await this.reconciliation.reconcileTask(sumRes.value.principalId, tid, {
+            reason: "RESTART_RECOVERY",
+            persistReconciliation: true,
+          });
+        } catch {
+          // Never fail startup or leak unhandled rejection if read-only post-restart reconciliation fails
+        }
       }
     }
   }

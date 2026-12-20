@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   revalidateStoredBuildPlan,
   type EvaluationHandoffPayload,
+  type EvaluationTraceEvent,
   type ExecutionTraceEvent,
 } from "@voxelmind/build-engine";
 import {
@@ -17,6 +18,7 @@ import {
   type DomainError,
   type ExecutionSummary,
   type JournalEvent,
+  type ObservationProvenanceVerifier,
   type Policy,
   type Result,
   type TaskView,
@@ -58,9 +60,12 @@ export interface ExecutionStartHostContext {
   readonly expiration: ApprovalExpirationManager;
   readonly auditLogger?: TaskAuditLogger;
   readonly enableSequentialExecution?: boolean;
+  readonly enableFinalEvaluation?: boolean;
+  readonly observationProvenanceVerifier?: ObservationProvenanceVerifier;
   readonly onRevalidationSucceeded?: ExecutionHandoffHook;
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  readonly onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
   isAcceptingWork(): boolean;
   locateTaskAcrossWorlds(taskId: string): Promise<
     Result<
@@ -109,10 +114,19 @@ export class ExecutionStartCoordinator {
       clock: host.clock,
       scheduler: host.scheduler,
       ...(host.auditLogger !== undefined ? { auditLogger: host.auditLogger } : {}),
+      ...(host.enableFinalEvaluation !== undefined
+        ? { enableFinalEvaluation: host.enableFinalEvaluation }
+        : {}),
+      ...(host.observationProvenanceVerifier !== undefined
+        ? { observationProvenanceVerifier: host.observationProvenanceVerifier }
+        : {}),
       ...(host.onExecutionReadyForEvaluation !== undefined
         ? { onExecutionReadyForEvaluation: host.onExecutionReadyForEvaluation }
         : {}),
       ...(host.onExecutionTrace !== undefined ? { onExecutionTrace: host.onExecutionTrace } : {}),
+      ...(host.onEvaluationTrace !== undefined
+        ? { onEvaluationTrace: host.onEvaluationTrace }
+        : {}),
       getActiveExecutionId: (taskId) => this.activeByTaskId.get(taskId)?.runtimeContext.executionId,
       isShuttingDown: () => this.shuttingDown || !this.host.isAcceptingWork(),
       getWorldPort: (canonicalWorldId) => this.host.getWorldPort(canonicalWorldId),
@@ -706,8 +720,12 @@ export class ExecutionStartCoordinator {
         return await this.host.onRevalidationSucceeded(handoff);
       }
 
-      // M2 07 Sequential Block Execution Engine (explicitly enabled via enableSequentialExecution)
-      if (this.host.enableSequentialExecution === true) {
+      // M2 07/09 Sequential Block Execution Engine (+ M2 09 Final Evaluation when enabled)
+      const shouldRunSequential =
+        this.host.enableSequentialExecution === true ||
+        (this.host.enableSequentialExecution === undefined &&
+          this.host.enableFinalEvaluation === true);
+      if (shouldRunSequential) {
         const grant = mintExecutionOwnershipGrant({
           taskId,
           executionId,
@@ -767,7 +785,10 @@ export class ExecutionStartCoordinator {
       );
     }
 
-    if (summary.result !== undefined) {
+    if (
+      summary.result !== undefined &&
+      !(summary.phase === "INTERRUPTED" && summary.result.status === "COMPLETED")
+    ) {
       return ok(structuredClone(summary.result));
     }
 

@@ -4,11 +4,13 @@ import {
   AgentCoreService,
   WorldRegistry,
   type EvaluationHandoffHook,
+  type EvaluationTraceEvent,
   type ExecutionHandoffHook,
   type ExecutionTraceEvent,
   type ManagedWorldBootstrapRecord,
   type MonotonicWallClock,
   type PolicyResolver,
+  type ReconciliationTraceEvent,
   type ServiceStartReport,
   type TaskAuditSink,
   type TimerScheduler,
@@ -67,9 +69,13 @@ export type LocalTaskServiceOptions = Readonly<{
   clock?: MonotonicWallClock;
   timerScheduler?: TimerScheduler;
   enableSequentialExecution?: boolean;
+  enableFinalEvaluation?: boolean;
+  enableRestartReconciliation?: boolean;
   onRevalidationSucceeded?: ExecutionHandoffHook;
   onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
+  onReconciliationTrace?: (event: ReconciliationTraceEvent) => void;
   onAuditLog?: TaskAuditSink;
   secretValuesToRedact?: readonly string[];
   closureProofVerifier?: ClosureProofVerifier;
@@ -273,6 +279,18 @@ export class LocalTaskServiceHost {
       ...(this.options.enableSequentialExecution !== undefined
         ? { enableSequentialExecution: this.options.enableSequentialExecution }
         : {}),
+      ...(this.options.enableFinalEvaluation !== undefined
+        ? { enableFinalEvaluation: this.options.enableFinalEvaluation }
+        : {}),
+      ...(this.options.enableRestartReconciliation !== undefined
+        ? { enableRestartReconciliation: this.options.enableRestartReconciliation }
+        : {}),
+      ...(this.options.closureProofVerifier !== undefined
+        ? { closureProofVerifier: this.options.closureProofVerifier }
+        : {}),
+      ...(this.options.observationProvenanceVerifier !== undefined
+        ? { observationProvenanceVerifier: this.options.observationProvenanceVerifier }
+        : {}),
       ...(this.options.onRevalidationSucceeded !== undefined
         ? { onRevalidationSucceeded: this.options.onRevalidationSucceeded }
         : {}),
@@ -281,6 +299,12 @@ export class LocalTaskServiceHost {
         : {}),
       ...(this.options.onExecutionTrace !== undefined
         ? { onExecutionTrace: this.options.onExecutionTrace }
+        : {}),
+      ...(this.options.onEvaluationTrace !== undefined
+        ? { onEvaluationTrace: this.options.onEvaluationTrace }
+        : {}),
+      ...(this.options.onReconciliationTrace !== undefined
+        ? { onReconciliationTrace: this.options.onReconciliationTrace }
         : {}),
       ...(this.options.onAuditLog !== undefined ? { onAuditLog: this.options.onAuditLog } : {}),
       secretValuesToRedact: secretsToRedact,

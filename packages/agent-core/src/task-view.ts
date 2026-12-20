@@ -4,10 +4,12 @@ import {
   ok,
   type Approval,
   type BuildPlan,
+  type ClosureVerifiedJournalPayload,
   type ExecutionSummary,
   type JournalEvent,
   type PlanKind,
   type Reconciliation,
+  type RecoveryExclusion,
   type Result,
   type Snapshot,
   type TaskError,
@@ -15,6 +17,7 @@ import {
   type TaskProgress,
   type TaskView,
   type WorldGate,
+  type WriteIntentJournalPayload,
 } from "@voxelmind/shared";
 
 export type StoredApprovalSummary = Readonly<{
@@ -50,6 +53,10 @@ export type TaskJournalSummary = Readonly<{
   notIssuedIds: readonly string[];
   unknownIds: readonly string[];
   unprocessedCount: number;
+  ownershipEvidenceByOperationId: ReadonlyMap<string, string>;
+  writeIntentsByOperationId: ReadonlyMap<string, WriteIntentJournalPayload>;
+  closureVerifiedByOperationId: ReadonlyMap<string, ClosureVerifiedJournalPayload>;
+  recoveryExcluded?: readonly RecoveryExclusion[];
   result?: ExecutionSummary;
   reconciliation?: Reconciliation;
 }>;
@@ -105,6 +112,9 @@ export function extractTaskSummaryFromEvents(
   const resolvedOps = new Set<string>();
   const intentOps = new Set<string>();
   const unknownOps = new Set<string>();
+  const ownershipEvidenceByOperationId = new Map<string, string>();
+  const writeIntentsByOperationId = new Map<string, WriteIntentJournalPayload>();
+  const closureVerifiedByOperationId = new Map<string, ClosureVerifiedJournalPayload>();
 
   for (let idx = 0; idx < events.length; idx += 1) {
     const event = events[idx];
@@ -163,6 +173,7 @@ export function extractTaskSummaryFromEvents(
       }
       case "WRITE_INTENT": {
         intentOps.add(event.payload.operationId);
+        writeIntentsByOperationId.set(event.payload.operationId, event.payload);
         break;
       }
       case "WRITE_RESULT": {
@@ -173,6 +184,9 @@ export function extractTaskSummaryFromEvents(
           notAppliedOps.delete(opId);
           notIssuedOps.delete(opId);
           unknownOps.delete(opId);
+          if (event.payload.ownershipEvidence !== undefined) {
+            ownershipEvidenceByOperationId.set(opId, event.payload.ownershipEvidence);
+          }
         } else if (event.payload.outcome === "NOT_APPLIED") {
           notAppliedOps.add(opId);
           unknownOps.delete(opId);
@@ -181,6 +195,19 @@ export function extractTaskSummaryFromEvents(
           unknownOps.delete(opId);
         } else {
           unknownOps.add(opId);
+        }
+        break;
+      }
+      case "CLOSURE_VERIFIED": {
+        closureVerifiedByOperationId.set(event.payload.operationId, event.payload);
+        if (
+          event.payload.closed.outcome === "APPLIED" &&
+          event.payload.closed.ownershipEvidence !== undefined
+        ) {
+          ownershipEvidenceByOperationId.set(
+            event.payload.operationId,
+            event.payload.closed.ownershipEvidence,
+          );
         }
         break;
       }
@@ -224,6 +251,18 @@ export function extractTaskSummaryFromEvents(
     unknown: unknownOps.size,
   };
 
+  const effectiveResult =
+    phase === "INTERRUPTED" && result !== undefined && result.status === "COMPLETED"
+      ? undefined
+      : result;
+
+  const recoveryExcluded: readonly RecoveryExclusion[] | undefined =
+    reconciliation !== undefined && reconciliation.recoveryExcluded.length > 0
+      ? reconciliation.recoveryExcluded
+      : effectiveResult !== undefined && effectiveResult.recoveryExcluded.length > 0
+        ? effectiveResult.recoveryExcluded
+        : undefined;
+
   return ok({
     taskId,
     worldId,
@@ -248,7 +287,11 @@ export function extractTaskSummaryFromEvents(
     notIssuedIds: [...notIssuedOps],
     unknownIds: [...unknownOps],
     unprocessedCount: Math.max(0, plannedCount - processedCount),
-    ...(result !== undefined ? { result } : {}),
+    ownershipEvidenceByOperationId,
+    writeIntentsByOperationId,
+    closureVerifiedByOperationId,
+    ...(recoveryExcluded !== undefined ? { recoveryExcluded } : {}),
+    ...(effectiveResult !== undefined ? { result: effectiveResult } : {}),
     ...(reconciliation !== undefined ? { reconciliation } : {}),
   });
 }
@@ -277,6 +320,9 @@ export function buildTaskViewFromEvents(
     progress: { ...s.progress },
     ...(s.latestError !== undefined ? { latestError: structuredClone(s.latestError) } : {}),
     worldGate: structuredClone(worldGate),
+    ...(s.recoveryExcluded !== undefined
+      ? { recoveryExcluded: structuredClone(s.recoveryExcluded) }
+      : {}),
     ...(s.result !== undefined ? { result: structuredClone(s.result) } : {}),
     ...(s.reconciliation !== undefined
       ? { reconciliation: structuredClone(s.reconciliation) }

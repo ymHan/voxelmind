@@ -85,3 +85,27 @@ export {
   type ExecutionTraceEventKind,
   type SequentialExecutionResult,
 } from "./executor.js";
+
+export {
+  compareTargetAgainstSnapshot,
+  evaluateBuildPlanAfterExecution,
+  extractCanonicalTargetPositions,
+  type BuildPlanEvaluationOutcome,
+  type EvaluateBuildPlanInput,
+  type EvaluationTraceEvent,
+  type EvaluationTraceEventKind,
+  type TargetComparisonInput,
+  type TargetComparisonResult,
+} from "./evaluator.js";
+
+export {
+  reconcileAndReleaseWorldQuarantine,
+  reconcileTaskState,
+  type ReconcileTaskStateInput,
+  type ReconcileWorldQuarantineInput,
+  type ReconciliationBudgetRunner,
+  type ReconciliationTraceEvent,
+  type ReconciliationTraceEventKind,
+  type TaskReconciliationResult,
+  type WorldQuarantineReconciliationResult,
+} from "./reconciler.js";

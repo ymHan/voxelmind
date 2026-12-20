@@ -398,6 +398,7 @@ flowchart TD
 ### 09단계 — 최종 평가 및 사후 대조 (`EVALUATING` + `Reconciliation`)
 
 - **목적**: 마감 내 전체 `BuildPlan.target` 재읽기 최종 평가와, 실패·취소·시간초과·재시작 이후 별도 읽기 예산(10s/30s)의 `Reconciliation` 기록 및 격리 해제 오케스트레이션을 구현한다.
+- **완료 증거 (2026-12-20)**: [M2_EVALUATION_RECONCILIATION_VERIFICATION.md](M2_EVALUATION_RECONCILIATION_VERIFICATION.md) `PASS` — `@voxelmind/build-engine` `evaluator.ts`(전체 `BuildPlan.target` 결정론 평가·`COMPLETED` 엄격 조건·`VERIFICATION_FAILED`) 및 `reconciler.ts`(읽기 전용 30s/10s 사후 대조·ADR-0008 8단계 영속 격리 해제 오케스트레이션), `@voxelmind/agent-core` `ReconciliationCoordinator`·`ExecutionRunner` `enableFinalEvaluation`·`AgentCoreService.reconcileTask()`/`reconcileWorldQuarantine()`·`WorldGate.closureEvidence`·`TaskView.recoveryExcluded`, `apps/cli` 기준 집 80블록/100셀 `COMPLETED` 재시작 복원·`AT-10` 격리 해제·10개 실제 OS `SIGKILL` 크래시 복구 검증 완료(10개 패키지 75파일 360건 무캐시 2회 연속 통과).
 - **선행 조건**: 08단계 완료.
 - **구현 범위**: 전체 `target`(이미 일치해 배치 제외된 블록·명시 공기 20셀 포함) 대조, `targetMismatches`/`targetUnverified` 분리, 최종 읽기 실패 시 `COMPLETED` 금지, 사후 대조가 원래 실행 결과를 덮어쓰지 않음, `resolve()` → 종결 커밋 → 재관찰 → `releaseQuarantine` 흐름.
 - **제외 범위**: 복구 계획 생성·실행(10단계).

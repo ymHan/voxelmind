@@ -4,10 +4,12 @@ import {
   buildVerifiedPlanPreview,
   createSignedConfirmationBoundary,
   type EvaluationHandoffHook,
+  type EvaluationTraceEvent,
   type ExecutionTraceEvent,
   type ManagedJournalHealth,
   type ManagedWorldJournal,
   type MonotonicWallClock,
+  type ReconciliationTraceEvent,
   type SignedConfirmationBoundary,
   type TaskAuditSink,
   type TimerHandle,
@@ -19,8 +21,10 @@ import {
   createBrandedWorldOwnershipLease,
   errFrom,
   ok,
+  type ClosureProofVerifier,
   type IssuedApprovalResult,
   type JournalAppend,
+  type ObservationProvenanceVerifier,
   type Policy,
   type Result,
   type StartExecutionInput,
@@ -362,8 +366,14 @@ export async function createApprovalExecutionHarness(options?: {
   clock?: ControllableClock;
   journalHooks?: JournalTestHooks;
   enableSequentialExecution?: boolean;
+  enableFinalEvaluation?: boolean;
+  enableRestartReconciliation?: boolean;
+  closureProofVerifier?: ClosureProofVerifier;
+  observationProvenanceVerifier?: ObservationProvenanceVerifier;
   onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
+  onReconciliationTrace?: (event: ReconciliationTraceEvent) => void;
   onAuditLog?: TaskAuditSink;
   secretValuesToRedact?: readonly string[];
 }): Promise<ApprovalExecutionHarness> {
@@ -435,11 +445,33 @@ export async function createApprovalExecutionHarness(options?: {
     ...(options?.enableSequentialExecution !== undefined
       ? { enableSequentialExecution: options.enableSequentialExecution }
       : {}),
+    ...(options?.enableFinalEvaluation !== undefined
+      ? { enableFinalEvaluation: options.enableFinalEvaluation }
+      : {}),
+    ...(options?.enableRestartReconciliation !== undefined
+      ? { enableRestartReconciliation: options.enableRestartReconciliation }
+      : {}),
+    ...(() => {
+      const worldControl = (world as Partial<MockWorldAdapter>).control;
+      const closureVerifier = options?.closureProofVerifier ?? worldControl?.verifyClosureProof;
+      const obsVerifier =
+        options?.observationProvenanceVerifier ?? worldControl?.verifyObservationProvenance;
+      return {
+        ...(closureVerifier !== undefined ? { closureProofVerifier: closureVerifier } : {}),
+        ...(obsVerifier !== undefined ? { observationProvenanceVerifier: obsVerifier } : {}),
+      };
+    })(),
     ...(options?.onExecutionReadyForEvaluation !== undefined
       ? { onExecutionReadyForEvaluation: options.onExecutionReadyForEvaluation }
       : {}),
     ...(options?.onExecutionTrace !== undefined
       ? { onExecutionTrace: options.onExecutionTrace }
+      : {}),
+    ...(options?.onEvaluationTrace !== undefined
+      ? { onEvaluationTrace: options.onEvaluationTrace }
+      : {}),
+    ...(options?.onReconciliationTrace !== undefined
+      ? { onReconciliationTrace: options.onReconciliationTrace }
       : {}),
     ...(options?.onAuditLog !== undefined ? { onAuditLog: options.onAuditLog } : {}),
     ...(options?.secretValuesToRedact !== undefined
