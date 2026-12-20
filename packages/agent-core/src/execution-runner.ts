@@ -3,9 +3,12 @@ import {
   checkAdapterPreconditions,
   evaluateBuildPlanAfterExecution,
   executeSequentialBuildPlan,
+  executeSequentialRecoveryPlan,
+  extractRecoverySourceRecords,
   type EvaluationHandoffPayload,
   type EvaluationTraceEvent,
   type ExecutionTraceEvent,
+  type SequentialExecutionResult,
 } from "@voxelmind/build-engine";
 import {
   JOURNAL_EVENT_SCHEMA_VERSION,
@@ -21,6 +24,7 @@ import {
   type ExecutionSummary,
   type ObservationProvenanceVerifier,
   type Policy,
+  type RecoveryGuard,
   type Result,
   type TaskView,
   type WorldGate,
@@ -273,56 +277,126 @@ export class ExecutionRunner {
         isHostShuttingDown: () => this.host.isShuttingDown(),
       });
 
-      const execResult = await executeSequentialBuildPlan({
-        taskId,
-        executionId,
-        canonicalWorldId,
-        plan: immutablePlan,
-        initialRevision: executingRevision,
-        worldPort,
-        journal,
-        syncGate,
-        budget: runtimeContext.budget,
-        scheduler: {
-          setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
-        },
-        signal: runtimeContext.abortController.signal,
-        nowIso: () => this.host.clock.nowIso(),
-        onActiveIntentChanged: (permit) => {
-          runtimeContext.activePermit = permit;
-        },
-        onTrace: (event) => {
-          if (event.kind === "WRITE_INTENT_DURABLE") {
-            this.host.auditLogger?.emit({
-              event: "WRITE_INTENT_PERSISTED",
-              taskId,
-              worldId: canonicalWorldId,
-              executionId,
-              planHash: immutablePlan.hash,
-              operationId: event.operationId,
-              phase: "EXECUTING",
-              budgetKind: "EXECUTION",
-              elapsedMs: runtimeContext.budget.elapsedMs(),
-              remainingBudgetMs: runtimeContext.budget.remainingMs(),
-            });
-          } else if (event.kind === "WRITE_RESULT_DURABLE") {
-            this.host.auditLogger?.emit({
-              event: "WRITE_RESULT_PERSISTED",
-              taskId,
-              worldId: canonicalWorldId,
-              executionId,
-              planHash: immutablePlan.hash,
-              operationId: event.operationId,
-              phase: "EXECUTING",
-              budgetKind: "EXECUTION",
-              elapsedMs: runtimeContext.budget.elapsedMs(),
-              remainingBudgetMs: runtimeContext.budget.remainingMs(),
-              ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
-            });
+      const commonTrace = (event: ExecutionTraceEvent): void => {
+        if (event.kind === "WRITE_INTENT_DURABLE") {
+          this.host.auditLogger?.emit({
+            event: "WRITE_INTENT_PERSISTED",
+            taskId,
+            ...(immutablePlan.sourceTaskId !== undefined
+              ? { sourceTaskId: immutablePlan.sourceTaskId }
+              : {}),
+            planKind: immutablePlan.kind,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: immutablePlan.hash,
+            operationId: event.operationId,
+            phase: "EXECUTING",
+            budgetKind: "EXECUTION",
+            elapsedMs: runtimeContext.budget.elapsedMs(),
+            remainingBudgetMs: runtimeContext.budget.remainingMs(),
+          });
+        } else if (event.kind === "WRITE_RESULT_DURABLE") {
+          this.host.auditLogger?.emit({
+            event: "WRITE_RESULT_PERSISTED",
+            taskId,
+            ...(immutablePlan.sourceTaskId !== undefined
+              ? { sourceTaskId: immutablePlan.sourceTaskId }
+              : {}),
+            planKind: immutablePlan.kind,
+            worldId: canonicalWorldId,
+            executionId,
+            planHash: immutablePlan.hash,
+            operationId: event.operationId,
+            phase: "EXECUTING",
+            budgetKind: "EXECUTION",
+            elapsedMs: runtimeContext.budget.elapsedMs(),
+            remainingBudgetMs: runtimeContext.budget.remainingMs(),
+            ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
+          });
+        }
+        this.host.onExecutionTrace?.(event);
+      };
+
+      let execResult: SequentialExecutionResult;
+      if (immutablePlan.kind === "RECOVERY") {
+        // Reconstruct RecoveryGuards strictly from durable source task journal (never from client input!)
+        const guardsRes = await this.buildDurableRecoveryGuards({
+          journal,
+          canonicalWorldId,
+          plan: immutablePlan,
+        });
+        if (!guardsRes.ok) {
+          const safeGuardErr =
+            this.host.auditLogger?.sanitizeError(guardsRes.error) ?? guardsRes.error;
+          if (safeGuardErr.code === "JOURNAL_ERROR" || journal.getHealth().status !== "READY") {
+            return err(safeGuardErr);
           }
-          this.host.onExecutionTrace?.(event);
-        },
-      });
+          await this.persistTerminalOutcome({
+            journal,
+            taskId,
+            executionId,
+            desiredStatus: "FAILED",
+            summary: {
+              taskId,
+              executionId,
+              status: "FAILED",
+              confirmedApplied: [],
+              confirmedNotApplied: [],
+              notIssued: [],
+              unknown: [],
+              targetMismatches: [],
+              targetUnverified: [],
+              recoveryExcluded: [],
+              errors: [safeGuardErr],
+            },
+            error: safeGuardErr,
+          });
+          return err(safeGuardErr);
+        }
+
+        execResult = await executeSequentialRecoveryPlan({
+          taskId,
+          executionId,
+          canonicalWorldId,
+          plan: immutablePlan,
+          recoveryGuardsByOperationId: guardsRes.value,
+          initialRevision: executingRevision,
+          worldPort,
+          journal,
+          syncGate,
+          budget: runtimeContext.budget,
+          scheduler: {
+            setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+          },
+          signal: runtimeContext.abortController.signal,
+          nowIso: () => this.host.clock.nowIso(),
+          onActiveIntentChanged: (permit) => {
+            runtimeContext.activePermit = permit;
+          },
+          onTrace: commonTrace,
+        });
+      } else {
+        execResult = await executeSequentialBuildPlan({
+          taskId,
+          executionId,
+          canonicalWorldId,
+          plan: immutablePlan,
+          initialRevision: executingRevision,
+          worldPort,
+          journal,
+          syncGate,
+          budget: runtimeContext.budget,
+          scheduler: {
+            setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+          },
+          signal: runtimeContext.abortController.signal,
+          nowIso: () => this.host.clock.nowIso(),
+          onActiveIntentChanged: (permit) => {
+            runtimeContext.activePermit = permit;
+          },
+          onTrace: commonTrace,
+        });
+      }
 
       // 5. Handle READY_FOR_EVALUATION -> commit EXECUTING -> EVALUATING (NEVER COMPLETED!)
       if (execResult.status === "READY_FOR_EVALUATION") {
@@ -531,6 +605,7 @@ export class ExecutionRunner {
             confirmedNotAppliedCount: persistedEval.value.confirmedNotApplied.length,
             notIssuedCount: persistedEval.value.notIssued.length,
             unknownCount: persistedEval.value.unknown.length,
+            recoveryExcludedCount: persistedEval.value.recoveryExcluded.length,
             targetMismatchCount: persistedEval.value.targetMismatches.length,
             targetUnverifiedCount: persistedEval.value.targetUnverified.length,
           });
@@ -586,7 +661,7 @@ export class ExecutionRunner {
           unknown: [...execResult.ledger.unknown],
           targetMismatches: [],
           targetUnverified: [],
-          recoveryExcluded: [],
+          recoveryExcluded: [...execResult.ledger.recoveryExcluded],
           errors: [...execResult.ledger.errors],
         } satisfies ExecutionSummary);
 
@@ -635,6 +710,61 @@ export class ExecutionRunner {
     } finally {
       runtimeContext.dispose();
     }
+  }
+
+  private async buildDurableRecoveryGuards(params: {
+    journal: ManagedWorldJournal;
+    canonicalWorldId: string;
+    plan: Readonly<{
+      kind: "BUILD" | "RECOVERY";
+      sourceTaskId?: string;
+      operations: readonly Readonly<{
+        operationId: string;
+        sourceOperationId?: string;
+      }>[];
+    }>;
+  }): Promise<Result<ReadonlyMap<string, RecoveryGuard>>> {
+    const { journal, canonicalWorldId, plan } = params;
+    if (plan.kind !== "RECOVERY" || plan.sourceTaskId === undefined) {
+      return errFrom("INVALID_INPUT", "RECOVERY execution requires sourceTaskId");
+    }
+    const srcRead = await journal.read(plan.sourceTaskId);
+    if (!srcRead.ok) {
+      return srcRead;
+    }
+    const extractedRes = extractRecoverySourceRecords(srcRead.value);
+    if (!extractedRes.ok) {
+      return extractedRes;
+    }
+    const source = extractedRes.value;
+    if (source.worldId !== canonicalWorldId || source.kind !== "BUILD") {
+      return errFrom(
+        "FORBIDDEN",
+        `Source task "${plan.sourceTaskId}" is not a valid BUILD task on world "${canonicalWorldId}"`,
+      );
+    }
+    if (!isTerminalTaskPhase(source.phase)) {
+      return errFrom(
+        "INVALID_INPUT",
+        `Source task "${plan.sourceTaskId}" is not in a terminal phase`,
+      );
+    }
+
+    const guards = new Map<string, RecoveryGuard>();
+    for (const op of plan.operations) {
+      if (op.sourceOperationId === undefined) {
+        continue;
+      }
+      const record = source.appliedBySourceOpId.get(op.sourceOperationId);
+      if (record !== undefined) {
+        guards.set(op.operationId, {
+          sourceTaskId: source.sourceTaskId,
+          sourceOperationId: record.sourceOperationId,
+          ownershipEvidence: record.ownershipEvidence,
+        });
+      }
+    }
+    return ok(guards);
   }
 
   private async verifyPreExecutingConditions(params: {
@@ -780,7 +910,7 @@ export class ExecutionRunner {
           unknown: [...handoff.unknown],
           targetMismatches: [],
           targetUnverified: [],
-          recoveryExcluded: [],
+          recoveryExcluded: [...(handoff.recoveryExcluded ?? [])],
           errors: [cancelErr],
         },
         error: cancelErr,
@@ -813,7 +943,7 @@ export class ExecutionRunner {
           unknown: [...handoff.unknown],
           targetMismatches: [],
           targetUnverified: [],
-          recoveryExcluded: [],
+          recoveryExcluded: [...(handoff.recoveryExcluded ?? [])],
           errors: [timeoutErr],
         },
         error: timeoutErr,

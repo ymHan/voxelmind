@@ -19,8 +19,11 @@ import {
   type DomainError,
   type IssueApprovalInput,
   type IssuedApprovalResult,
+  type JournalEvent,
   type Operation,
+  type PlanKind,
   type Policy,
+  type RecoveryExclusion,
   type Region,
   type Result,
   type TaskPhase,
@@ -63,6 +66,8 @@ export type PlanChangePreviewEntry = Readonly<{
 
 export type VerifiedPlanPreview = Readonly<{
   taskId: string;
+  kind?: PlanKind;
+  sourceTaskId?: string;
   planHash: string;
   revision: number;
   phase: TaskPhase;
@@ -74,6 +79,7 @@ export type VerifiedPlanPreview = Readonly<{
   operations: readonly Operation[];
   changes: readonly PlanChangePreviewEntry[];
   changeCount: number;
+  recoveryExcluded?: readonly RecoveryExclusion[];
   previewDigest: string;
 }>;
 
@@ -118,6 +124,8 @@ export function buildVerifiedPlanPreview(view: TaskView): Result<VerifiedPlanPre
 
   return ok({
     taskId: view.taskId,
+    kind: clonedPlan.kind,
+    ...(clonedPlan.sourceTaskId !== undefined ? { sourceTaskId: clonedPlan.sourceTaskId } : {}),
     planHash: clonedPlan.hash,
     revision: view.revision,
     phase: view.phase,
@@ -129,6 +137,9 @@ export function buildVerifiedPlanPreview(view: TaskView): Result<VerifiedPlanPre
     operations: clonedPlan.operations,
     changes,
     changeCount: clonedPlan.operations.length,
+    ...(view.recoveryExcluded !== undefined
+      ? { recoveryExcluded: structuredClone(view.recoveryExcluded) }
+      : {}),
     previewDigest: computePlanPreviewDigest(clonedPlan),
   });
 }
@@ -536,6 +547,18 @@ export class ApprovalCoordinator {
       );
     }
 
+    let sourceEvents: readonly JournalEvent[] | undefined;
+    if (storedPlan.kind === "RECOVERY") {
+      if (storedPlan.sourceTaskId === undefined) {
+        return errFrom("INVALID_INPUT", "Stored RECOVERY plan is missing sourceTaskId");
+      }
+      const srcRead = await journal.read(storedPlan.sourceTaskId);
+      if (!srcRead.ok) {
+        return srcRead;
+      }
+      sourceEvents = srcRead.value;
+    }
+
     const planPolicyCheck = revalidateStoredBuildPlan({
       expectedTaskId: input.taskId,
       expectedWorldId: canonicalWorldId,
@@ -545,6 +568,9 @@ export class ApprovalCoordinator {
       currentSnapshot: summary.storedSnapshot,
       policy: currentPolicy,
       capabilities: worldPortRes.value.capabilities(),
+      ...(sourceEvents !== undefined
+        ? { sourceEvents, requireExactSnapshotMatchForRecovery: true }
+        : {}),
     });
     if (!planPolicyCheck.ok) {
       return planPolicyCheck;

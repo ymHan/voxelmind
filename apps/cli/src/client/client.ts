@@ -192,6 +192,14 @@ export class LocalServiceIpcClient {
     return this.sendTypedRequest("task.prepare", { request, requestId }, validateTaskReceipt);
   }
 
+  async prepareRecovery(taskId: string, requestId: string): Promise<Result<TaskReceipt>> {
+    return this.sendTypedRequest(
+      "task.prepareRecovery",
+      { taskId, requestId },
+      validateTaskReceipt,
+    );
+  }
+
   async getTaskRaw(taskId: string): Promise<Result<IpcTaskGetResult>> {
     return this.sendTypedRequest("task.get", { taskId }, validateIpcTaskGetResult);
   }

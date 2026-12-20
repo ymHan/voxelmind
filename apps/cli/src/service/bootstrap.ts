@@ -344,6 +344,8 @@ export class LocalTaskServiceHost {
         getServiceStatus: () => core.getServiceStatus(),
         getWorldStatus: (worldId) => core.getWorldStatus(worldId),
         prepareTask: (request, requestId, signal) => core.prepare(request, requestId, signal),
+        prepareRecoveryTask: (taskId, requestId, signal) =>
+          core.prepareRecovery(taskId, requestId, signal),
         getTask: (taskId) => core.get(taskId),
         approveTask: (input) => core.issueApproval(input),
         executeTask: (taskId, approvalId, signal) => core.execute(taskId, approvalId, signal),

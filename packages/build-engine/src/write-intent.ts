@@ -222,18 +222,34 @@ export async function persistWriteIntent(
     plannedOp.position.y !== operation.position.y ||
     plannedOp.position.z !== operation.position.z ||
     plannedOp.before !== operation.before ||
-    plannedOp.after !== operation.after
+    plannedOp.after !== operation.after ||
+    plannedOp.sourceOperationId !== operation.sourceOperationId
   ) {
     return errFrom(
       "STALE_PLAN",
       "Operation does not match approved BuildPlan operation at expected index",
     );
   }
-  if (operation.before !== AIR_BLOCK_ID || operation.after === AIR_BLOCK_ID) {
-    return errFrom(
-      "UNSUPPORTED",
-      "Initial BUILD WRITE_INTENT only permits placing an allowed solid block into air",
-    );
+  if (plan.kind === "BUILD") {
+    if (operation.before !== AIR_BLOCK_ID || operation.after === AIR_BLOCK_ID) {
+      return errFrom(
+        "UNSUPPORTED",
+        "Initial BUILD WRITE_INTENT only permits placing an allowed solid block into air",
+      );
+    }
+    if (operation.sourceOperationId !== undefined) {
+      return errFrom("INVALID_INPUT", "BUILD WRITE_INTENT must not include sourceOperationId");
+    }
+  } else {
+    if (operation.before === AIR_BLOCK_ID || operation.after !== AIR_BLOCK_ID) {
+      return errFrom(
+        "FORBIDDEN",
+        "RECOVERY WRITE_INTENT only permits restoring a placed solid block back to minecraft:air",
+      );
+    }
+    if (!isNonEmptyId(operation.sourceOperationId)) {
+      return errFrom("INVALID_INPUT", "RECOVERY WRITE_INTENT requires sourceOperationId");
+    }
   }
   if (processedOperationIds.has(operation.operationId)) {
     return errFrom(
@@ -252,6 +268,9 @@ export async function persistWriteIntent(
       worldId: canonicalWorldId,
       executionId,
       operationId: operation.operationId,
+      ...(operation.sourceOperationId !== undefined
+        ? { sourceOperationId: operation.sourceOperationId }
+        : {}),
       position: { ...operation.position },
       before: operation.before,
       after: operation.after,

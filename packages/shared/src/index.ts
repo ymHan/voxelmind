@@ -306,7 +306,9 @@ export {
   computeOperationId,
   serializeCanonicalOperationIdInput,
   type BuildOperationIdInput,
+  type OperationIdInput,
   type OperationIdVersion,
+  type RecoveryOperationIdInput,
 } from "./operation-id.js";
 
 export {
@@ -384,6 +386,7 @@ export {
   type IpcTaskGetPlanPageResult,
   type IpcTaskGetResult,
   type IpcTaskPreparePayload,
+  type IpcTaskPrepareRecoveryPayload,
   type IpcWorldStatusPayload,
   type IpcWorldStatusResult,
   type IpcWorldSummary,

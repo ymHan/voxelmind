@@ -7,6 +7,7 @@ import {
   type Approval,
   type BuildPlan,
   type DomainError,
+  type JournalEvent,
   type Policy,
   type Result,
   type Snapshot,
@@ -265,6 +266,18 @@ export async function runExecutionRevalidation(
   const postPolicy = postPolicyRes.value;
   const postCapabilities = worldPort.capabilities();
 
+  let sourceEvents: readonly JournalEvent[] | undefined;
+  if (plan.kind === "RECOVERY") {
+    if (plan.sourceTaskId === undefined) {
+      return errFrom("INVALID_INPUT", "RECOVERY plan is missing sourceTaskId during REVALIDATING");
+    }
+    const srcRead = await journal.read(plan.sourceTaskId);
+    if (!srcRead.ok) {
+      return srcRead;
+    }
+    sourceEvents = srcRead.value;
+  }
+
   const revalRes = revalidateStoredBuildPlan({
     expectedTaskId: taskId,
     expectedWorldId: canonicalWorldId,
@@ -275,6 +288,9 @@ export async function runExecutionRevalidation(
     currentSnapshot: reobservedSnapshot,
     policy: postPolicy,
     capabilities: postCapabilities,
+    ...(sourceEvents !== undefined
+      ? { sourceEvents, requireExactSnapshotMatchForRecovery: false }
+      : {}),
   });
   if (!revalRes.ok) {
     return revalRes;

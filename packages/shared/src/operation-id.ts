@@ -14,6 +14,18 @@ export type BuildOperationIdInput = Readonly<{
   after: BlockId;
 }>;
 
+export type RecoveryOperationIdInput = Readonly<{
+  kind: "RECOVERY";
+  worldId: string;
+  taskId: string;
+  sourceOperationId: string;
+  position: Vec3;
+  before: BlockId;
+  after: BlockId;
+}>;
+
+export type OperationIdInput = BuildOperationIdInput | RecoveryOperationIdInput;
+
 function serializeVec3(vec: Vec3): string {
   const x = vec.x === 0 ? 0 : vec.x;
   const y = vec.y === 0 ? 0 : vec.y;
@@ -24,8 +36,22 @@ function serializeVec3(vec: Vec3): string {
 /**
  * Serializes operation identity fields into canonical UTF-8 JSON with explicit field order.
  * Avoids delimiter-concatenation ambiguity and has no circular dependency on planHash.
+ *
+ * NOTE: BUILD canonical serialization is frozen at version "1" (M1 invariant).
  */
-export function serializeCanonicalOperationIdInput(input: BuildOperationIdInput): string {
+export function serializeCanonicalOperationIdInput(input: OperationIdInput): string {
+  if (input.kind === "RECOVERY") {
+    return (
+      `{"version":${JSON.stringify(OPERATION_ID_VERSION)},` +
+      `"kind":${JSON.stringify(input.kind)},` +
+      `"worldId":${JSON.stringify(input.worldId)},` +
+      `"taskId":${JSON.stringify(input.taskId)},` +
+      `"sourceOperationId":${JSON.stringify(input.sourceOperationId)},` +
+      `"position":${serializeVec3(input.position)},` +
+      `"before":${JSON.stringify(input.before)},` +
+      `"after":${JSON.stringify(input.after)}}`
+    );
+  }
   return (
     `{"version":${JSON.stringify(OPERATION_ID_VERSION)},` +
     `"kind":${JSON.stringify(input.kind)},` +
@@ -38,10 +64,10 @@ export function serializeCanonicalOperationIdInput(input: BuildOperationIdInput)
 }
 
 /**
- * Generates a deterministic, collision-resistant operationId scoped to (worldId, taskId, position, before, after).
+ * Generates a deterministic, collision-resistant operationId scoped to operation identity.
  * Format: "op-v1-<32 lowercase hex chars of SHA-256>".
  */
-export function computeOperationId(input: BuildOperationIdInput): string {
+export function computeOperationId(input: OperationIdInput): string {
   const canonicalJson = serializeCanonicalOperationIdInput(input);
   const digest = createHash("sha256").update(canonicalJson, "utf8").digest("hex");
   return `op-v1-${digest.slice(0, 32)}`;

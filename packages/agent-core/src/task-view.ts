@@ -256,12 +256,27 @@ export function extractTaskSummaryFromEvents(
       ? undefined
       : result;
 
+  const mergedRecoveryExcluded: RecoveryExclusion[] = [];
+  const seenExclusions = new Set<string>();
+  const addExclusions = (list: readonly RecoveryExclusion[] | undefined): void => {
+    if (list === undefined) return;
+    for (const item of list) {
+      const key = `${item.sourceOperationId}\u0000${item.position.x},${item.position.y},${item.position.z}\u0000${item.reason}`;
+      if (!seenExclusions.has(key)) {
+        seenExclusions.add(key);
+        mergedRecoveryExcluded.push({
+          sourceOperationId: item.sourceOperationId,
+          position: { ...item.position },
+          reason: item.reason,
+        });
+      }
+    }
+  };
+  addExclusions(effectiveResult?.recoveryExcluded);
+  addExclusions(reconciliation?.recoveryExcluded);
+
   const recoveryExcluded: readonly RecoveryExclusion[] | undefined =
-    reconciliation !== undefined && reconciliation.recoveryExcluded.length > 0
-      ? reconciliation.recoveryExcluded
-      : effectiveResult !== undefined && effectiveResult.recoveryExcluded.length > 0
-        ? effectiveResult.recoveryExcluded
-        : undefined;
+    mergedRecoveryExcluded.length > 0 ? mergedRecoveryExcluded : undefined;
 
   return ok({
     taskId,

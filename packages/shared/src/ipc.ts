@@ -64,6 +64,7 @@ export const IPC_METHODS = [
   "service.status",
   "world.status",
   "task.prepare",
+  "task.prepareRecovery",
   "task.get",
   "task.getPlanPage",
   "task.approve",
@@ -164,6 +165,11 @@ export type IpcSessionCloseResult = Readonly<{
 
 export type IpcTaskPreparePayload = Readonly<{
   request: TaskRequest;
+  requestId: string;
+}>;
+
+export type IpcTaskPrepareRecoveryPayload = Readonly<{
+  taskId: string;
   requestId: string;
 }>;
 
@@ -339,6 +345,33 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
     const reqRes = validateTaskRequest(pRes.value["request"], "payload.request");
     if (!reqRes.ok) {
       return reqRes;
+    }
+    if (!isNonEmptyId(pRes.value["requestId"])) {
+      return errFrom("INVALID_INPUT", "payload.requestId must be a non-empty trimmed ID");
+    }
+  } else if (method === "task.prepareRecovery") {
+    for (const forbidden of [
+      "principalId",
+      "plan",
+      "approval",
+      "operations",
+      "coordinates",
+      "ownershipEvidence",
+      "recoveryGuard",
+    ]) {
+      if (hasOwn(payload, forbidden)) {
+        return errFrom(
+          "FORBIDDEN",
+          `Client task.prepareRecovery payload MUST NOT supply privileged field "${forbidden}"`,
+        );
+      }
+    }
+    const pRes = validateObjectKeys(payload, "payload", ["taskId", "requestId"]);
+    if (!pRes.ok) {
+      return pRes;
+    }
+    if (!isNonEmptyId(pRes.value["taskId"])) {
+      return errFrom("INVALID_INPUT", "payload.taskId must be a non-empty trimmed ID");
     }
     if (!isNonEmptyId(pRes.value["requestId"])) {
       return errFrom("INVALID_INPUT", "payload.requestId must be a non-empty trimmed ID");

@@ -109,3 +109,23 @@ export {
   type TaskReconciliationResult,
   type WorldQuarantineReconciliationResult,
 } from "./reconciler.js";
+
+export {
+  extractRecoverySourceRecords,
+  normalizeRecoveryExclusions,
+  planRecoveryFromSourceTask,
+  type ExtractedRecoverySource,
+  type PlanRecoveryFromSourceInput,
+  type PlanRecoveryResult,
+  type PlannedRecoveryAvailable,
+  type PlannedRecoveryUnavailable,
+  type RecoveryCallRunner,
+  type RecoverySourceAppliedRecord,
+} from "./recovery-planner.js";
+
+export { validateRecoveryPlan, type ValidateRecoveryPlanInput } from "./recovery-validator.js";
+
+export {
+  executeSequentialRecoveryPlan,
+  type ExecuteSequentialRecoveryInput,
+} from "./recovery-executor.js";

@@ -47,6 +47,11 @@ export interface IpcServiceHandler {
     requestId: string,
     signal: AbortSignal,
   ): Promise<Result<TaskReceipt>>;
+  prepareRecoveryTask?(
+    taskId: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>>;
   getTask?(taskId: string): Promise<Result<TaskView>>;
   approveTask?(input: IssueApprovalInput): Promise<Result<IssuedApprovalResult>>;
   executeTask?(
@@ -428,6 +433,15 @@ export class UdsIpcServer {
         // Background preparation uses its own AbortController inside AgentCoreService.
         const preCommitController = new AbortController();
         return this.handler.prepareTask(request, requestId, preCommitController.signal);
+      }
+      case "task.prepareRecovery": {
+        if (this.handler.prepareRecoveryTask === undefined) {
+          return errFrom("UNSUPPORTED", "task.prepareRecovery is not enabled on this service");
+        }
+        const taskId = String(req.payload["taskId"] ?? "");
+        const requestId = String(req.payload["requestId"] ?? "");
+        const preCommitController = new AbortController();
+        return this.handler.prepareRecoveryTask(taskId, requestId, preCommitController.signal);
       }
       case "task.get": {
         if (this.handler.getTask === undefined) {

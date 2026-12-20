@@ -4,6 +4,7 @@ import {
   type DomainError,
   type ExecutionSummary,
   type ExecutionSummaryStatus,
+  type RecoveryExclusion,
   type Result,
 } from "@voxelmind/shared";
 
@@ -15,6 +16,7 @@ export interface ExecutionOutcomeLedger {
   readonly confirmedNotApplied: string[];
   readonly notIssued: string[];
   readonly unknown: string[];
+  readonly recoveryExcluded: RecoveryExclusion[];
   readonly processedOperationIds: Set<string>;
   readonly ownershipEvidenceByOp: Map<string, string>;
   readonly errors: DomainError[];
@@ -28,6 +30,7 @@ export type ExecutionOutcomeSnapshot = Readonly<{
   confirmedNotApplied: readonly string[];
   notIssued: readonly string[];
   unknown: readonly string[];
+  recoveryExcluded: readonly RecoveryExclusion[];
   unprocessedCount: number;
   lastAppliedOperationId?: string;
   errors: readonly DomainError[];
@@ -47,6 +50,7 @@ export function createExecutionOutcomeLedger(
     confirmedNotApplied: [],
     notIssued: [],
     unknown: [],
+    recoveryExcluded: [],
     processedOperationIds: new Set(),
     ownershipEvidenceByOp: new Map(),
     errors: [],
@@ -68,6 +72,11 @@ export function snapshotExecutionLedger(ledger: ExecutionOutcomeLedger): Executi
     confirmedNotApplied: [...ledger.confirmedNotApplied],
     notIssued: [...ledger.notIssued],
     unknown: [...ledger.unknown],
+    recoveryExcluded: ledger.recoveryExcluded.map((e) => ({
+      sourceOperationId: e.sourceOperationId,
+      position: { ...e.position },
+      reason: e.reason,
+    })),
     unprocessedCount: Math.max(0, ledger.plannedCount - processedCount),
     ...(ledger.lastAppliedOperationId !== undefined
       ? { lastAppliedOperationId: ledger.lastAppliedOperationId }
@@ -123,7 +132,11 @@ export function buildStoppedExecutionSummary(
     unknown: [...ledger.unknown],
     targetMismatches: [],
     targetUnverified: [],
-    recoveryExcluded: [],
+    recoveryExcluded: ledger.recoveryExcluded.map((e) => ({
+      sourceOperationId: e.sourceOperationId,
+      position: { ...e.position },
+      reason: e.reason,
+    })),
     errors,
   });
 }

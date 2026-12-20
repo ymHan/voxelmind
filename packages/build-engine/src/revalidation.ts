@@ -17,6 +17,7 @@ import {
   type Approval,
   type BuildPlan,
   type Design,
+  type JournalEvent,
   type Policy,
   type Result,
   type Snapshot,
@@ -25,6 +26,7 @@ import {
 import { checkAdapterPreconditions } from "./capabilities.js";
 import { checkPlanConsistency } from "./consistency.js";
 import { checkChangeCountLimit, checkRegionScaleLimits } from "./limits.js";
+import { validateRecoveryPlan } from "./recovery-validator.js";
 import { type ValidationReport } from "./validation.js";
 
 export type RevalidateStoredBuildPlanInput = Readonly<{
@@ -37,6 +39,8 @@ export type RevalidateStoredBuildPlanInput = Readonly<{
   currentSnapshot: Snapshot;
   policy: Policy;
   capabilities: WorldCapabilities;
+  sourceEvents?: readonly JournalEvent[];
+  requireExactSnapshotMatchForRecovery?: boolean;
 }>;
 
 export type RevalidationReport = ValidationReport &
@@ -55,7 +59,12 @@ const REQUIRED_KEYS = [
   "capabilities",
 ] as const;
 
-const OPTIONAL_KEYS = ["storedSnapshot", "approval"] as const;
+const OPTIONAL_KEYS = [
+  "storedSnapshot",
+  "approval",
+  "sourceEvents",
+  "requireExactSnapshotMatchForRecovery",
+] as const;
 const ALLOWED_KEY_SET: ReadonlySet<string> = new Set([...REQUIRED_KEYS, ...OPTIONAL_KEYS]);
 
 /**
@@ -138,11 +147,30 @@ export function revalidateStoredBuildPlanBoundary(raw: unknown): Result<Revalida
     approval = approvalRes.value;
   }
 
-  if (plan.kind !== "BUILD") {
-    return errFrom(
-      "UNSUPPORTED",
-      `Plan kind "${plan.kind}" is not supported by BUILD revalidation`,
-    );
+  let sourceEvents: readonly JournalEvent[] | undefined;
+  if (
+    Object.prototype.hasOwnProperty.call(raw, "sourceEvents") &&
+    raw["sourceEvents"] !== undefined
+  ) {
+    if (!Array.isArray(raw["sourceEvents"])) {
+      return errFrom("INVALID_INPUT", "sourceEvents must be an array of JournalEvents");
+    }
+    sourceEvents = raw["sourceEvents"] as readonly JournalEvent[];
+  }
+
+  let requireExactSnapshotMatchForRecovery: boolean | undefined;
+  if (
+    Object.prototype.hasOwnProperty.call(raw, "requireExactSnapshotMatchForRecovery") &&
+    raw["requireExactSnapshotMatchForRecovery"] !== undefined
+  ) {
+    if (typeof raw["requireExactSnapshotMatchForRecovery"] !== "boolean") {
+      return errFrom("INVALID_INPUT", "requireExactSnapshotMatchForRecovery must be a boolean");
+    }
+    requireExactSnapshotMatchForRecovery = raw["requireExactSnapshotMatchForRecovery"];
+  }
+
+  if (plan.kind !== "BUILD" && plan.kind !== "RECOVERY") {
+    return errFrom("UNSUPPORTED", `Plan kind "${String(plan.kind)}" is not supported`);
   }
   if (plan.taskId !== expectedTaskId) {
     return errFrom(
@@ -251,6 +279,51 @@ export function revalidateStoredBuildPlanBoundary(raw: unknown): Result<Revalida
   if (!isSameRegion(currentSnapshot.region, plan.region)) {
     return errFrom("STALE_PLAN", "Observed snapshot region does not match stored plan region");
   }
+
+  if (plan.kind === "RECOVERY") {
+    if (sourceEvents === undefined) {
+      return errFrom(
+        "INVALID_INPUT",
+        "RECOVERY plan revalidation requires durable source task journal events",
+      );
+    }
+    const requireExact = requireExactSnapshotMatchForRecovery ?? approval === undefined;
+    if (requireExact) {
+      if (currentSnapshot.hash !== plan.snapshotHash) {
+        return errFrom(
+          "STALE_PLAN",
+          "World state changed since recovery planning (currentSnapshot.hash !== plan.snapshotHash)",
+        );
+      }
+      if (approval !== undefined && currentSnapshot.hash !== approval.snapshotHash) {
+        return errFrom(
+          "STALE_PLAN",
+          "World state changed since approval (currentSnapshot.hash !== approval.snapshotHash)",
+        );
+      }
+    }
+
+    const recoveryReport = validateRecoveryPlan({
+      expectedTaskId,
+      expectedWorldId,
+      plan,
+      sourceEvents,
+      snapshot: currentSnapshot,
+      policy,
+      capabilities,
+      requireExactSnapshotMatch: requireExact,
+    });
+    if (!recoveryReport.ok) {
+      return recoveryReport;
+    }
+
+    return ok({
+      ...recoveryReport.value,
+      principalId: expectedPrincipalId,
+      approvalBound: approval !== undefined,
+    });
+  }
+
   if (currentSnapshot.hash !== plan.snapshotHash) {
     return errFrom(
       "STALE_PLAN",

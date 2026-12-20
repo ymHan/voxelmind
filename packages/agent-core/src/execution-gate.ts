@@ -84,20 +84,31 @@ export function checkPlanAgainstCurrentPolicySync(
   }
 
   const allowedSet = new Set(policy.allowedBlocks);
-  for (const op of plan.operations) {
-    if (!allowedSet.has(op.after)) {
-      return errFrom(
-        "POLICY_CHANGED",
-        `Block "${op.after}" is no longer permitted by current trusted policy allowedBlocks`,
-      );
+  if (plan.kind === "BUILD") {
+    for (const op of plan.operations) {
+      if (!allowedSet.has(op.after)) {
+        return errFrom(
+          "POLICY_CHANGED",
+          `Block "${op.after}" is no longer permitted by current trusted policy allowedBlocks`,
+        );
+      }
     }
-  }
-  for (const cell of plan.target) {
-    if (cell.block !== AIR_BLOCK_ID && !allowedSet.has(cell.block)) {
-      return errFrom(
-        "POLICY_CHANGED",
-        `Target block "${cell.block}" is no longer permitted by current trusted policy allowedBlocks`,
-      );
+    for (const cell of plan.target) {
+      if (cell.block !== AIR_BLOCK_ID && !allowedSet.has(cell.block)) {
+        return errFrom(
+          "POLICY_CHANGED",
+          `Target block "${cell.block}" is no longer permitted by current trusted policy allowedBlocks`,
+        );
+      }
+    }
+  } else {
+    for (const op of plan.operations) {
+      if (op.before === AIR_BLOCK_ID || op.after !== AIR_BLOCK_ID) {
+        return errFrom(
+          "FORBIDDEN",
+          `RECOVERY operation "${op.operationId}" must restore a placed solid block back to minecraft:air`,
+        );
+      }
     }
   }
 
@@ -105,11 +116,12 @@ export function checkPlanAgainstCurrentPolicySync(
 }
 
 /**
- * Synchronous adapter capability check for a single BUILD operation.
+ * Synchronous adapter capability check for a single BUILD or RECOVERY operation.
  */
 export function checkOperationCapabilitiesSync(
   worldPort: WorldPort,
   operation: Operation,
+  planKind: "BUILD" | "RECOVERY" = "BUILD",
 ): Result<true> {
   const capVal = validateWorldCapabilities(worldPort.capabilities(), "capabilities");
   if (!capVal.ok) {
@@ -133,7 +145,12 @@ export function checkOperationCapabilitiesSync(
       `World adapter can no longer read target block "${operation.after}"`,
     );
   }
-  if (!caps.writableBlocks.includes(operation.after)) {
+  const isAuthorizedAirRecovery =
+    planKind === "RECOVERY" &&
+    operation.sourceOperationId !== undefined &&
+    operation.before !== AIR_BLOCK_ID &&
+    operation.after === AIR_BLOCK_ID;
+  if (!isAuthorizedAirRecovery && !caps.writableBlocks.includes(operation.after)) {
     return errFrom(
       "UNSUPPORTED",
       `World adapter can no longer write target block "${operation.after}"`,
@@ -216,7 +233,7 @@ export function createExecutionSyncGate(input: CreateExecutionSyncGateInput): Ex
     },
 
     checkCapabilitiesSync(operation: Operation): Result<true> {
-      return checkOperationCapabilitiesSync(worldPort, operation);
+      return checkOperationCapabilitiesSync(worldPort, operation, plan.kind);
     },
 
     verifyLockHeldSync(): Result<true> {

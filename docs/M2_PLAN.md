@@ -413,6 +413,7 @@ flowchart TD
 ### 10단계 — 제한된 복구 엔진 (`RECOVERY`)
 
 - **목적**: 종결 작업의 저널에서 소유 증거가 있는 적용 좌표를 추출해 역순 `RECOVERY` 계획을 생성·검증·승인하고, `RecoveryGuard`로 원자적 소유권·현재 값 검사 후 원본 공기로 복원한다.
+- **완료 증거 (2026-12-20)**: [M2_RECOVERY_VERIFICATION.md](M2_RECOVERY_VERIFICATION.md) `PASS` — `@voxelmind/shared` `RecoveryOperationIdInput` 및 UDS IPC `task.prepareRecovery` 계약, `@voxelmind/build-engine` `recovery-planner.ts`(영속 적용 순서 추출·`verifyOwnership` 사전 선별·`recoveryExcluded` 정규화·역순 `RECOVERY` 계획 생성)·`recovery-validator.ts`(독립 참조 무결성·역순·`planHash` 검증)·`recovery-executor.ts`(`RecoveryGuard` 동기 `WriteDispatch` 검사·개별 `WORLD_CONFLICT`/`OWNERSHIP_UNPROVEN` 제외 후 계속·공통 중단·`evaluator.ts` 복구 평가 통합), `@voxelmind/agent-core` `TaskService.prepareRecovery()`·별도 승인·재시작 분기·`ownershipEvidence` 마스킹, `apps/cli` 80블록 기준 집 복구·이중 CLI `BUSY` 경쟁·10개 실제 OS `SIGKILL` 크래시 복구 검증 완료(10개 패키지 79파일 374건 무캐시 2회 연속 통과).
 - **선행 조건**: 09단계 완료.
 - **구현 범위**: `prepareRecovery`, 원본 접근 권한·종결 검사, `verifyOwnership` 사전 선별 및 `recoveryExcluded` 보고, 후보 0건 시 `REJECTED(RECOVERY_UNAVAILABLE)`, `build-engine`의 `RECOVERY` 계획 검증 경로, 실행 시 `RecoveryGuard` 전달 및 개별 충돌·소유 무효 좌표 건너뛰기 + 나머지 승인 좌표 처리.
 - **제외 범위**: 비배치 외부 변경 롤백, 물리 효과·엔티티 복구.

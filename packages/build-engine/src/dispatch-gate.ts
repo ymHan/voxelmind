@@ -2,8 +2,11 @@ import {
   err,
   errFrom,
   ok,
+  validateRecoveryGuard,
   type DomainError,
   type Operation,
+  type PlanKind,
+  type RecoveryGuard,
   type Result,
   type TaskPhase,
   type WriteDispatch,
@@ -57,6 +60,9 @@ export type CreateOperationWriteDispatchInput = Readonly<{
   executionId: string;
   canonicalWorldId: string;
   planHash: string;
+  planKind?: PlanKind;
+  sourceTaskId?: string;
+  recoveryGuard?: RecoveryGuard;
   operation: Operation;
   permit: SingleUseWritePermit;
   syncGate: ExecutionSyncGate;
@@ -89,6 +95,9 @@ export function createOperationWriteDispatch(
     executionId,
     canonicalWorldId,
     planHash,
+    planKind,
+    sourceTaskId,
+    recoveryGuard,
     operation,
     permit,
     syncGate,
@@ -229,6 +238,41 @@ export function createOperationWriteDispatch(
     const capRes = syncGate.checkCapabilitiesSync(operation);
     if (!capRes.ok) {
       return blockBeforeSend(capRes.error);
+    }
+
+    // M2 10 RecoveryGuard synchronous check: RECOVERY writes MUST carry a valid guard bound
+    // to the exact sourceTaskId, sourceOperationId, and non-empty ownershipEvidence.
+    if (planKind === "RECOVERY" || operation.sourceOperationId !== undefined) {
+      if (recoveryGuard === undefined) {
+        return blockBeforeSend(
+          errFrom(
+            "OWNERSHIP_UNPROVEN",
+            `RECOVERY operation "${operation.operationId}" is missing RecoveryGuard at WriteDispatch boundary`,
+          ).error,
+        );
+      }
+      const guardVal = validateRecoveryGuard(recoveryGuard, "recoveryGuard");
+      if (!guardVal.ok) {
+        return blockBeforeSend(
+          errFrom(
+            "OWNERSHIP_UNPROVEN",
+            `Invalid RecoveryGuard at WriteDispatch boundary: ${guardVal.error.message}`,
+          ).error,
+        );
+      }
+      if (
+        sourceTaskId === undefined ||
+        guardVal.value.sourceTaskId !== sourceTaskId ||
+        operation.sourceOperationId === undefined ||
+        guardVal.value.sourceOperationId !== operation.sourceOperationId
+      ) {
+        return blockBeforeSend(
+          errFrom(
+            "OWNERSHIP_UNPROVEN",
+            `RecoveryGuard does not match sourceTaskId/sourceOperationId for operation "${operation.operationId}"`,
+          ).error,
+        );
+      }
     }
 
     // Consume permit BEFORE calling send() so re-entrant calls inside send() are impossible!

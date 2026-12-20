@@ -9,6 +9,7 @@ import {
   type ExecutionSummary,
   type JournalPort,
   type Operation,
+  type RecoveryExclusion,
   type Result,
   type Vec3,
   type WorldPort,
@@ -69,6 +70,7 @@ export type EvaluationHandoffPayload = Readonly<{
   confirmedNotApplied: readonly string[];
   notIssued: readonly string[];
   unknown: readonly string[];
+  recoveryExcluded?: readonly RecoveryExclusion[];
   ownershipEvidenceByOperationId: Readonly<Record<string, string>>;
   remainingExecutionMs: number;
   handedOffAt: string;

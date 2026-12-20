@@ -51,6 +51,7 @@ export type TargetComparisonInput = Readonly<{
   observationProvenanceVerifier?: ObservationProvenanceVerifier;
   minObservedCommitSeq?: number;
   readError?: DomainError;
+  excludedPositionKeys?: ReadonlySet<string>;
 }>;
 
 export type TargetComparisonResult = Readonly<{
@@ -146,6 +147,7 @@ export function compareTargetAgainstSnapshot(input: TargetComparisonInput): Targ
     observationProvenanceVerifier,
     minObservedCommitSeq,
     readError,
+    excludedPositionKeys,
   } = input;
 
   const canonicalPositions = extractCanonicalTargetPositions(plan);
@@ -305,6 +307,10 @@ export function compareTargetAgainstSnapshot(input: TargetComparisonInput): Targ
         y: targetCell.position.y,
         z: targetCell.position.z,
       });
+    } else if (excludedPositionKeys?.has(key) === true) {
+      // Coordinate was explicitly excluded during RECOVERY due to WORLD_CONFLICT or OWNERSHIP_UNPROVEN.
+      // Never count as matched/completed, and keep distinct from unexpected mismatches of applied cells.
+      continue;
     } else if (observedBlock !== targetCell.block) {
       targetMismatches.push({
         x: targetCell.position.x,
@@ -482,7 +488,11 @@ function buildValidatedOutcome(params: {
     unknown: [...handoff.unknown],
     targetMismatches: [...targetMismatches],
     targetUnverified: [...targetUnverified],
-    recoveryExcluded: [],
+    recoveryExcluded: (handoff.recoveryExcluded ?? []).map((e) => ({
+      sourceOperationId: e.sourceOperationId,
+      position: { ...e.position },
+      reason: e.reason,
+    })),
     errors: [...errors],
   };
 
@@ -648,11 +658,23 @@ export async function evaluateBuildPlanAfterExecution(
     return makeNonCompleted(preGuard.error);
   }
 
-  // Must have 0 unresolved writes or quarantine causes to complete
+  const recoveryExcluded = handoff.recoveryExcluded ?? [];
+  const excludedPositionKeys = new Set<string>(
+    recoveryExcluded.map((entry) => positionKey(entry.position)),
+  );
+  const isRecoveryWithExclusionsOnly =
+    immutablePlan.kind === "RECOVERY" &&
+    recoveryExcluded.length > 0 &&
+    handoff.unknown.length === 0;
+
+  // Must have 0 unresolved writes or quarantine causes to complete.
+  // For RECOVERY plans with individual excluded coordinates (WORLD_CONFLICT / OWNERSHIP_UNPROVEN),
+  // STILL perform post-execution observation to verify every applied coordinate became air,
+  // while strictly forbidding COMPLETED!
   if (
     handoff.unknown.length > 0 ||
-    handoff.confirmedNotApplied.length > 0 ||
-    handoff.notIssued.length > 0
+    (!isRecoveryWithExclusionsOnly &&
+      (handoff.confirmedNotApplied.length > 0 || handoff.notIssued.length > 0))
   ) {
     return makeNonCompleted(
       errFrom(
@@ -786,6 +808,7 @@ export async function evaluateBuildPlanAfterExecution(
     ...(observationReceipt !== undefined ? { observationReceipt } : {}),
     ...(observationProvenanceVerifier !== undefined ? { observationProvenanceVerifier } : {}),
     minObservedCommitSeq: startedAfterCommitSeq,
+    ...(excludedPositionKeys.size > 0 ? { excludedPositionKeys } : {}),
   });
 
   if (observationReceipt !== undefined && comparison.observationTrusted) {
@@ -852,7 +875,7 @@ export async function evaluateBuildPlanAfterExecution(
     );
   }
 
-  // 8. Final status decision: COMPLETED ONLY when 0 mismatches, 0 unverified, and trusted observation!
+  // 8. Final status decision: COMPLETED ONLY when 0 mismatches, 0 unverified, 0 exclusions, and trusted observation!
   if (
     !comparison.observationTrusted ||
     comparison.error !== undefined ||
@@ -866,6 +889,21 @@ export async function evaluateBuildPlanAfterExecution(
     return makeNonCompleted(errToReport, {
       targetMismatches: comparison.targetMismatches,
       targetUnverified: comparison.targetUnverified,
+      ...(verifiedObservation !== undefined ? { verifiedObservation } : {}),
+      observedSnapshot,
+    });
+  }
+
+  if (recoveryExcluded.length > 0) {
+    const firstReason = recoveryExcluded[0]?.reason ?? "OWNERSHIP_UNPROVEN";
+    const exclusionCode = firstReason === "UNRESOLVED_WRITE" ? "WRITE_UNKNOWN" : firstReason;
+    const exclusionErr = errFrom(
+      exclusionCode,
+      `Recovery excluded ${recoveryExcluded.length} coordinate(s) due to ${firstReason}; cannot mark COMPLETED`,
+    ).error;
+    return makeNonCompleted(exclusionErr, {
+      targetMismatches: [],
+      targetUnverified: [],
       ...(verifiedObservation !== undefined ? { verifiedObservation } : {}),
       observedSnapshot,
     });

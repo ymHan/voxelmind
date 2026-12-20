@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { validateBuildPlanForPolicy } from "@voxelmind/build-engine";
+import {
+  checkAdapterPreconditions,
+  extractRecoverySourceRecords,
+  planRecoveryFromSourceTask,
+  validateBuildPlanForPolicy,
+  validateRecoveryPlan,
+} from "@voxelmind/build-engine";
 import { generateDesign } from "@voxelmind/design-engine";
 import {
   JOURNAL_EVENT_SCHEMA_VERSION,
@@ -9,6 +15,8 @@ import {
   ok,
   validatePolicy,
   validateTaskRequest,
+  verifyBuildPlanIntegrity,
+  type AppendableTaskPhase,
   type CancelTaskResult,
   type Design,
   type DomainError,
@@ -17,6 +25,7 @@ import {
   type LlmPort,
   type NonTerminalTaskPhase,
   type Policy,
+  type RecoveryExclusion,
   type Result,
   type Snapshot,
   type TaskError,
@@ -88,7 +97,18 @@ const VALIDATING_REJECTION_CODES: ReadonlySet<ErrorCode> = new Set([
   "LIMIT_EXCEEDED",
   "POLICY_CHANGED",
   "STALE_PLAN",
+  "RECOVERY_UNAVAILABLE",
 ]);
+
+function computeCanonicalRecoveryDigest(sourceTaskId: string, canonicalWorldId: string): string {
+  const canonical = JSON.stringify({
+    v: 1,
+    kind: "RECOVERY",
+    worldId: canonicalWorldId,
+    sourceTaskId,
+  });
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
 
 function computeCanonicalRequestDigest(request: TaskRequest, canonicalWorldId: string): string {
   const canonical = JSON.stringify({
@@ -326,6 +346,215 @@ export class TaskPreparationCoordinator {
     };
 
     const promise = executePrepare();
+    this.inFlightPrepares.set(dedupeKey, { inputDigest, promise });
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlightPrepares.get(dedupeKey)?.promise === promise) {
+        this.inFlightPrepares.delete(dedupeKey);
+      }
+    }
+  }
+
+  async prepareRecovery(
+    principalId: string,
+    sourceTaskId: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    if (this.shuttingDown || !this.host.isAcceptingWork()) {
+      return errFrom("WORLD_UNAVAILABLE", "Local task service is not accepting new work");
+    }
+
+    if (!isNonEmptyId(principalId)) {
+      return errFrom("FORBIDDEN", "Caller principalId is missing or invalid");
+    }
+    if (!isNonEmptyId(sourceTaskId)) {
+      return errFrom("INVALID_INPUT", "sourceTaskId must be a non-empty trimmed ID");
+    }
+    if (!isNonEmptyId(requestId)) {
+      return errFrom("INVALID_INPUT", "requestId must be a non-empty trimmed ID");
+    }
+    if (!(signal instanceof AbortSignal)) {
+      return errFrom("INVALID_INPUT", "signal must be an AbortSignal");
+    }
+
+    // Locate authoritative source task across all managed worlds
+    const located = await this.locateTaskAcrossWorlds(sourceTaskId);
+    if (!located.ok) {
+      return located;
+    }
+    const { canonicalWorldId, journal, verifyLockHeld, events: sourceEvents } = located.value;
+
+    const lockBeforeCheck = verifyLockHeld();
+    if (!lockBeforeCheck.ok) {
+      return lockBeforeCheck;
+    }
+
+    const sourceSummaryRes = extractTaskSummaryFromEvents(sourceEvents);
+    if (!sourceSummaryRes.ok) {
+      return sourceSummaryRes;
+    }
+    const sourceSummary = sourceSummaryRes.value;
+
+    if (sourceSummary.principalId !== principalId) {
+      return errFrom(
+        "FORBIDDEN",
+        `Principal "${principalId}" is not authorized to recover source task "${sourceTaskId}"`,
+      );
+    }
+    if (sourceSummary.worldId !== canonicalWorldId) {
+      return errFrom(
+        "FORBIDDEN",
+        `Source task worldId "${sourceSummary.worldId}" does not match "${canonicalWorldId}"`,
+      );
+    }
+    if (sourceSummary.kind !== "BUILD") {
+      return errFrom(
+        "UNSUPPORTED",
+        `Recovery is only permitted for BUILD tasks (source task kind is "${sourceSummary.kind}")`,
+      );
+    }
+    if (!isTerminalTaskPhase(sourceSummary.phase)) {
+      return errFrom(
+        "INVALID_INPUT",
+        `Source task "${sourceTaskId}" is in non-terminal phase "${sourceSummary.phase}" and cannot be recovered yet`,
+      );
+    }
+    if (sourceSummary.plan !== undefined) {
+      const planIntegrity = verifyBuildPlanIntegrity(sourceSummary.plan);
+      if (!planIntegrity.ok) {
+        return errFrom(
+          "STALE_PLAN",
+          `Source task BuildPlan failed cryptographic integrity check: ${planIntegrity.error.message}`,
+        );
+      }
+      if (
+        sourceSummary.plan.taskId !== sourceTaskId ||
+        sourceSummary.plan.worldId !== canonicalWorldId
+      ) {
+        return errFrom("FORBIDDEN", "Source task BuildPlan reference mismatch");
+      }
+    }
+
+    const worldPortRes = this.host.getWorldPort(canonicalWorldId);
+    if (!worldPortRes.ok) {
+      return worldPortRes;
+    }
+
+    const runtimeRes = this.host.getWorldRuntimeForPreparation(canonicalWorldId);
+    if (!runtimeRes.ok) {
+      return runtimeRes;
+    }
+    const runtime = runtimeRes.value;
+
+    const inputDigest = computeCanonicalRecoveryDigest(sourceTaskId, canonicalWorldId);
+    const dedupeKey = `${principalId}\0${canonicalWorldId}\0${requestId}`;
+
+    const inFlight = this.inFlightPrepares.get(dedupeKey);
+    if (inFlight !== undefined) {
+      if (inFlight.inputDigest !== inputDigest) {
+        return errFrom(
+          "INVALID_INPUT",
+          `requestId "${requestId}" is already in flight with different request input`,
+        );
+      }
+      return inFlight.promise;
+    }
+
+    const executePrepareRecovery = async (): Promise<Result<TaskReceipt>> => {
+      if (signal.aborted) {
+        return errFrom("CANCELLED", "Recovery preparation aborted before registration commit");
+      }
+
+      const known = this.knownRegistrations.get(dedupeKey);
+      if (known !== undefined && known.inputDigest !== inputDigest) {
+        return errFrom(
+          "INVALID_INPUT",
+          `requestId "${requestId}" was already used with different registration input`,
+        );
+      }
+
+      const policyRes = this.loadAndValidatePolicy(canonicalWorldId);
+      if (!policyRes.ok) {
+        return policyRes;
+      }
+      const policy = policyRes.value;
+
+      if (known === undefined) {
+        const capPre = checkAdapterPreconditions(worldPortRes.value.capabilities());
+        if (!capPre.ok) {
+          return capPre;
+        }
+        if (sourceSummary.plan !== undefined) {
+          const scopeCheck = validateObservationRequest({
+            worldId: canonicalWorldId,
+            region: sourceSummary.plan.region,
+            policy,
+          });
+          if (!scopeCheck.ok) {
+            return scopeCheck;
+          }
+        }
+      }
+
+      if (signal.aborted) {
+        return errFrom("CANCELLED", "Recovery preparation aborted immediately before registration");
+      }
+
+      const lockCheck = runtime.verifyLockHeld();
+      if (!lockCheck.ok) {
+        return lockCheck;
+      }
+
+      const regRes = await runtime.journal.register(
+        { kind: "RECOVERY", sourceTaskId },
+        principalId,
+        requestId,
+      );
+      if (!regRes.ok) {
+        return regRes;
+      }
+
+      const { taskId } = regRes.value;
+      this.taskToWorld.set(taskId, canonicalWorldId);
+      this.knownRegistrations.set(dedupeKey, { taskId, inputDigest });
+      this.host.auditLogger?.emit({
+        event: "TASK_REGISTERED",
+        taskId,
+        sourceTaskId,
+        planKind: "RECOVERY",
+        worldId: canonicalWorldId,
+        phase: "CREATED",
+        policyVersion: policy.version,
+      });
+
+      if (!this.registry.hasLaunched(taskId)) {
+        const currentEvents = await journal.read(taskId);
+        if (currentEvents.ok) {
+          const summary = extractTaskSummaryFromEvents(currentEvents.value);
+          if (summary.ok && summary.value.phase === "CREATED") {
+            if (this.registry.markLaunched(taskId)) {
+              this.launchBackgroundRecoveryPipeline({
+                taskId,
+                principalId,
+                sourceTaskId,
+                canonicalWorldId,
+                initialPolicy: policy,
+                initialRevision: summary.value.revision,
+                journal: runtime.journal,
+                verifyLockHeld: runtime.verifyLockHeld,
+                worldPort: worldPortRes.value,
+              });
+            }
+          }
+        }
+      }
+
+      return ok({ taskId, phase: "CREATED" });
+    };
+
+    const promise = executePrepareRecovery();
     this.inFlightPrepares.set(dedupeKey, { inputDigest, promise });
     try {
       return await promise;
@@ -1164,6 +1393,523 @@ export class TaskPreparationCoordinator {
     }
 
     const enteredAwaiting = await transitionTo("AWAITING_APPROVAL", undefined, compiledPlan.hash);
+    if (enteredAwaiting && this.host.onEnteredAwaitingApproval !== undefined) {
+      this.host.onEnteredAwaitingApproval({ taskId, canonicalWorldId });
+    }
+  }
+
+  private launchBackgroundRecoveryPipeline(params: {
+    taskId: string;
+    principalId: string;
+    sourceTaskId: string;
+    canonicalWorldId: string;
+    initialPolicy: Policy;
+    initialRevision: number;
+    journal: ManagedWorldJournal;
+    verifyLockHeld: () => Result<true>;
+    worldPort: WorldPort;
+  }): void {
+    const abortController = new AbortController();
+    const active: ActivePreparationTask = {
+      taskId: params.taskId,
+      canonicalWorldId: params.canonicalWorldId,
+      principalId: params.principalId,
+      abortController,
+      cancelRequested: false,
+      donePromise: Promise.resolve(),
+    };
+
+    const run = async (): Promise<void> => {
+      try {
+        await this.runRecoveryPreparationPipeline(active, params);
+      } catch (unexpected) {
+        try {
+          if (active.cancelRequested || active.abortController.signal.aborted) {
+            await this.finalizeCancellingToCancelled(params.journal, params.taskId);
+          } else if (!this.shuttingDown) {
+            const message =
+              unexpected instanceof Error
+                ? unexpected.message
+                : "Unexpected internal error during recovery preparation";
+            await this.commitTerminalFromLatest(
+              params.journal,
+              params.taskId,
+              "FAILED",
+              errFrom("INTERNAL_ERROR", message).error,
+            );
+          }
+        } catch {
+          // Ignore secondary cleanup error during teardown/store failure
+        }
+      } finally {
+        this.registry.deleteActive(params.taskId);
+        if (active.cancelRequested || active.abortController.signal.aborted) {
+          try {
+            await this.finalizeCancellingToCancelled(params.journal, params.taskId);
+          } catch {
+            // Ignore secondary shutdown error
+          }
+        }
+      }
+    };
+
+    active.donePromise = run();
+    this.registry.setActive(active);
+  }
+
+  private async runRecoveryPreparationPipeline(
+    active: ActivePreparationTask,
+    params: {
+      taskId: string;
+      sourceTaskId: string;
+      canonicalWorldId: string;
+      initialPolicy: Policy;
+      initialRevision: number;
+      journal: ManagedWorldJournal;
+      verifyLockHeld: () => Result<true>;
+      worldPort: WorldPort;
+    },
+  ): Promise<void> {
+    const {
+      taskId,
+      sourceTaskId,
+      canonicalWorldId,
+      initialPolicy,
+      journal,
+      verifyLockHeld,
+      worldPort,
+    } = params;
+    const signal = active.abortController.signal;
+    let currentRevision = params.initialRevision;
+    let currentPhase: NonTerminalTaskPhase = "CREATED";
+
+    const isCancelled = (): boolean => active.cancelRequested || signal.aborted;
+
+    const checkEnvironmentStillValid = async (): Promise<Result<Policy>> => {
+      if (this.shuttingDown) {
+        return errFrom("WORLD_UNAVAILABLE", "Service is shutting down");
+      }
+      if (isCancelled()) {
+        return errFrom("CANCELLED", "Recovery preparation cancelled");
+      }
+      const lockCheck = verifyLockHeld();
+      if (!lockCheck.ok) {
+        return lockCheck;
+      }
+      const policyRes = this.loadAndValidatePolicy(canonicalWorldId);
+      if (!policyRes.ok) {
+        return policyRes;
+      }
+      if (policyRes.value.version !== initialPolicy.version) {
+        return errFrom(
+          "POLICY_CHANGED",
+          `Trusted policy version changed during recovery preparation ("${initialPolicy.version}" -> "${policyRes.value.version}")`,
+        );
+      }
+      const quarantined = await journal.listQuarantined(canonicalWorldId);
+      if (!quarantined.ok) {
+        return quarantined;
+      }
+      if (quarantined.value.length > 0) {
+        return errFrom(
+          "WORLD_QUARANTINED",
+          `World "${canonicalWorldId}" became quarantined during recovery preparation`,
+        );
+      }
+      return policyRes;
+    };
+
+    const appendGuarded = async (
+      event: JournalAppend,
+    ): Promise<Result<Readonly<{ revision: number; sequence: number }>> | "STOPPED_CANCELLED"> => {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return "STOPPED_CANCELLED";
+      }
+      const lockCheck = verifyLockHeld();
+      if (!lockCheck.ok) {
+        return lockCheck;
+      }
+
+      const res = await journal.append(taskId, currentRevision, event);
+      if (res.ok) {
+        currentRevision = res.value.revision;
+        return res;
+      }
+
+      if (res.error.code === "REVISION_CONFLICT") {
+        const readRes = await journal.read(taskId);
+        if (readRes.ok) {
+          const sumRes = extractTaskSummaryFromEvents(readRes.value);
+          if (sumRes.ok) {
+            currentRevision = sumRes.value.revision;
+            if (
+              sumRes.value.phase === "CANCELLING" ||
+              sumRes.value.phase === "CANCELLED" ||
+              isCancelled()
+            ) {
+              await this.finalizeCancellingToCancelled(journal, taskId);
+              return "STOPPED_CANCELLED";
+            }
+          }
+        }
+      }
+      return res;
+    };
+
+    const transitionTo = async (
+      toPhase: AppendableTaskPhase,
+      error?: DomainError,
+      planHashOverride?: string,
+      recoveryExcludedCount?: number,
+    ): Promise<boolean> => {
+      const fromPhaseSnapshot = currentPhase;
+      const safeError =
+        error !== undefined ? (this.host.auditLogger?.sanitizeError(error) ?? error) : undefined;
+      const taskError: TaskError | undefined =
+        safeError !== undefined
+          ? {
+              phase: currentPhase,
+              code: safeError.code,
+              message: safeError.message,
+            }
+          : undefined;
+
+      const res = await appendGuarded({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: makeEventId(`ev-phase-${toPhase.toLowerCase()}`),
+        at: this.host.now(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: currentPhase,
+          toPhase,
+          ...(safeError !== undefined && taskError !== undefined
+            ? { reason: safeError.code, error: taskError }
+            : {}),
+        },
+      });
+      if (res === "STOPPED_CANCELLED" || !res.ok) {
+        return false;
+      }
+      this.host.auditLogger?.emit({
+        event: "PHASE_CHANGED",
+        taskId,
+        sourceTaskId,
+        planKind: "RECOVERY",
+        worldId: canonicalWorldId,
+        ...(planHashOverride !== undefined ? { planHash: planHashOverride } : {}),
+        fromPhase: fromPhaseSnapshot,
+        toPhase,
+        phase: toPhase,
+        ...(recoveryExcludedCount !== undefined ? { recoveryExcludedCount } : {}),
+        ...(safeError !== undefined
+          ? { errorCode: safeError.code, reason: safeError.message }
+          : {}),
+      });
+      if (!isTerminalTaskPhase(toPhase)) {
+        currentPhase = toPhase;
+      }
+      return true;
+    };
+
+    const persistRecoveryExclusions = async (
+      exclusions: readonly RecoveryExclusion[],
+      errors: readonly DomainError[] = [],
+    ): Promise<boolean> => {
+      if (exclusions.length === 0 && errors.length === 0) {
+        return true;
+      }
+      const safeErrors = errors.map((e) => this.host.auditLogger?.sanitizeError(e) ?? e);
+      const res = await appendGuarded({
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: makeEventId("ev-recovery-exclusions"),
+        at: this.host.now(),
+        kind: "RECONCILIATION",
+        payload: {
+          reconciliation: {
+            checkedAt: this.host.now(),
+            writes: [],
+            targetMismatches: [],
+            targetUnverified: [],
+            recoveryExcluded: exclusions.map((e) => ({
+              sourceOperationId: e.sourceOperationId,
+              position: { ...e.position },
+              reason: e.reason,
+            })),
+            errors: safeErrors,
+          },
+        },
+      });
+      return res !== "STOPPED_CANCELLED" && res.ok;
+    };
+
+    const rejectWithUnavailable = async (
+      reason: DomainError,
+      exclusions: readonly RecoveryExclusion[],
+    ): Promise<void> => {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+      if (currentPhase === "OBSERVING") {
+        if (!(await transitionTo("PLANNING"))) return;
+      }
+      if (currentPhase === "PLANNING") {
+        if (!(await transitionTo("VALIDATING"))) return;
+      }
+      if (exclusions.length > 0) {
+        const persisted = await persistRecoveryExclusions(exclusions, [reason]);
+        if (!persisted) return;
+      }
+      await transitionTo("REJECTED", reason, undefined, exclusions.length);
+    };
+
+    const handleFailure = async (error: DomainError): Promise<void> => {
+      if (isCancelled() || error.code === "CANCELLED") {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+      if (error.code === "JOURNAL_ERROR") {
+        return;
+      }
+      if (currentPhase === "VALIDATING" && VALIDATING_REJECTION_CODES.has(error.code)) {
+        await transitionTo("REJECTED", error);
+        return;
+      }
+      if (currentPhase === "PLANNING" && VALIDATING_REJECTION_CODES.has(error.code)) {
+        if (await transitionTo("VALIDATING")) {
+          await transitionTo("REJECTED", error);
+        }
+        return;
+      }
+      await transitionTo("FAILED", error);
+    };
+
+    // -------------------------------------------------------------------------
+    // Stage 1: CREATED -> OBSERVING (Read source journal + observe source region)
+    // -------------------------------------------------------------------------
+    const envBeforeObserve = await checkEnvironmentStillValid();
+    if (!envBeforeObserve.ok) {
+      await handleFailure(envBeforeObserve.error);
+      return;
+    }
+
+    if (!(await transitionTo("OBSERVING"))) {
+      return;
+    }
+
+    const srcEventsRes = await journal.read(sourceTaskId);
+    if (!srcEventsRes.ok) {
+      await handleFailure(srcEventsRes.error);
+      return;
+    }
+    const sourceEvents = srcEventsRes.value;
+    const extractedRes = extractRecoverySourceRecords(sourceEvents);
+    if (!extractedRes.ok) {
+      await handleFailure(extractedRes.error);
+      return;
+    }
+    const extracted = extractedRes.value;
+
+    if (extracted.plan === undefined) {
+      await rejectWithUnavailable(
+        errFrom(
+          "RECOVERY_UNAVAILABLE",
+          `Source task "${sourceTaskId}" has no stored BuildPlan or recoverable placements`,
+        ).error,
+        extracted.journalExclusions,
+      );
+      return;
+    }
+
+    const targetRegion = extracted.plan.region;
+    let snapshot: Snapshot | undefined;
+    let readRetriesUsed = 0;
+
+    for (;;) {
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+      const envCheck = await checkEnvironmentStillValid();
+      if (!envCheck.ok) {
+        await handleFailure(envCheck.error);
+        return;
+      }
+      const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
+      const obsRes: Result<Snapshot> = await raceWithMonotonicCallTimeout({
+        parentSignal: signal,
+        timeoutMs: envCheck.value.maxCallMs,
+        scheduler,
+        invoke: (callSignal) =>
+          observeWorld({
+            world: worldPort,
+            worldId: canonicalWorldId,
+            region: targetRegion,
+            policy: envCheck.value,
+            signal: callSignal,
+          }),
+        timeoutMessage: "Recovery world observation exceeded maxCallMs timeout",
+        cancelledMessage: "Recovery preparation cancelled during world observation",
+        throwMessage: "WorldPort threw an unexpected error during recovery observation",
+      });
+
+      if (isCancelled()) {
+        await this.finalizeCancellingToCancelled(journal, taskId);
+        return;
+      }
+
+      if (obsRes.ok) {
+        snapshot = obsRes.value;
+        break;
+      }
+
+      const postReadEnv = await checkEnvironmentStillValid();
+      const policyChanged = !postReadEnv.ok && postReadEnv.error.code === "POLICY_CHANGED";
+
+      if (
+        shouldRetryReadError({
+          error: obsRes.error,
+          retriesUsed: readRetriesUsed,
+          cancelled: isCancelled(),
+          policyChanged,
+        })
+      ) {
+        readRetriesUsed += 1;
+        continue;
+      }
+
+      await handleFailure(policyChanged ? postReadEnv.error : obsRes.error);
+      return;
+    }
+
+    const envAfterObserve = await checkEnvironmentStillValid();
+    if (!envAfterObserve.ok) {
+      await handleFailure(envAfterObserve.error);
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 2: OBSERVING -> PLANNING (Candidate extraction + verifyOwnership)
+    // -------------------------------------------------------------------------
+    if (!(await transitionTo("PLANNING"))) {
+      return;
+    }
+
+    const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
+    const planResult = await planRecoveryFromSourceTask({
+      recoveryTaskId: taskId,
+      canonicalWorldId,
+      sourceEvents,
+      currentSnapshot: snapshot,
+      policy: envAfterObserve.value,
+      capabilities: worldPort.capabilities(),
+      worldPort,
+      signal,
+      runWorldCall: (invoke, label) =>
+        raceWithMonotonicCallTimeout({
+          parentSignal: signal,
+          timeoutMs: envAfterObserve.value.maxCallMs,
+          scheduler,
+          invoke,
+          timeoutMessage: `Recovery ${label} exceeded maxCallMs timeout`,
+          cancelledMessage: `Recovery preparation cancelled during ${label}`,
+          throwMessage: `WorldPort threw an unexpected error during ${label}`,
+        }),
+    });
+
+    if (isCancelled()) {
+      await this.finalizeCancellingToCancelled(journal, taskId);
+      return;
+    }
+
+    if (!planResult.ok) {
+      await handleFailure(planResult.error);
+      return;
+    }
+
+    if (planResult.value.status === "UNAVAILABLE") {
+      await rejectWithUnavailable(planResult.value.reason, planResult.value.recoveryExcluded);
+      return;
+    }
+
+    const { plan: recoveryPlan, recoveryExcluded } = planResult.value;
+
+    // -------------------------------------------------------------------------
+    // Stage 3: PLANNING -> VALIDATING (Independent RECOVERY plan validation)
+    // -------------------------------------------------------------------------
+    if (!(await transitionTo("VALIDATING"))) {
+      return;
+    }
+
+    const envForValidation = await checkEnvironmentStillValid();
+    if (!envForValidation.ok) {
+      await handleFailure(envForValidation.error);
+      return;
+    }
+
+    const validationRes = validateRecoveryPlan({
+      expectedTaskId: taskId,
+      expectedWorldId: canonicalWorldId,
+      plan: recoveryPlan,
+      sourceEvents,
+      snapshot,
+      policy: envForValidation.value,
+      capabilities: worldPort.capabilities(),
+      requireExactSnapshotMatch: true,
+    });
+    if (!validationRes.ok) {
+      await handleFailure(validationRes.error);
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 4: Persist RECOVERY PLAN + exclusions -> VALIDATING -> AWAITING_APPROVAL
+    // -------------------------------------------------------------------------
+    const envBeforePlanSave = await checkEnvironmentStillValid();
+    if (!envBeforePlanSave.ok) {
+      await handleFailure(envBeforePlanSave.error);
+      return;
+    }
+
+    const planAppendRes = await appendGuarded({
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: makeEventId("ev-recovery-plan"),
+      at: this.host.now(),
+      kind: "PLAN",
+      payload: {
+        plan: recoveryPlan,
+        snapshot,
+      },
+    });
+    if (planAppendRes === "STOPPED_CANCELLED") {
+      return;
+    }
+    if (!planAppendRes.ok) {
+      await handleFailure(planAppendRes.error);
+      return;
+    }
+
+    if (recoveryExcluded.length > 0) {
+      const exclusionsSaved = await persistRecoveryExclusions(recoveryExcluded);
+      if (!exclusionsSaved) {
+        return;
+      }
+    }
+
+    const envBeforePublish = await checkEnvironmentStillValid();
+    if (!envBeforePublish.ok) {
+      await handleFailure(envBeforePublish.error);
+      return;
+    }
+
+    const enteredAwaiting = await transitionTo(
+      "AWAITING_APPROVAL",
+      undefined,
+      recoveryPlan.hash,
+      recoveryExcluded.length,
+    );
     if (enteredAwaiting && this.host.onEnteredAwaitingApproval !== undefined) {
       this.host.onEnteredAwaitingApproval({ taskId, canonicalWorldId });
     }

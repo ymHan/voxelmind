@@ -1,6 +1,7 @@
 import {
   type DomainError,
   type ErrorCode,
+  type PlanKind,
   type TaskPhase,
   type WriteResultOutcome,
 } from "@voxelmind/shared";
@@ -35,6 +36,8 @@ export type TaskAuditEvent = Readonly<{
   timestamp: string;
   event: TaskAuditEventKind;
   taskId?: string;
+  sourceTaskId?: string;
+  planKind?: PlanKind;
   worldId?: string;
   executionId?: string;
   planHash?: string;
@@ -54,6 +57,7 @@ export type TaskAuditEvent = Readonly<{
   confirmedNotAppliedCount?: number;
   notIssuedCount?: number;
   unknownCount?: number;
+  recoveryExcludedCount?: number;
   targetMismatchCount?: number;
   targetUnverifiedCount?: number;
   quarantineReleased?: boolean;
@@ -101,9 +105,16 @@ const BUILTIN_SECRET_RULES: readonly Readonly<{
       /(["']?\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|private[_-]?key|authorization|x-api-key|x-auth-token|token|secret)\b["']?\s*[:=]\s*)(["']?)(?!\[REDACTED\])([^\s"',;}\]]+)\2/gi,
     replacement: `$1$2${REDACTED}$2`,
   },
-  // Approval IDs & confirmation proofs should never leak in logs/errors
+  // Approval IDs, confirmation proofs, and raw ownership evidence tokens should never leak in logs/errors
   { pattern: /\bappr_[A-Za-z0-9_-]{6,}\b/g, replacement: REDACTED },
   { pattern: /\bvmsig_[A-Za-z0-9_-]{6,}\b/g, replacement: REDACTED },
+  { pattern: /\bmock-own:[^\s"',;}\]]+/g, replacement: REDACTED },
+  { pattern: /\bown_[A-Za-z0-9_:-]{6,}\b/g, replacement: REDACTED },
+  {
+    pattern:
+      /(["']?\b(?:ownership[_-]?evidence|closure[_-]?evidence)\b["']?\s*[:=]\s*)(["']?)(?!\[REDACTED\])([^\s"',;}\]]+)\2/gi,
+    replacement: `$1$2${REDACTED}$2`,
+  },
 ];
 
 function escapeRegExp(literal: string): string {

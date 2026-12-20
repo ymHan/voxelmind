@@ -394,6 +394,18 @@ export class ExecutionStartCoordinator {
       return errFrom("STALE_PLAN", "Stored BuildPlan is missing authoritative Snapshot binding");
     }
 
+    let preStartSourceEvents: readonly JournalEvent[] | undefined;
+    if (storedPlan.kind === "RECOVERY") {
+      if (storedPlan.sourceTaskId === undefined) {
+        return errFrom("INVALID_INPUT", "Stored RECOVERY plan is missing sourceTaskId");
+      }
+      const srcRead = await journal.read(storedPlan.sourceTaskId);
+      if (!srcRead.ok) {
+        return srcRead;
+      }
+      preStartSourceEvents = srcRead.value;
+    }
+
     const preStartCheck = revalidateStoredBuildPlan({
       expectedTaskId: taskId,
       expectedWorldId: canonicalWorldId,
@@ -404,6 +416,12 @@ export class ExecutionStartCoordinator {
       currentSnapshot: latestSummary.storedSnapshot,
       policy: preStartPolicy,
       capabilities: worldPort.capabilities(),
+      ...(preStartSourceEvents !== undefined
+        ? {
+            sourceEvents: preStartSourceEvents,
+            requireExactSnapshotMatchForRecovery: true,
+          }
+        : {}),
     });
     if (!preStartCheck.ok) {
       return preStartCheck;

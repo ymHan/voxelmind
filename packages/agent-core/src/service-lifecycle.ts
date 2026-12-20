@@ -713,19 +713,24 @@ export class AgentCoreService implements TaskService {
   }
 
   // ---------------------------------------------------------------------------
-  // TaskService contract stub scheduled for M2 10.
-  // Never pretend to succeed; always return explicit UNSUPPORTED.
+  // M2 10 Limited Recovery Preparation (`prepareRecovery`)
   // ---------------------------------------------------------------------------
 
   async prepareRecovery(
-    _taskId: string,
-    _requestId: string,
-    _signal: AbortSignal,
+    taskId: string,
+    requestId: string,
+    signal: AbortSignal,
   ): Promise<Result<TaskReceipt>> {
-    return errFrom(
-      "UNSUPPORTED",
-      "TaskService.prepareRecovery is not enabled in M2 06 (scheduled M2 10)",
-    );
+    return this.prepareRecoveryForPrincipal(this.principalId, taskId, requestId, signal);
+  }
+
+  async prepareRecoveryForPrincipal(
+    principalId: string,
+    sourceTaskId: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Result<TaskReceipt>> {
+    return this.preparation.prepareRecovery(principalId, sourceTaskId, requestId, signal);
   }
 
   private resolveWorldPort(canonicalWorldId: string): Result<WorldPort> {
