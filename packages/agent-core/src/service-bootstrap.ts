@@ -1,3 +1,4 @@
+import { type ExecutionTraceEvent } from "@voxelmind/build-engine";
 import {
   type DomainError,
   type JournalPort,
@@ -11,6 +12,7 @@ import {
 } from "@voxelmind/shared";
 import { type UserConfirmationVerifier } from "./approval.js";
 import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
+import { type EvaluationHandoffHook } from "./execution-runner.js";
 import { type ExecutionHandoffHook } from "./execution-start.js";
 import { type WorldRegistry } from "./world-registry.js";
 
@@ -98,9 +100,25 @@ export type AgentCoreServiceConfig = Readonly<{
   clock?: MonotonicWallClock;
   timerScheduler?: TimerScheduler;
   /**
-   * Optional M2 07 execution handoff hook invoked strictly after REVALIDATING succeeds.
+   * Optional M2 07 sequential block execution flag.
+   * Defaults to false so M2 06 execution-start boundary setups preserve 0-write behavior.
+   * When true (and onRevalidationSucceeded is not overridden), hands off ValidatedExecutionHandoff
+   * via a single-use ExecutionOwnershipGrant to ExecutionRunner (REVALIDATING -> EXECUTING -> EVALUATING).
+   */
+  enableSequentialExecution?: boolean;
+  /**
+   * Optional M2 06/07 execution handoff hook invoked strictly after REVALIDATING succeeds.
    */
   onRevalidationSucceeded?: ExecutionHandoffHook;
+  /**
+   * Optional M2 07 -> M2 09 evaluation handoff hook invoked strictly after all operations succeed
+   * and task durably transitions to EVALUATING.
+   */
+  onExecutionReadyForEvaluation?: EvaluationHandoffHook;
+  /**
+   * Optional causal execution trace observer for testing / diagnostics.
+   */
+  onExecutionTrace?: (event: ExecutionTraceEvent) => void;
   now?: () => string;
   onOwnershipLost?: (event: Readonly<{ canonicalWorldId: string; error: DomainError }>) => void;
 }>;

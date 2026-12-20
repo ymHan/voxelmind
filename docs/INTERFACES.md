@@ -537,6 +537,8 @@ releaseQuarantine은 현재 격리 원인 전체에 해당하는 종결 증거�
 > **M2 계약 보완 채택 메모 (2026-12-15)**: 위 본문은 M1 구현 기준선(`@voxelmind/shared`, `SCHEMA_VERSION = "1"`)을 보존한다. [ADR-0008](adr/0008-observation-and-closure-evidence.md)(채택)에 따라 M2 02~03단계에서 `Design`·`BuildPlan`·`Snapshot` 해시·`operationId` 규약 버전(`"1"`)은 변경하지 않고, 증거 계약(`EVIDENCE_CONTRACT_VERSION = "2"`, `ClosedWrite`에 `worldId`·`closedAt`·`causalSeq?`, `ObservationReceipt`, `VerifiedObservation`)과 저널 이벤트 계약(`JOURNAL_EVENT_SCHEMA_VERSION = "2"`, `CLOSURE_VERIFIED`, `WORLD_GATE`)을 독립 버전으로 확장한다. 제품 코드 반영은 M2 02~03단계에서 수행한다.
 >
 > **M2 06/12 승인·실행 시작 계약 반영 메모 (2026-12-20)**: `TaskService`·`JournalPort.startExecution()`·`Approval` 공개 계약을 불변으로 유지한 채, `@voxelmind/shared`에 신뢰된 사용자 확인 경계 계약(`UserConfirmationProof`, `IssueApprovalInput`, `IssuedApprovalResult`, `computePlanPreviewDigest`, `reassembleBuildPlanFromPages`, IPC `task.approve`/`task.execute`)을, `@voxelmind/build-engine`에 실행 직전 독립 재검증 계약(`revalidateStoredBuildPlan`)을 추가했다. 상세 검증은 [M2_APPROVAL_EXECUTION_VERIFICATION.md](M2_APPROVAL_EXECUTION_VERIFICATION.md)에 기록한다.
+>
+> **M2 07/12 순차 블록 실행 경계 반영 메모 (2026-12-20)**: `WorldPort.apply`, `WriteDispatch`, `WriteReceipt`, `WriteIntentJournalPayload`, `WriteResultJournalPayload` 공개 계약을 불변으로 유지한 채, `@voxelmind/build-engine`에 순차 실행기(`executeSequentialBuildPlan`), 비직렬화 단일 사용 허가(`SingleUseWritePermit`), 동기 `ExecutionSyncGate`/`createOperationWriteDispatch`, 4분류 결과 처리(`classifyWriteOutcome`/`persistWriteResult`), `EvaluationHandoffPayload`를 추가하고, `@voxelmind/agent-core`에 `ExecutionOwnershipGrant`·`ExecutionRuntimeContext`·`ExecutionRunner`를 연결했다. 상세 검증은 [M2_SEQUENTIAL_EXECUTION_VERIFICATION.md](M2_SEQUENTIAL_EXECUTION_VERIFICATION.md)에 기록한다.
 
 ## 7. 계약 검증
 

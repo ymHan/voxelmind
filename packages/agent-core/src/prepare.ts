@@ -1111,6 +1111,12 @@ export class TaskPreparationCoordinator {
         continue;
       }
 
+      const hasAppliedOrUnknown = s.confirmedAppliedIds.length > 0 || s.unknownIds.length > 0;
+      const terminalPhase: "CANCELLED" | "PARTIAL" = hasAppliedOrUnknown ? "PARTIAL" : "CANCELLED";
+      const cancelMessage = hasAppliedOrUnknown
+        ? "Task cancelled after world writes were applied or left unknown"
+        : "Task cancelled with 0 world writes";
+
       if (s.executionId !== undefined && s.result === undefined) {
         const sumRes = await journal.append(taskId, s.revision, {
           schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
@@ -1121,15 +1127,15 @@ export class TaskPreparationCoordinator {
             summary: {
               taskId,
               executionId: s.executionId,
-              status: "CANCELLED",
-              confirmedApplied: [],
-              confirmedNotApplied: [],
-              notIssued: [],
-              unknown: [],
+              status: terminalPhase,
+              confirmedApplied: [...s.confirmedAppliedIds],
+              confirmedNotApplied: [...s.confirmedNotAppliedIds],
+              notIssued: [...s.notIssuedIds],
+              unknown: [...s.unknownIds],
               targetMismatches: [],
               targetUnverified: [],
               recoveryExcluded: [],
-              errors: [errFrom("CANCELLED", "Task cancelled with 0 world writes").error],
+              errors: [errFrom("CANCELLED", cancelMessage).error],
             },
           },
         });
@@ -1144,18 +1150,18 @@ export class TaskPreparationCoordinator {
 
       const toCancelled = await journal.append(taskId, s.revision, {
         schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
-        eventId: makeEventId("ev-cancelled"),
+        eventId: makeEventId(`ev-${terminalPhase.toLowerCase()}`),
         at: this.host.now(),
         kind: "TASK",
         payload: {
           eventType: "PHASE_CHANGED",
           fromPhase: "CANCELLING",
-          toPhase: "CANCELLED",
+          toPhase: terminalPhase,
           reason: "CANCELLED",
           error: {
             phase: "CANCELLING",
             code: "CANCELLED",
-            message: "Task cancelled with 0 world writes",
+            message: cancelMessage,
           },
         },
       });

@@ -32,3 +32,56 @@ export {
   type RevalidateStoredBuildPlanInput,
   type RevalidationReport,
 } from "./revalidation.js";
+
+export {
+  consumeSingleUseWritePermitForSend,
+  disposeSingleUseWritePermit,
+  forceInvalidateWritePermitAfterApply,
+  makeWriteIntentEventId,
+  persistWriteIntent,
+  verifySingleUseWritePermit,
+  type PersistWriteIntentInput,
+  type PersistWriteIntentResult,
+  type SingleUseWritePermit,
+  type WritePermitState,
+} from "./write-intent.js";
+
+export {
+  createOperationWriteDispatch,
+  type CreateOperationWriteDispatchInput,
+  type DispatchObservationState,
+  type DispatchObservationStatus,
+  type ExecutionSyncGate,
+  type OperationWriteDispatchHandle,
+} from "./dispatch-gate.js";
+
+export {
+  classifyWriteOutcome,
+  makeWriteResultEventId,
+  persistWriteResult,
+  type ClassifiedWriteOutcome,
+  type ClassifyWriteOutcomeInput,
+  type PersistWriteResultInput,
+  type PersistWriteResultOutput,
+} from "./write-result.js";
+
+export {
+  buildStoppedExecutionSummary,
+  createExecutionOutcomeLedger,
+  resolveStoppedTerminalStatus,
+  snapshotExecutionLedger,
+  type ExecutionOutcomeLedger,
+  type ExecutionOutcomeSnapshot,
+} from "./execution-progress.js";
+
+export {
+  executeSequentialBuildPlan,
+  type EvaluationHandoffPayload,
+  type ExecuteSequentialPlanInput,
+  type ExecutionBudgetView,
+  type ExecutionCallScheduler,
+  type ExecutionCallTimerHandle,
+  type ExecutionTraceEvent,
+  type ExecutionTraceEventKind,
+  type SequentialExecutionResult,
+} from "./executor.js";

@@ -3,6 +3,8 @@ import {
   WorldRegistry,
   buildVerifiedPlanPreview,
   createSignedConfirmationBoundary,
+  type EvaluationHandoffHook,
+  type ExecutionTraceEvent,
   type ManagedJournalHealth,
   type ManagedWorldJournal,
   type MonotonicWallClock,
@@ -242,6 +244,13 @@ export interface JournalTestHooks {
   onBeforeAppendApproval?: (() => void) | undefined;
   beforeStartExecutionGate?: SignalGate | undefined;
   onBeforeStartExecution?: ((input: StartExecutionInput) => void) | undefined;
+  onBeforeAppend?:
+    | ((
+        taskId: string,
+        expectedRevision: number,
+        event: JournalAppend,
+      ) => Promise<Result<never> | undefined> | Result<never> | undefined)
+    | undefined;
 }
 
 export function wrapManagedInMemoryJournal(
@@ -270,6 +279,12 @@ export function wrapManagedInMemoryJournal(
     getCommitSeq: (w) => mem.getCommitSeq(w),
     register: (input, principalId, requestId) => mem.register(input, principalId, requestId),
     async append(taskId: string, expectedRevision: number, event: JournalAppend) {
+      if (hooks?.onBeforeAppend !== undefined) {
+        const intercepted = await hooks.onBeforeAppend(taskId, expectedRevision, event);
+        if (intercepted !== undefined) {
+          return intercepted;
+        }
+      }
       if (event.kind === "APPROVAL") {
         hooks?.onBeforeAppendApproval?.();
         if (hooks?.beforeAppendApprovalGate !== undefined) {
@@ -345,6 +360,9 @@ export async function createApprovalExecutionHarness(options?: {
   omitConfirmationVerifier?: boolean;
   clock?: ControllableClock;
   journalHooks?: JournalTestHooks;
+  enableSequentialExecution?: boolean;
+  onExecutionReadyForEvaluation?: EvaluationHandoffHook;
+  onExecutionTrace?: (event: ExecutionTraceEvent) => void;
 }): Promise<ApprovalExecutionHarness> {
   const principalId = options?.principalId ?? "local-uid-1000";
   const clock = options?.clock ?? createControllableClock("2026-12-20T10:00:00.000Z");
@@ -411,10 +429,28 @@ export async function createApprovalExecutionHarness(options?: {
       : { userConfirmationVerifier: confirmationBoundary.verifier }),
     clock,
     timerScheduler: scheduler,
+    ...(options?.enableSequentialExecution !== undefined
+      ? { enableSequentialExecution: options.enableSequentialExecution }
+      : {}),
+    ...(options?.onExecutionReadyForEvaluation !== undefined
+      ? { onExecutionReadyForEvaluation: options.onExecutionReadyForEvaluation }
+      : {}),
+    ...(options?.onExecutionTrace !== undefined
+      ? { onExecutionTrace: options.onExecutionTrace }
+      : {}),
     journalFactory: (input) => {
       const keyRes = computeWorldKey(input.canonicalWorldId);
       if (!keyRes.ok) return keyRes;
-      const mem = new InMemoryJournal({ clock: testClock });
+      const worldControl = (world as Partial<MockWorldAdapter>).control;
+      const mem = new InMemoryJournal({
+        clock: testClock,
+        ...(worldControl !== undefined
+          ? {
+              closureProofVerifier: worldControl.verifyClosureProof,
+              observationProvenanceVerifier: worldControl.verifyObservationProvenance,
+            }
+          : {}),
+      });
       journals.set(input.canonicalWorldId, mem);
       return ok(
         wrapManagedInMemoryJournal(input.canonicalWorldId, keyRes.value, mem, journalHooks),

@@ -368,6 +368,7 @@ flowchart TD
 ### 07단계 — 순차 블록 실행 엔진 (`build-engine` 실행기)
 
 - **목적**: `REVALIDATING` 통과 후 `WRITE_INTENT` 선행 저장 → 비동기 준비 → 동기 `WriteDispatch` 경계 검사 → 순차 `WorldPort.apply` → `WRITE_RESULT` 영속 저장을 구현한다.
+- **완료 증거 (2026-12-20)**: [M2_SEQUENTIAL_EXECUTION_VERIFICATION.md](M2_SEQUENTIAL_EXECUTION_VERIFICATION.md) `PASS` — `@voxelmind/build-engine` 순차 실행 엔진(`write-intent`, `dispatch-gate`, `write-result`, `execution-progress`, `executor`), `@voxelmind/agent-core` 단일 소유권 `ExecutionOwnershipGrant`·`ExecutionRuntimeContext`·`ExecutionRunner`(`REVALIDATING → EXECUTING → EVALUATING`, `COMPLETED` 미판정), `apps/cli` `LocalTaskServiceHost` 연동 및 실제 `FileJournal`+`LinuxFlock`+`MockWorldAdapter` 기준 집 80블록 배치·100셀 외부 대조·`AT-10` 22단계 재시작 격리 해제·`fdatasync` `EIO`·9개 실제 `SIGKILL` 크래시 복구·1/40/80/512 참고 성능 검증 완료(10개 패키지 67파일 334건 2회 반복 통과).
 - **선행 조건**: 06단계 완료(안전성·잠금·저널·승인 시작 커밋 모두 검증 완료).
 - **구현 범위**: `@voxelmind/build-engine` 실행기(주입된 `WorldPort`·`JournalPort`), 동기 직렬화 게이트(`dispatch`/취소/정책 갱신), 결과 4분류(`APPLIED`/`NOT_APPLIED`/`NOT_ISSUED`/`UNKNOWN`), `UNKNOWN` 즉시 중단 및 세계 격리 유지, 자동 쓰기 재시도 0회.
 - **제외 범위**: 전체 `target` 최종 평가(09단계), 복구 계획(10단계).

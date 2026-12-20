@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { revalidateStoredBuildPlan } from "@voxelmind/build-engine";
+import {
+  revalidateStoredBuildPlan,
+  type EvaluationHandoffPayload,
+  type ExecutionTraceEvent,
+} from "@voxelmind/build-engine";
 import {
   JOURNAL_EVENT_SCHEMA_VERSION,
   doesApprovalMatchPlan,
@@ -21,6 +25,13 @@ import {
 } from "@voxelmind/shared";
 import { type ApprovalExpirationManager } from "./approval-expiration.js";
 import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
+import {
+  createExecutionRuntimeContext,
+  disposeExecutionOwnershipGrant,
+  mintExecutionOwnershipGrant,
+  type ExecutionRuntimeContext,
+} from "./execution-context.js";
+import { ExecutionRunner, type EvaluationHandoffHook } from "./execution-runner.js";
 import {
   createExecutionBudgetContext,
   runExecutionRevalidation,
@@ -44,7 +55,10 @@ export interface ExecutionStartHostContext {
   readonly clock: MonotonicWallClock;
   readonly scheduler: TimerScheduler;
   readonly expiration: ApprovalExpirationManager;
+  readonly enableSequentialExecution?: boolean;
   readonly onRevalidationSucceeded?: ExecutionHandoffHook;
+  readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
+  readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
   isAcceptingWork(): boolean;
   locateTaskAcrossWorlds(taskId: string): Promise<
     Result<
@@ -62,31 +76,25 @@ export interface ExecutionStartHostContext {
 }
 
 interface ActiveExecutionRunner {
-  readonly taskId: string;
-  readonly executionId: string;
-  readonly principalId: string;
-  readonly canonicalWorldId: string;
-  readonly approvalId: string;
-  readonly abortController: AbortController;
-  readonly budget: ExecutionBudgetContext;
-  cancelRequested: boolean;
+  readonly runtimeContext: ExecutionRuntimeContext;
   donePromise: Promise<void>;
 }
 
 /**
  * Coordinates TaskService.execute(), atomic JournalPort.startExecution() commit,
- * concurrent/idempotent execution re-queries, execution time budget start, and
- * full-region REVALIDATING before M2 07 executor handoff.
+ * concurrent/idempotent execution re-queries, execution time budget start,
+ * full-region REVALIDATING, and single-ownership handoff to M2 07 ExecutionRunner.
  *
  * Guarantees:
  * - Single atomic startExecution commit per task (1 executionId, 1 approval consumption, 1 EXECUTION_STARTED)
  * - Idempotent re-queries with matching (principalId, consumedApprovalId) return existing status/result
  *   even after original approval expiry or restart INTERRUPTED, without creating new executions or resetting budget
  * - Never retries startExecution with a newly fabricated executionId on uncertain store errors
- * - 0 WorldPort.apply calls in M2 06/12
+ * - Single-use ExecutionOwnershipGrant minted strictly for the sole startExecution winner
  */
 export class ExecutionStartCoordinator {
   private readonly host: ExecutionStartHostContext;
+  private readonly runner: ExecutionRunner;
   private readonly activeByTaskId = new Map<string, ActiveExecutionRunner>();
   private readonly budgetByTaskId = new Map<string, ExecutionBudgetContext>();
   private readonly handoffByTaskId = new Map<string, ValidatedExecutionHandoff>();
@@ -94,6 +102,20 @@ export class ExecutionStartCoordinator {
 
   constructor(host: ExecutionStartHostContext) {
     this.host = host;
+    this.runner = new ExecutionRunner({
+      registry: host.registry,
+      clock: host.clock,
+      scheduler: host.scheduler,
+      ...(host.onExecutionReadyForEvaluation !== undefined
+        ? { onExecutionReadyForEvaluation: host.onExecutionReadyForEvaluation }
+        : {}),
+      ...(host.onExecutionTrace !== undefined ? { onExecutionTrace: host.onExecutionTrace } : {}),
+      getActiveExecutionId: (taskId) => this.activeByTaskId.get(taskId)?.runtimeContext.executionId,
+      isShuttingDown: () => this.shuttingDown || !this.host.isAcceptingWork(),
+      getWorldPort: (canonicalWorldId) => this.host.getWorldPort(canonicalWorldId),
+      getPolicy: (canonicalWorldId) => this.host.getPolicy(canonicalWorldId),
+      inspectWorldGate: (canonicalWorldId) => this.host.inspectWorldGate(canonicalWorldId),
+    });
   }
 
   getActiveExecutionCount(): number {
@@ -105,7 +127,30 @@ export class ExecutionStartCoordinator {
   }
 
   getValidatedHandoff(taskId: string): ValidatedExecutionHandoff | undefined {
-    return this.handoffByTaskId.get(taskId);
+    const h = this.handoffByTaskId.get(taskId);
+    if (h === undefined) {
+      return undefined;
+    }
+    // Return defensive copy of data fields (never exposes ownership grant or AbortController)
+    return {
+      taskId: h.taskId,
+      executionId: h.executionId,
+      principalId: h.principalId,
+      canonicalWorldId: h.canonicalWorldId,
+      revision: h.revision,
+      plan: structuredClone(h.plan),
+      approval: structuredClone(h.approval),
+      reobservedSnapshot: structuredClone(h.reobservedSnapshot),
+      policy: structuredClone(h.policy),
+      capabilities: structuredClone(h.capabilities),
+      report: structuredClone(h.report),
+      budget: h.budget,
+      revalidatedAt: h.revalidatedAt,
+    };
+  }
+
+  getEvaluationHandoff(taskId: string): EvaluationHandoffPayload | undefined {
+    return this.runner.getEvaluationHandoff(taskId);
   }
 
   abortActiveExecution(taskId: string): boolean {
@@ -113,10 +158,8 @@ export class ExecutionStartCoordinator {
     if (active === undefined) {
       return false;
     }
-    active.cancelRequested = true;
-    if (!active.abortController.signal.aborted) {
-      active.abortController.abort(new Error("TASK_CANCELLED"));
-    }
+    active.runtimeContext.currentPhase = "CANCELLING";
+    active.runtimeContext.markCancelled();
     return true;
   }
 
@@ -131,10 +174,7 @@ export class ExecutionStartCoordinator {
     this.shuttingDown = true;
     const promises: Promise<void>[] = [];
     for (const active of this.activeByTaskId.values()) {
-      active.cancelRequested = true;
-      if (!active.abortController.signal.aborted) {
-        active.abortController.abort(new Error("SERVICE_SHUTDOWN"));
-      }
+      active.runtimeContext.markShuttingDown();
       promises.push(active.donePromise);
     }
     if (promises.length > 0) {
@@ -143,6 +183,7 @@ export class ExecutionStartCoordinator {
     this.activeByTaskId.clear();
     this.budgetByTaskId.clear();
     this.handoffByTaskId.clear();
+    this.runner.clearAll();
   }
 
   async execute(
@@ -453,14 +494,14 @@ export class ExecutionStartCoordinator {
     });
     this.budgetByTaskId.set(taskId, budget);
 
-    // Service-owned AbortController (decoupled from client disconnect; only explicit cancel/shutdown aborts)
+    // Service-owned AbortController & shared ExecutionRuntimeContext across REVALIDATING -> EXECUTING
     const execAbortController = new AbortController();
     let resolveDone!: () => void;
     const donePromise = new Promise<void>((resolve) => {
       resolveDone = resolve;
     });
 
-    const activeRunner: ActiveExecutionRunner = {
+    const runtimeContext = createExecutionRuntimeContext({
       taskId,
       executionId,
       principalId,
@@ -468,7 +509,11 @@ export class ExecutionStartCoordinator {
       approvalId,
       abortController: execAbortController,
       budget,
-      cancelRequested: false,
+      initialPhase: "REVALIDATING",
+    });
+
+    const activeRunner: ActiveExecutionRunner = {
+      runtimeContext,
       donePromise,
     };
     this.activeByTaskId.set(taskId, activeRunner);
@@ -496,7 +541,7 @@ export class ExecutionStartCoordinator {
       });
 
       if (!revalRes.ok) {
-        if (revalRes.error.code === "CANCELLED" || activeRunner.cancelRequested) {
+        if (revalRes.error.code === "CANCELLED" || runtimeContext.cancelRequested) {
           const cancelledError = errFrom(
             "CANCELLED",
             "Execution cancelled during REVALIDATING with 0 world writes",
@@ -526,7 +571,7 @@ export class ExecutionStartCoordinator {
       }
 
       // Check if explicit cancel() arrived right as revalidation completed
-      if (activeRunner.cancelRequested || execAbortController.signal.aborted) {
+      if (runtimeContext.cancelRequested || execAbortController.signal.aborted) {
         const cancelledError = errFrom(
           "CANCELLED",
           "Execution cancelled after REVALIDATING with 0 world writes",
@@ -565,7 +610,7 @@ export class ExecutionStartCoordinator {
         return err(cancelledError);
       }
 
-      // Build explicit M2 07 handoff object (0 writes performed in M2 06!)
+      // Build explicit M2 07 handoff object
       const handoff: ValidatedExecutionHandoff = {
         taskId,
         executionId,
@@ -587,14 +632,41 @@ export class ExecutionStartCoordinator {
         return await this.host.onRevalidationSucceeded(handoff);
       }
 
-      // M2 06 default: stay durably in REVALIDATING (NEVER mark COMPLETED, 0 writes,
-      // cancellable, recoverable to INTERRUPTED on restart, approval remains consumed).
+      // M2 07 Sequential Block Execution Engine (explicitly enabled via enableSequentialExecution)
+      if (this.host.enableSequentialExecution === true) {
+        const grant = mintExecutionOwnershipGrant({
+          taskId,
+          executionId,
+          principalId,
+          canonicalWorldId,
+          approvalId,
+          planHash: storedPlan.hash,
+        });
+        try {
+          const execRes = await this.runner.runFromValidatedHandoff({
+            handoff,
+            grant,
+            runtimeContext,
+            journal,
+            verifyLockHeld,
+          });
+          // Release transient REVALIDATING handoff reference once sequential runner completes
+          this.handoffByTaskId.delete(taskId);
+          return execRes;
+        } finally {
+          disposeExecutionOwnershipGrant(grant);
+        }
+      }
+
+      // M2 06 compatible boundary: stay durably in REVALIDATING (0 writes, cancellable,
+      // recoverable to INTERRUPTED on restart, approval remains consumed).
       const gateRes = await this.host.inspectWorldGate(canonicalWorldId);
       if (!gateRes.ok) {
         return gateRes;
       }
       return buildTaskViewFromEvents(checkAfterReval.value, gateRes.value);
     } finally {
+      runtimeContext.dispose();
       if (this.activeByTaskId.get(taskId) === activeRunner) {
         this.activeByTaskId.delete(taskId);
       }

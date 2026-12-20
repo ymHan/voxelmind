@@ -1,0 +1,698 @@
+import { randomUUID } from "node:crypto";
+import {
+  checkAdapterPreconditions,
+  executeSequentialBuildPlan,
+  type EvaluationHandoffPayload,
+  type ExecutionTraceEvent,
+} from "@voxelmind/build-engine";
+import {
+  JOURNAL_EVENT_SCHEMA_VERSION,
+  doesApprovalMatchPlan,
+  err,
+  errFrom,
+  isTerminalTaskPhase,
+  ok,
+  validateExecutionSummary,
+  validateWorldCapabilities,
+  verifyBuildPlanIntegrity,
+  type DomainError,
+  type ExecutionSummary,
+  type Policy,
+  type Result,
+  type TaskView,
+  type WorldGate,
+  type WorldPort,
+} from "@voxelmind/shared";
+import { type MonotonicWallClock, type TimerScheduler } from "./clock.js";
+import {
+  consumeExecutionOwnershipGrant,
+  type ExecutionOwnershipGrant,
+  type ExecutionRuntimeContext,
+} from "./execution-context.js";
+import { checkPlanAgainstCurrentPolicySync, createExecutionSyncGate } from "./execution-gate.js";
+import { type ValidatedExecutionHandoff } from "./revalidation.js";
+import { type ManagedWorldJournal } from "./service-bootstrap.js";
+import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
+import { type WorldRegistry } from "./world-registry.js";
+
+export type EvaluationHandoffHook = (
+  handoff: EvaluationHandoffPayload,
+) => Promise<Result<ExecutionSummary | TaskView>>;
+
+export interface ExecutionRunnerHost {
+  readonly registry: WorldRegistry;
+  readonly clock: MonotonicWallClock;
+  readonly scheduler: TimerScheduler;
+  readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
+  readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  getActiveExecutionId(taskId: string): string | undefined;
+  isShuttingDown(): boolean;
+  getWorldPort(canonicalWorldId: string): Result<WorldPort>;
+  getPolicy(canonicalWorldId: string): Result<Policy>;
+  inspectWorldGate(canonicalWorldId: string): Promise<Result<WorldGate>>;
+}
+
+export type RunValidatedExecutionInput = Readonly<{
+  handoff: ValidatedExecutionHandoff;
+  grant: ExecutionOwnershipGrant;
+  runtimeContext: ExecutionRuntimeContext;
+  journal: ManagedWorldJournal;
+  verifyLockHeld: () => Result<true>;
+}>;
+
+/**
+ * Coordinates M2 07/12 execution lifecycle from a verified M2 06 ValidatedExecutionHandoff:
+ * REVALIDATING -> EXECUTING -> sequential BuildPlan execution -> EVALUATING (or terminal stop).
+ *
+ * Safety guarantees:
+ * - Requires a single-use non-serializable ExecutionOwnershipGrant minted by ExecutionStartCoordinator
+ * - Persists REVALIDATING -> EXECUTING durably BEFORE calling WorldPort.apply() (0 writes on commit failure)
+ * - Hands off to EVALUATING on completion — NEVER fabricates COMPLETED without M2 09 target evaluation
+ * - Preserves PARTIAL semantics whenever confirmedApplied > 0 or unknown > 0
+ * - Cleans up active permit and runner ownership unconditionally in finally
+ */
+export class ExecutionRunner {
+  private readonly host: ExecutionRunnerHost;
+  private readonly evaluationHandoffByTaskId = new Map<string, EvaluationHandoffPayload>();
+
+  constructor(host: ExecutionRunnerHost) {
+    this.host = host;
+  }
+
+  getEvaluationHandoff(taskId: string): EvaluationHandoffPayload | undefined {
+    const h = this.evaluationHandoffByTaskId.get(taskId);
+    return h !== undefined ? structuredClone(h) : undefined;
+  }
+
+  clearTaskState(taskId: string): void {
+    this.evaluationHandoffByTaskId.delete(taskId);
+  }
+
+  clearAll(): void {
+    this.evaluationHandoffByTaskId.clear();
+  }
+
+  async runFromValidatedHandoff(
+    input: RunValidatedExecutionInput,
+  ): Promise<Result<ExecutionSummary | TaskView>> {
+    const { handoff, grant, runtimeContext, journal, verifyLockHeld } = input;
+    const { taskId, executionId, principalId, canonicalWorldId } = handoff;
+
+    // 1. Consume single-use non-serializable ownership grant BEFORE touching anything!
+    const grantRes = consumeExecutionOwnershipGrant(grant, {
+      taskId,
+      executionId,
+      principalId,
+      canonicalWorldId,
+      planHash: handoff.plan.hash,
+    });
+    if (!grantRes.ok) {
+      return grantRes;
+    }
+
+    try {
+      // 2. Verify all Section 6 pre-EXECUTING conditions against authoritative durable journal
+      const preCheck = await this.verifyPreExecutingConditions({
+        handoff,
+        runtimeContext,
+        journal,
+        verifyLockHeld,
+      });
+
+      if (!preCheck.ok) {
+        const error = preCheck.error;
+        if (error.code === "CANCELLED" || runtimeContext.cancelRequested) {
+          const cancelErr = errFrom("CANCELLED", error.message).error;
+          const summaryRes = await this.persistTerminalOutcome({
+            journal,
+            taskId,
+            executionId,
+            desiredStatus: "CANCELLED",
+            summary: {
+              taskId,
+              executionId,
+              status: "CANCELLED",
+              confirmedApplied: [],
+              confirmedNotApplied: [],
+              notIssued: [],
+              unknown: [],
+              targetMismatches: [],
+              targetUnverified: [],
+              recoveryExcluded: [],
+              errors: [cancelErr],
+            },
+            error: cancelErr,
+          });
+          if (!summaryRes.ok) {
+            return summaryRes;
+          }
+          return err(cancelErr);
+        }
+
+        if (error.code === "JOURNAL_ERROR" || journal.getHealth().status !== "READY") {
+          return err(error);
+        }
+
+        await this.persistTerminalOutcome({
+          journal,
+          taskId,
+          executionId,
+          desiredStatus: "FAILED",
+          summary: {
+            taskId,
+            executionId,
+            status: "FAILED",
+            confirmedApplied: [],
+            confirmedNotApplied: [],
+            notIssued: [],
+            unknown: [],
+            targetMismatches: [],
+            targetUnverified: [],
+            recoveryExcluded: [],
+            errors: [error],
+          },
+          error,
+        });
+        return err(error);
+      }
+
+      const { revision: revalRevision, worldPort } = preCheck.value;
+      const immutablePlan = structuredClone(handoff.plan);
+
+      // 3. Persist REVALIDATING -> EXECUTING durably BEFORE any WorldPort.apply() call!
+      const toExecutingRes = await journal.append(taskId, revalRevision, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: `ev-executing-${executionId}`,
+        at: this.host.clock.nowIso(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: "REVALIDATING",
+          toPhase: "EXECUTING",
+        },
+      });
+
+      if (!toExecutingRes.ok) {
+        if (toExecutingRes.error.code === "REVISION_CONFLICT") {
+          // Concurrent cancel() committed CANCELLING right before EXECUTING!
+          const reread = await journal.read(taskId);
+          if (reread.ok) {
+            const rereadSum = extractTaskSummaryFromEvents(reread.value);
+            if (
+              rereadSum.ok &&
+              (rereadSum.value.phase === "CANCELLING" || rereadSum.value.phase === "CANCELLED")
+            ) {
+              const cancelErr = errFrom(
+                "CANCELLED",
+                "Task was cancelled immediately before entering EXECUTING (0 writes)",
+              ).error;
+              await this.persistTerminalOutcome({
+                journal,
+                taskId,
+                executionId,
+                desiredStatus: "CANCELLED",
+                summary: {
+                  taskId,
+                  executionId,
+                  status: "CANCELLED",
+                  confirmedApplied: [],
+                  confirmedNotApplied: [],
+                  notIssued: [],
+                  unknown: [],
+                  targetMismatches: [],
+                  targetUnverified: [],
+                  recoveryExcluded: [],
+                  errors: [cancelErr],
+                },
+                error: cancelErr,
+              });
+              return err(cancelErr);
+            }
+          }
+        }
+        // Store error or conflict -> 0 WorldPort.apply() calls!
+        return toExecutingRes;
+      }
+
+      runtimeContext.currentPhase = "EXECUTING";
+      const executingRevision = toExecutingRes.value.revision;
+
+      // 4. Construct synchronous WriteDispatch gate and execute BuildPlan operations sequentially
+      const syncGate = createExecutionSyncGate({
+        runtimeContext,
+        plan: immutablePlan,
+        registry: this.host.registry,
+        worldPort,
+        journal,
+        getPolicy: (w) => this.host.getPolicy(w),
+        verifyLockHeld,
+        getActiveExecutionId: (t) => this.host.getActiveExecutionId(t),
+        isHostShuttingDown: () => this.host.isShuttingDown(),
+      });
+
+      const execResult = await executeSequentialBuildPlan({
+        taskId,
+        executionId,
+        canonicalWorldId,
+        plan: immutablePlan,
+        initialRevision: executingRevision,
+        worldPort,
+        journal,
+        syncGate,
+        budget: runtimeContext.budget,
+        scheduler: {
+          setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+        },
+        signal: runtimeContext.abortController.signal,
+        nowIso: () => this.host.clock.nowIso(),
+        onActiveIntentChanged: (permit) => {
+          runtimeContext.activePermit = permit;
+        },
+        ...(this.host.onExecutionTrace !== undefined
+          ? { onTrace: this.host.onExecutionTrace }
+          : {}),
+      });
+
+      // 5. Handle READY_FOR_EVALUATION -> commit EXECUTING -> EVALUATING (NEVER COMPLETED!)
+      if (execResult.status === "READY_FOR_EVALUATION") {
+        const evalTransition = await this.transitionExecutingToEvaluating({
+          journal,
+          taskId,
+          executionId,
+          expectedRevision: execResult.revision,
+          runtimeContext,
+          handoff: execResult.handoff,
+        });
+        if (!evalTransition.ok) {
+          return evalTransition;
+        }
+        if (evalTransition.value.kind === "CANCELLED_LATE") {
+          return ok(evalTransition.value.summary);
+        }
+
+        runtimeContext.currentPhase = "EVALUATING";
+        const finalHandoff: EvaluationHandoffPayload = {
+          ...execResult.handoff,
+          revision: evalTransition.value.revision,
+        };
+        this.evaluationHandoffByTaskId.set(taskId, structuredClone(finalHandoff));
+
+        if (this.host.onExecutionReadyForEvaluation !== undefined) {
+          return await this.host.onExecutionReadyForEvaluation(structuredClone(finalHandoff));
+        }
+
+        const latestEvents = await journal.read(taskId);
+        if (!latestEvents.ok) {
+          return latestEvents;
+        }
+        const gateRes = await this.host.inspectWorldGate(canonicalWorldId);
+        if (!gateRes.ok) {
+          return gateRes;
+        }
+        return buildTaskViewFromEvents(latestEvents.value, gateRes.value);
+      }
+
+      // 6. Handle STOPPED outcome
+      if (execResult.storeUncertain) {
+        // Store failed / STORE_UNCERTAIN: NEVER claim durable terminal summary or success!
+        return err(execResult.error);
+      }
+
+      const summaryCandidate: ExecutionSummary =
+        execResult.summary ??
+        ({
+          taskId,
+          executionId,
+          status: execResult.terminalStatus,
+          confirmedApplied: [...execResult.ledger.confirmedApplied],
+          confirmedNotApplied: [...execResult.ledger.confirmedNotApplied],
+          notIssued: [...execResult.ledger.notIssued],
+          unknown: [...execResult.ledger.unknown],
+          targetMismatches: [],
+          targetUnverified: [],
+          recoveryExcluded: [],
+          errors: [...execResult.ledger.errors],
+        } satisfies ExecutionSummary);
+
+      const persisted = await this.persistTerminalOutcome({
+        journal,
+        taskId,
+        executionId,
+        desiredStatus: execResult.terminalStatus,
+        summary: summaryCandidate,
+        error: execResult.error,
+      });
+      if (!persisted.ok) {
+        return persisted;
+      }
+
+      runtimeContext.currentPhase = persisted.value.status;
+      return ok(persisted.value);
+    } finally {
+      runtimeContext.dispose();
+    }
+  }
+
+  private async verifyPreExecutingConditions(params: {
+    handoff: ValidatedExecutionHandoff;
+    runtimeContext: ExecutionRuntimeContext;
+    journal: ManagedWorldJournal;
+    verifyLockHeld: () => Result<true>;
+  }): Promise<Result<Readonly<{ revision: number; worldPort: WorldPort }>>> {
+    const { handoff, runtimeContext, journal, verifyLockHeld } = params;
+    const { taskId, executionId, principalId, canonicalWorldId } = handoff;
+
+    if (runtimeContext.shuttingDown || this.host.isShuttingDown()) {
+      return errFrom("WORLD_UNAVAILABLE", "Service is shutting down before EXECUTING");
+    }
+    if (runtimeContext.cancelRequested || runtimeContext.abortController.signal.aborted) {
+      return errFrom("CANCELLED", "Execution cancelled before entering EXECUTING");
+    }
+    if (runtimeContext.budget.isExhausted()) {
+      return errFrom("TIMEOUT", "Execution time budget exhausted before entering EXECUTING");
+    }
+    if (journal.getHealth().status !== "READY") {
+      return errFrom("JOURNAL_ERROR", `World journal is in "${journal.getHealth().status}" state`);
+    }
+    const lockRes = verifyLockHeld();
+    if (!lockRes.ok) {
+      return lockRes;
+    }
+
+    const eventsRes = await journal.read(taskId);
+    if (!eventsRes.ok) {
+      return eventsRes;
+    }
+    const summaryRes = extractTaskSummaryFromEvents(eventsRes.value);
+    if (!summaryRes.ok) {
+      return summaryRes;
+    }
+    const s = summaryRes.value;
+
+    if (s.phase === "CANCELLING" || s.phase === "CANCELLED") {
+      return errFrom("CANCELLED", "Task is cancelling or cancelled before EXECUTING");
+    }
+    if (s.phase !== "REVALIDATING") {
+      return errFrom(
+        "INVALID_INPUT",
+        `Task "${taskId}" must be in "REVALIDATING" phase to enter EXECUTING (current: "${s.phase}")`,
+      );
+    }
+    if (s.worldId !== canonicalWorldId) {
+      return errFrom("FORBIDDEN", "Durable task worldId does not match canonicalWorldId");
+    }
+    if (s.executionId !== executionId || s.executionPrincipalId !== principalId) {
+      return errFrom("FORBIDDEN", "Durable executionId/principalId does not match handoff");
+    }
+    if (s.consumedApprovalId === undefined) {
+      return errFrom("APPROVAL_REQUIRED", "No consumed approval recorded for execution");
+    }
+    const storedApproval = s.approvals.get(s.consumedApprovalId);
+    if (storedApproval === undefined || !storedApproval.consumed) {
+      return errFrom("APPROVAL_REQUIRED", "Consumed approval record is missing or unconsumed");
+    }
+    if (s.plan === undefined || s.plan.hash !== handoff.plan.hash) {
+      return errFrom("STALE_PLAN", "Durable BuildPlan is missing or planHash changed");
+    }
+    const integrity = verifyBuildPlanIntegrity(s.plan);
+    if (!integrity.ok) {
+      return errFrom("STALE_PLAN", "Durable BuildPlan failed integrity verification");
+    }
+    if (!doesApprovalMatchPlan(storedApproval.approval, s.plan)) {
+      return errFrom("STALE_PLAN", "Consumed approval does not match durable BuildPlan");
+    }
+
+    const quarantinedRes = await journal.listQuarantined(canonicalWorldId);
+    if (!quarantinedRes.ok) {
+      return quarantinedRes;
+    }
+    if (quarantinedRes.value.length > 0) {
+      return errFrom(
+        "WORLD_QUARANTINED",
+        `World "${canonicalWorldId}" is quarantined before entering EXECUTING`,
+      );
+    }
+
+    const policyCheck = checkPlanAgainstCurrentPolicySync(
+      s.plan,
+      canonicalWorldId,
+      this.host.registry,
+      (w) => this.host.getPolicy(w),
+    );
+    if (!policyCheck.ok) {
+      return policyCheck;
+    }
+
+    const worldPortRes = this.host.getWorldPort(canonicalWorldId);
+    if (!worldPortRes.ok) {
+      return worldPortRes;
+    }
+    const capsVal = validateWorldCapabilities(worldPortRes.value.capabilities(), "capabilities");
+    if (!capsVal.ok) {
+      return capsVal;
+    }
+    const capPre = checkAdapterPreconditions(capsVal.value);
+    if (!capPre.ok) {
+      return capPre;
+    }
+
+    return ok({ revision: s.revision, worldPort: worldPortRes.value });
+  }
+
+  private async transitionExecutingToEvaluating(params: {
+    journal: ManagedWorldJournal;
+    taskId: string;
+    executionId: string;
+    expectedRevision: number;
+    runtimeContext: ExecutionRuntimeContext;
+    handoff: EvaluationHandoffPayload;
+  }): Promise<
+    Result<
+      | Readonly<{ kind: "EVALUATING"; revision: number }>
+      | Readonly<{ kind: "CANCELLED_LATE"; summary: ExecutionSummary }>
+    >
+  > {
+    const { journal, taskId, executionId, expectedRevision, runtimeContext, handoff } = params;
+
+    if (runtimeContext.cancelRequested || runtimeContext.abortController.signal.aborted) {
+      const cancelErr = errFrom(
+        "CANCELLED",
+        "Execution cancelled immediately before EVALUATING transition",
+      ).error;
+      const desiredStatus = handoff.confirmedApplied.length > 0 ? "PARTIAL" : "CANCELLED";
+      const persisted = await this.persistTerminalOutcome({
+        journal,
+        taskId,
+        executionId,
+        desiredStatus,
+        summary: {
+          taskId,
+          executionId,
+          status: desiredStatus,
+          confirmedApplied: [...handoff.confirmedApplied],
+          confirmedNotApplied: [...handoff.confirmedNotApplied],
+          notIssued: [...handoff.notIssued],
+          unknown: [...handoff.unknown],
+          targetMismatches: [],
+          targetUnverified: [],
+          recoveryExcluded: [],
+          errors: [cancelErr],
+        },
+        error: cancelErr,
+      });
+      if (!persisted.ok) {
+        return persisted;
+      }
+      return ok({ kind: "CANCELLED_LATE", summary: persisted.value });
+    }
+
+    const appendRes = await journal.append(taskId, expectedRevision, {
+      schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+      eventId: `ev-evaluating-${executionId}`,
+      at: this.host.clock.nowIso(),
+      kind: "TASK",
+      payload: {
+        eventType: "PHASE_CHANGED",
+        fromPhase: "EXECUTING",
+        toPhase: "EVALUATING",
+      },
+    });
+
+    if (appendRes.ok) {
+      return ok({ kind: "EVALUATING", revision: appendRes.value.revision });
+    }
+
+    if (appendRes.error.code === "REVISION_CONFLICT") {
+      const reread = await journal.read(taskId);
+      if (!reread.ok) {
+        return reread;
+      }
+      const sRes = extractTaskSummaryFromEvents(reread.value);
+      if (!sRes.ok) {
+        return sRes;
+      }
+      if (sRes.value.phase === "CANCELLING" || sRes.value.phase === "CANCELLED") {
+        const cancelErr = errFrom(
+          "CANCELLED",
+          "Execution cancelled concurrently before EVALUATING transition",
+        ).error;
+        const desiredStatus = handoff.confirmedApplied.length > 0 ? "PARTIAL" : "CANCELLED";
+        const persisted = await this.persistTerminalOutcome({
+          journal,
+          taskId,
+          executionId,
+          desiredStatus,
+          summary: {
+            taskId,
+            executionId,
+            status: desiredStatus,
+            confirmedApplied: [...handoff.confirmedApplied],
+            confirmedNotApplied: [...handoff.confirmedNotApplied],
+            notIssued: [...handoff.notIssued],
+            unknown: [...handoff.unknown],
+            targetMismatches: [],
+            targetUnverified: [],
+            recoveryExcluded: [],
+            errors: [cancelErr],
+          },
+          error: cancelErr,
+        });
+        if (!persisted.ok) {
+          return persisted;
+        }
+        return ok({ kind: "CANCELLED_LATE", summary: persisted.value });
+      }
+    }
+
+    return appendRes;
+  }
+
+  private async persistTerminalOutcome(params: {
+    journal: ManagedWorldJournal;
+    taskId: string;
+    executionId: string;
+    desiredStatus: "CANCELLED" | "FAILED" | "PARTIAL";
+    summary: ExecutionSummary;
+    error: DomainError;
+  }): Promise<Result<ExecutionSummary>> {
+    const { journal, taskId, executionId, desiredStatus, summary, error } = params;
+    const MAX_RETRIES = 12;
+
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+      const readRes = await journal.read(taskId);
+      if (!readRes.ok) {
+        return readRes;
+      }
+      const sumRes = extractTaskSummaryFromEvents(readRes.value);
+      if (!sumRes.ok) {
+        return sumRes;
+      }
+      const s = sumRes.value;
+
+      if (isTerminalTaskPhase(s.phase)) {
+        if (s.result !== undefined) {
+          return ok(structuredClone(s.result));
+        }
+        return ok(structuredClone(summary));
+      }
+
+      const hasAppliedOrUnknown =
+        summary.confirmedApplied.length > 0 ||
+        summary.unknown.length > 0 ||
+        s.progress.confirmedApplied > 0 ||
+        s.progress.unknown > 0;
+
+      // Respect TASK_PHASE_TRANSITIONS: CANCELLING can only move to CANCELLED or PARTIAL!
+      const effectiveStatus: "CANCELLED" | "FAILED" | "PARTIAL" = hasAppliedOrUnknown
+        ? "PARTIAL"
+        : s.phase === "CANCELLING"
+          ? "CANCELLED"
+          : desiredStatus;
+
+      const effectiveSummaryVal = validateExecutionSummary({
+        ...summary,
+        status: effectiveStatus,
+      });
+      if (!effectiveSummaryVal.ok) {
+        return effectiveSummaryVal;
+      }
+      const effectiveSummary = effectiveSummaryVal.value;
+
+      // Step A: Persist SUMMARY first if not yet saved
+      if (s.result === undefined) {
+        const sumAppend = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: `ev-exec-summary-${executionId}`,
+          at: this.host.clock.nowIso(),
+          kind: "SUMMARY",
+          payload: { summary: effectiveSummary },
+        });
+        if (!sumAppend.ok) {
+          if (sumAppend.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return sumAppend;
+        }
+        continue;
+      }
+
+      // Step B: If transitioning to CANCELLED from a non-CANCELLING phase, transition to CANCELLING first
+      if (effectiveStatus === "CANCELLED" && s.phase !== "CANCELLING") {
+        const toCancelling = await journal.append(taskId, s.revision, {
+          schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+          eventId: `ev-exec-cancelling-${randomUUID()}`,
+          at: this.host.clock.nowIso(),
+          kind: "TASK",
+          payload: {
+            eventType: "PHASE_CHANGED",
+            fromPhase: s.phase,
+            toPhase: "CANCELLING",
+            reason: "CANCELLED",
+            error: {
+              phase: s.phase,
+              code: "CANCELLED",
+              message: error.message,
+            },
+          },
+        });
+        if (!toCancelling.ok) {
+          if (toCancelling.error.code === "REVISION_CONFLICT") {
+            continue;
+          }
+          return toCancelling;
+        }
+        continue;
+      }
+
+      // Step C: Commit terminal PHASE_CHANGED
+      const toTerminal = await journal.append(taskId, s.revision, {
+        schemaVersion: JOURNAL_EVENT_SCHEMA_VERSION,
+        eventId: `ev-exec-${effectiveStatus.toLowerCase()}-${randomUUID()}`,
+        at: this.host.clock.nowIso(),
+        kind: "TASK",
+        payload: {
+          eventType: "PHASE_CHANGED",
+          fromPhase: s.phase,
+          toPhase: effectiveStatus,
+          reason: error.code,
+          error: {
+            phase: s.phase,
+            code: error.code,
+            message: error.message,
+          },
+        },
+      });
+      if (toTerminal.ok) {
+        return ok(structuredClone(effectiveSummary));
+      }
+      if (toTerminal.error.code !== "REVISION_CONFLICT") {
+        return toTerminal;
+      }
+    }
+
+    return errFrom(
+      "REVISION_CONFLICT",
+      `Unable to persist terminal execution outcome for task "${taskId}" after retries`,
+    );
+  }
+}

@@ -45,6 +45,11 @@ export type TaskJournalSummary = Readonly<{
   hasValidTargetApproval: boolean;
   latestError?: TaskError;
   progress: TaskProgress;
+  confirmedAppliedIds: readonly string[];
+  confirmedNotAppliedIds: readonly string[];
+  notIssuedIds: readonly string[];
+  unknownIds: readonly string[];
+  unprocessedCount: number;
   result?: ExecutionSummary;
   reconciliation?: Reconciliation;
 }>;
@@ -95,6 +100,8 @@ export function extractTaskSummaryFromEvents(
   >();
 
   const appliedOps = new Set<string>();
+  const notAppliedOps = new Set<string>();
+  const notIssuedOps = new Set<string>();
   const resolvedOps = new Set<string>();
   const intentOps = new Set<string>();
   const unknownOps = new Set<string>();
@@ -163,11 +170,17 @@ export function extractTaskSummaryFromEvents(
         resolvedOps.add(opId);
         if (event.payload.outcome === "APPLIED") {
           appliedOps.add(opId);
+          notAppliedOps.delete(opId);
+          notIssuedOps.delete(opId);
           unknownOps.delete(opId);
-        } else if (event.payload.outcome === "UNKNOWN") {
-          unknownOps.add(opId);
+        } else if (event.payload.outcome === "NOT_APPLIED") {
+          notAppliedOps.add(opId);
+          unknownOps.delete(opId);
+        } else if (event.payload.outcome === "NOT_ISSUED") {
+          notIssuedOps.add(opId);
+          unknownOps.delete(opId);
         } else {
-          unknownOps.delete(opId);
+          unknownOps.add(opId);
         }
         break;
       }
@@ -203,8 +216,10 @@ export function extractTaskSummaryFromEvents(
     }
   }
 
+  const plannedCount = plan !== undefined ? plan.operations.length : 0;
+  const processedCount = appliedOps.size + notAppliedOps.size + notIssuedOps.size + unknownOps.size;
   const progress: TaskProgress = {
-    planned: plan !== undefined ? plan.operations.length : 0,
+    planned: plannedCount,
     confirmedApplied: appliedOps.size,
     unknown: unknownOps.size,
   };
@@ -228,6 +243,11 @@ export function extractTaskSummaryFromEvents(
     hasValidTargetApproval,
     ...(latestError !== undefined ? { latestError } : {}),
     progress,
+    confirmedAppliedIds: [...appliedOps],
+    confirmedNotAppliedIds: [...notAppliedOps],
+    notIssuedIds: [...notIssuedOps],
+    unknownIds: [...unknownOps],
+    unprocessedCount: Math.max(0, plannedCount - processedCount),
     ...(result !== undefined ? { result } : {}),
     ...(reconciliation !== undefined ? { reconciliation } : {}),
   });

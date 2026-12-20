@@ -1,4 +1,5 @@
 import path from "node:path";
+import { type EvaluationHandoffPayload } from "@voxelmind/build-engine";
 import {
   IPC_PROTOCOL_VERSION,
   err,
@@ -156,8 +157,17 @@ export class AgentCoreService implements TaskService {
       clock: this.clock,
       scheduler: this.scheduler,
       expiration: this.expiration,
+      ...(this.config.enableSequentialExecution !== undefined
+        ? { enableSequentialExecution: this.config.enableSequentialExecution }
+        : {}),
       ...(this.config.onRevalidationSucceeded !== undefined
         ? { onRevalidationSucceeded: this.config.onRevalidationSucceeded }
+        : {}),
+      ...(this.config.onExecutionReadyForEvaluation !== undefined
+        ? { onExecutionReadyForEvaluation: this.config.onExecutionReadyForEvaluation }
+        : {}),
+      ...(this.config.onExecutionTrace !== undefined
+        ? { onExecutionTrace: this.config.onExecutionTrace }
         : {}),
       isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
       locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),
@@ -405,6 +415,10 @@ export class AgentCoreService implements TaskService {
 
   getValidatedExecutionHandoff(taskId: string): ValidatedExecutionHandoff | undefined {
     return this.executionStart.getValidatedHandoff(taskId);
+  }
+
+  getEvaluationHandoff(taskId: string): EvaluationHandoffPayload | undefined {
+    return this.executionStart.getEvaluationHandoff(taskId);
   }
 
   getExecutionBudget(taskId: string): ExecutionBudgetContext | undefined {

@@ -95,3 +95,33 @@ export {
   type ExecutionHandoffHook,
   type ExecutionStartHostContext,
 } from "./execution-start.js";
+
+export {
+  consumeExecutionOwnershipGrant,
+  createExecutionRuntimeContext,
+  disposeExecutionOwnershipGrant,
+  mintExecutionOwnershipGrant,
+  type ExecutionOwnershipGrant,
+  type ExecutionOwnershipGrantState,
+  type ExecutionRuntimeContext,
+} from "./execution-context.js";
+
+export {
+  checkOperationCapabilitiesSync,
+  checkPlanAgainstCurrentPolicySync,
+  createExecutionSyncGate,
+  type CreateExecutionSyncGateInput,
+} from "./execution-gate.js";
+
+export {
+  ExecutionRunner,
+  type EvaluationHandoffHook,
+  type ExecutionRunnerHost,
+  type RunValidatedExecutionInput,
+} from "./execution-runner.js";
+
+export type {
+  EvaluationHandoffPayload,
+  ExecutionTraceEvent,
+  ExecutionTraceEventKind,
+} from "@voxelmind/build-engine";

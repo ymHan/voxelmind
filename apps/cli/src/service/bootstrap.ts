@@ -3,7 +3,9 @@ import path from "node:path";
 import {
   AgentCoreService,
   WorldRegistry,
+  type EvaluationHandoffHook,
   type ExecutionHandoffHook,
+  type ExecutionTraceEvent,
   type ManagedWorldBootstrapRecord,
   type MonotonicWallClock,
   type PolicyResolver,
@@ -18,13 +20,16 @@ import {
   createNodeStorageIo,
   recoverWorldOnRestart,
   validateFilesystemSupport,
+  type StorageIo,
 } from "@voxelmind/journal-store";
 import {
   err,
   errFrom,
   ok,
+  type ClosureProofVerifier,
   type DomainError,
   type LlmPort,
+  type ObservationProvenanceVerifier,
   type Result,
   type ServiceLifecycleState,
   type WorldPort,
@@ -60,7 +65,14 @@ export type LocalTaskServiceOptions = Readonly<{
   userConfirmationVerifier?: UserConfirmationVerifier;
   clock?: MonotonicWallClock;
   timerScheduler?: TimerScheduler;
+  enableSequentialExecution?: boolean;
   onRevalidationSucceeded?: ExecutionHandoffHook;
+  onExecutionReadyForEvaluation?: EvaluationHandoffHook;
+  onExecutionTrace?: (event: ExecutionTraceEvent) => void;
+  closureProofVerifier?: ClosureProofVerifier;
+  observationProvenanceVerifier?: ObservationProvenanceVerifier;
+  storageIo?: StorageIo;
+  onAfterJournalCommit?: (commitSeq: number) => DomainError | undefined;
   maxMessageBytes?: number;
   maxConnections?: number;
   idleTimeoutMs?: number;
@@ -180,7 +192,7 @@ export class LocalTaskServiceHost {
     this.serviceLock = svcLockRes.value;
     this.runtimePaths = runtimePaths;
 
-    const storageIo = createNodeStorageIo();
+    const storageIo = this.options.storageIo ?? createNodeStorageIo();
     const worldLockPort = new LinuxFlockWorldLockPort(this.options.worldLockOptions);
 
     const clockOpt = this.options.clock;
@@ -213,6 +225,16 @@ export class LocalTaskServiceHost {
           canonicalWorldId: input.canonicalWorldId,
           ownership: input.ownership,
           onOwnershipLost: input.onOwnershipLost,
+          io: storageIo,
+          ...(this.options.closureProofVerifier !== undefined
+            ? { closureProofVerifier: this.options.closureProofVerifier }
+            : {}),
+          ...(this.options.observationProvenanceVerifier !== undefined
+            ? { observationProvenanceVerifier: this.options.observationProvenanceVerifier }
+            : {}),
+          ...(this.options.onAfterJournalCommit !== undefined
+            ? { onAfterCommit: this.options.onAfterJournalCommit }
+            : {}),
           ...(journalClock !== undefined ? { clock: journalClock } : {}),
         });
         return ok(journal);
@@ -240,8 +262,17 @@ export class LocalTaskServiceHost {
       ...(this.options.timerScheduler !== undefined
         ? { timerScheduler: this.options.timerScheduler }
         : {}),
+      ...(this.options.enableSequentialExecution !== undefined
+        ? { enableSequentialExecution: this.options.enableSequentialExecution }
+        : {}),
       ...(this.options.onRevalidationSucceeded !== undefined
         ? { onRevalidationSucceeded: this.options.onRevalidationSucceeded }
+        : {}),
+      ...(this.options.onExecutionReadyForEvaluation !== undefined
+        ? { onExecutionReadyForEvaluation: this.options.onExecutionReadyForEvaluation }
+        : {}),
+      ...(this.options.onExecutionTrace !== undefined
+        ? { onExecutionTrace: this.options.onExecutionTrace }
         : {}),
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       onOwnershipLost: (event) => {
