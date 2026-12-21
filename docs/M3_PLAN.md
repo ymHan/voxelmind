@@ -173,6 +173,7 @@ flowchart LR
 - **완료 조건**: `ADR-0008` 종결 인과 순서와 `AT-05` 동일 값 외부 편집 방어 서버 측 전 시나리오 통과.
 - **관련 AT/NFR**: `FR-10`, `AT-05`, `AT-10`, `ADR-0005`, `ADR-0008`, `ADR-0010`, `ADR-0011`.
 - **다음 단계 진입 조건 (Go/No-Go)**: 지연 프레임 적용 0회, 거짓 `CLOSED` 0회, 동일 값 외부 편집 복구 쓰기 0회 실증.
+- **완료 판정 (2026-12-21): `PASS` (07단계 진입 `GO`).** 상세 검증 증거·15개 `SIGKILL` 매트릭스·이중 저장소 크래시 구간 분석·100/1,000/10,000건 합성 원장 확장성 측정은 [M3_WRITE_RESOLUTION_OWNERSHIP_VERIFICATION.md](M3_WRITE_RESOLUTION_OWNERSHIP_VERIFICATION.md)에 기록했다. `integrations/minecraft-paper-plugin/`에 `BridgeLedger`(`bridge-ledger.log` SHA-256 `fsync` WAL), `SessionFenceStore`(`session-fence.json`), `OwnershipLedger`(`ownership-ledger.log`), `EvidenceSigner`(`mccls-v2`/`mcown-v2` 확장), `DurableWriteCoordinator`, `TestFaultHook`(서버 설정 전용) 및 `mode=bridge-v1`(`productWriteReady: false` 유지, 기존 `bootstrap-only`/`poc-03`/`read-only`/`conditional-write` 무회귀 보존)을 구현하고, JUnit 5(13개 스위트 · 48건) 및 실제 격리 Paper `1.21.11` Build `133` 복제본(`.local-mc-test/ledger-06/`) 통합 테스트(`tests/minecraft-write-resolution-ownership.integration.mjs` + `tests/minecraft-sigkill-crash-matrix.integration.mjs` 15지점)에서 Java↔TS `validateClosedWrite`/`mccls-v2` 상호운용, `causalSeq` 인과 순서, 구 세션 강제 종료·영속 펜싱·툼스톤 지연 적용 0회, `world.verifyOwnership`·원자적 `RecoveryGuard` 복구, 동일 `BlockId` 외부 편집 차단(쓰기 0회), 원장 손상 Fail-Closed(거짓 `CLOSED` 0건), 15개 크래시 지점 복원(중복 변경 0회·자동 재발행 0회) 및 04~05단계·M2 385건 전체 회귀 통과를 확인했다.
 
 ---
 

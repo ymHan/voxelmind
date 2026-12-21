@@ -34,6 +34,14 @@ public final class BridgeProtocol {
             "world.readRegion",
             "world.applyBlock");
 
+    public static final Set<String> BRIDGE_V1_METHODS = Set.of(
+            "bridge.handshake",
+            "bridge.health",
+            "world.readRegion",
+            "world.applyBlock",
+            "world.resolveWrite",
+            "world.verifyOwnership");
+
     public static final Set<String> POC_03_METHODS = Set.of(
             "bridge.handshake",
             "bridge.health",
@@ -48,6 +56,8 @@ public final class BridgeProtocol {
             "bridge.health",
             "world.readRegion",
             "world.applyBlock",
+            "world.resolveWrite",
+            "world.verifyOwnership",
             "poc.readRegion",
             "poc.applyConditional",
             "poc.checkpointStatus");

@@ -4,9 +4,15 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.voxelmind.bridge.checkpoint.ShutdownCheckpointManager;
 import dev.voxelmind.bridge.ipc.BridgeUdsServer;
+import dev.voxelmind.bridge.ledger.BridgeLedger;
+import dev.voxelmind.bridge.ledger.DurableWriteCoordinator;
 import dev.voxelmind.bridge.ledger.EvidenceSigner;
+import dev.voxelmind.bridge.ledger.OwnershipLedger;
+import dev.voxelmind.bridge.ledger.SessionFenceStore;
 import dev.voxelmind.bridge.protocol.BridgeProtocol;
 import dev.voxelmind.bridge.security.ExclusiveEditingGuard;
+import dev.voxelmind.bridge.security.FilesystemSecurity;
+import dev.voxelmind.bridge.security.TestFaultHook;
 import dev.voxelmind.bridge.world.BlockMutationResult;
 import dev.voxelmind.bridge.world.ConditionalBlockWriter;
 import dev.voxelmind.bridge.world.PocWorldOperations;
@@ -59,7 +65,7 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
     public static final String DEFAULT_POC_PLAN_ID = "m3-poc-03-fixed-plan-v1";
 
     private static final Set<String> ALLOWED_MODES =
-            Set.of("bootstrap-only", "poc-03", "read-only", "conditional-write");
+            Set.of("bootstrap-only", "poc-03", "read-only", "conditional-write", "bridge-v1");
     private static final Set<String> ALLOWED_ISOLATION_POLICIES = Set.of("warn", "fail");
     private static final Set<String> ALLOWED_CONFIG_KEYS = Set.of(
             "mode",
@@ -74,7 +80,9 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             "authorizedPlanId",
             "writeApprovalToken",
             "allowedWriteBounds",
-            "checkpointRegion");
+            "checkpointRegion",
+            "testFaultHookEnabled",
+            "testFaultHookPoint");
 
     private volatile boolean initializedSuccessfully = false;
     private volatile BootstrapConfig activeConfig;
@@ -85,6 +93,8 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
     private volatile RegionReader regionReader;
     private volatile ExclusiveEditingGuard exclusiveGuard;
     private volatile ConditionalBlockWriter conditionalWriter;
+    private volatile DurableWriteCoordinator durableCoordinator;
+    private volatile TestFaultHook activeFaultHook = TestFaultHook.NOOP;
     private volatile BridgeUdsServer udsServer;
     private volatile String canonicalWorldId;
 
@@ -99,6 +109,8 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
         this.regionReader = null;
         this.exclusiveGuard = null;
         this.conditionalWriter = null;
+        this.durableCoordinator = null;
+        this.activeFaultHook = TestFaultHook.NOOP;
         this.udsServer = null;
         this.canonicalWorldId = null;
 
@@ -193,6 +205,24 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                         ex);
                 return;
             }
+        } else if ("bridge-v1".equals(config.mode())) {
+            try {
+                startBridgeV1Services(config, loadedPluginNames, unexpectedPlugins.size());
+            } catch (Exception ex) {
+                if (this.udsServer != null) {
+                    this.udsServer.stop();
+                    this.udsServer = null;
+                }
+                if (this.exclusiveGuard != null) {
+                    HandlerList.unregisterAll(this.exclusiveGuard);
+                    this.exclusiveGuard = null;
+                }
+                failSafely(
+                        "BRIDGE_V1_INIT_FAILED",
+                        "Failed to initialize Stage 06 bridge-v1 durable ledger services: " + ex.getMessage(),
+                        ex);
+                return;
+            }
         }
 
         this.initializedSuccessfully = true;
@@ -200,6 +230,7 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             case "poc-03" -> "uds-poc-03";
             case "read-only" -> "uds-read-only";
             case "conditional-write" -> "uds-conditional-write";
+            case "bridge-v1" -> "uds-bridge-v1";
             default -> "disabled";
         };
         getLogger().info(
@@ -235,10 +266,14 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
 
         if (wasInitialized
                 && this.activeConfig != null
-                && "conditional-write".equals(this.activeConfig.mode())
+                && ("conditional-write".equals(this.activeConfig.mode())
+                        || "bridge-v1".equals(this.activeConfig.mode()))
                 && this.checkpointManager != null
                 && this.worldIdentityService != null) {
             try {
+                if ("bridge-v1".equals(this.activeConfig.mode()) && this.activeFaultHook != null) {
+                    this.activeFaultHook.checkpoint("BEFORE_SHUTDOWN_CHECKPOINT", "shutdown");
+                }
                 World world = this.worldIdentityService.requireBoundWorldOnMainThread();
                 WorldIdentityService.WorldIdentity liveId =
                         this.worldIdentityService.readLiveIdentityOnMainThread();
@@ -250,9 +285,9 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 world.save();
                 Map<String, String> mcaHashes = ShutdownCheckpointManager.hashRegionMcaFiles(
                         world.getWorldFolder().toPath(), cpRegion);
-                long mutations = this.conditionalWriter != null
-                        ? this.conditionalWriter.getAppliedMutationCount()
-                        : 0L;
+                long mutations = this.durableCoordinator != null
+                        ? this.durableCoordinator.getAppliedMutationCount()
+                        : (this.conditionalWriter != null ? this.conditionalWriter.getAppliedMutationCount() : 0L);
                 this.checkpointManager.writeCleanShutdownCheckpoint(
                         liveId.worldUid(),
                         liveId.dimensionKey(),
@@ -323,6 +358,367 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 "[VoxelMindBridge] DISABLED name=" + pluginName
                         + " version=" + pluginVersion
                         + " state=" + state);
+    }
+
+    private void startBridgeV1Services(
+            BootstrapConfig config, List<String> loadedPluginNames, int unexpectedPluginCount)
+            throws IOException {
+        Path runtimeDir = Path.of(config.runtimeDir());
+        Path dataDir = Path.of(config.dataDir());
+
+        WorldIdentityService identity = WorldIdentityService.loadOrCreate(dataDir);
+        WorldIdentityService.WorldIdentity bound = identity.bindWorldOnMainThread(
+                config.worldName(), config.expectedCanonicalWorldId());
+        EvidenceSigner signer = EvidenceSigner.loadOrCreate(dataDir, identity.getServerInstanceId());
+        RegionReader reader = new RegionReader(this, identity, signer);
+
+        World boundWorld = identity.requireBoundWorldOnMainThread();
+        PocWorldOperations.RegionBounds cpRegion = config.checkpointRegion();
+        RegionReader.RawScanResult initialScan =
+                RegionReader.scanSingleTick(createBukkitReadSource(boundWorld), cpRegion);
+        String initialHash = RegionReader.computeSnapshotHash(
+                bound.canonicalWorldId(), cpRegion, initialScan.cells());
+        Map<String, String> observedMca = ShutdownCheckpointManager.hashRegionMcaFiles(
+                boundWorld.getWorldFolder().toPath(), cpRegion);
+
+        ShutdownCheckpointManager cpManager = new ShutdownCheckpointManager(dataDir);
+        cpManager.ensureServerInstanceId();
+        ShutdownCheckpointManager.ContinuityReport continuity = cpManager.evaluateAndBeginSession(
+                bound.worldUid(),
+                bound.dimensionKey(),
+                bound.canonicalWorldId(),
+                cpRegion,
+                initialHash,
+                observedMca,
+                unexpectedPluginCount);
+
+        SessionFenceStore fenceStore = SessionFenceStore.loadOrCreate(dataDir, bound.serverInstanceId());
+        Path ledgerInitMarker = dataDir.resolve("bridge-ledger.initialized");
+        boolean expectExistingLedger = Files.exists(ledgerInitMarker);
+        BridgeLedger bridgeLedger = BridgeLedger.open(
+                dataDir,
+                bound.serverInstanceId(),
+                bound.canonicalWorldId(),
+                bound.worldUid(),
+                expectExistingLedger);
+        if (!expectExistingLedger && !bridgeLedger.isCorrupted()) {
+            FilesystemSecurity.writeFileAtomic0600(
+                    ledgerInitMarker, ("1\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        OwnershipLedger ownershipLedger = OwnershipLedger.open(
+                dataDir, bound.serverInstanceId(), bound.canonicalWorldId(), bound.worldUid());
+
+        ExclusiveEditingGuard.ServerIsolationSnapshot isolation =
+                ExclusiveEditingGuard.readServerIsolationSnapshot(
+                        getServer().getIp(),
+                        getServer().getOnlineMode(),
+                        getServer().hasWhitelist(),
+                        getServer().isWhitelistEnforced(),
+                        getServer().getMaxPlayers(),
+                        loadedPluginNames,
+                        Path.of("server.properties"));
+
+        ExclusiveEditingGuard guard = new ExclusiveEditingGuard(
+                getPluginMeta().getName(),
+                UUID.fromString(bound.worldUid()),
+                isolation,
+                continuity,
+                getLogger());
+        getServer().getPluginManager().registerEvents(guard, this);
+
+        // If startup continuity or exclusive guard is broken, durably invalidate ALL prior ownership immediately!
+        if (!guard.isExclusiveEditingIntact() || !continuity.exclusiveContinuityIntact()) {
+            String reason = !continuity.exclusiveContinuityIntact()
+                    ? "STARTUP_CONTINUITY_BROKEN:" + continuity.code()
+                    : "STARTUP_EXCLUSIVE_BROKEN:"
+                            + (guard.getFirstTaint() != null ? guard.getFirstTaint().code() : "UNKNOWN");
+            int invalidated = ownershipLedger.invalidateAllValid(reason);
+            getLogger().warning(
+                    "[VoxelMindBridge] STARTUP_OWNERSHIP_INVALIDATED reason="
+                            + reason
+                            + " invalidatedCount="
+                            + invalidated);
+        }
+
+        TestFaultHook faultHook = TestFaultHook.armIfConfigured(
+                config.testFaultHookEnabled(), config.testFaultHookPoint(), getLogger());
+
+        DurableWriteCoordinator coordinator = new DurableWriteCoordinator(
+                this,
+                identity,
+                signer,
+                guard,
+                cpManager,
+                bridgeLedger,
+                fenceStore,
+                ownershipLedger,
+                config.authorizedPlanId(),
+                config.writeApprovalToken(),
+                config.allowedWriteBounds(),
+                faultHook,
+                getLogger());
+
+        this.worldIdentityService = identity;
+        this.evidenceSigner = signer;
+        this.regionReader = reader;
+        this.checkpointManager = cpManager;
+        this.exclusiveGuard = guard;
+        this.durableCoordinator = coordinator;
+        this.activeFaultHook = faultHook;
+        this.canonicalWorldId = bound.canonicalWorldId();
+
+        getLogger().info(
+                "[VoxelMindBridge] WORLD_IDENTITY"
+                        + " canonicalWorldId=" + bound.canonicalWorldId()
+                        + " serverInstanceId=" + bound.serverInstanceId()
+                        + " worldUid=" + bound.worldUid()
+                        + " dimensionKey=" + bound.dimensionKey()
+                        + " worldName=" + bound.worldName()
+                        + " minY=" + bound.minY()
+                        + " maxY=" + bound.maxY()
+                        + " causalSeq=" + signer.getLastIssuedCausalSeq());
+
+        getLogger().info(
+                "[VoxelMindBridge] BRIDGE_V1_READY"
+                        + " intact=" + guard.isExclusiveEditingIntact()
+                        + " continuityCode=" + continuity.code()
+                        + " bootSeq=" + continuity.currentBootSeq()
+                        + " ledgersHealthy=" + coordinator.areLedgersHealthy()
+                        + " ledgerRecords=" + bridgeLedger.getRecordCount()
+                        + " priorCrashInProgress=" + bridgeLedger.getPriorCrashInProgressCount()
+                        + " activeOwnership=" + ownershipLedger.getActiveValidCount()
+                        + " minAcceptedSessionEpoch=" + fenceStore.getMinAcceptedSessionEpoch()
+                        + " faultHookArmed=" + faultHook.isArmed());
+
+        BridgeUdsServer server = new BridgeUdsServer(
+                runtimeDir,
+                getLogger(),
+                BridgeUdsServer.BridgeMode.BRIDGE_V1,
+                createBridgeV1Dispatcher(identity, signer, reader, cpManager, guard, coordinator),
+                fenceStore);
+        server.start();
+        this.udsServer = server;
+    }
+
+    private BridgeUdsServer.BridgeRequestDispatcher createBridgeV1Dispatcher(
+            WorldIdentityService identity,
+            EvidenceSigner signer,
+            RegionReader reader,
+            ShutdownCheckpointManager cpManager,
+            ExclusiveEditingGuard guard,
+            DurableWriteCoordinator coordinator) {
+        return new BridgeUdsServer.BridgeRequestDispatcher() {
+            @Override
+            public JsonObject handleHandshake(JsonObject payload, long sessionEpoch) {
+                String expectedCanonical = BridgeProtocol.requireNonEmptyString(payload, "expectedCanonicalWorldId");
+                WorldIdentityService.WorldIdentity live = callMainThread(identity::readLiveIdentityOnMainThread);
+                WorldIdentityService.verifyExpectedCanonicalWorldId(expectedCanonical, live.canonicalWorldId());
+                return BridgeUdsServer.buildBridgeV1HandshakeValue(
+                        live,
+                        sessionEpoch,
+                        coordinator.getSessionFenceStore().getMinAcceptedSessionEpoch(),
+                        signer.getLastIssuedCausalSeq(),
+                        guard,
+                        cpManager.getStartupReport(),
+                        coordinator.areLedgersHealthy());
+            }
+
+            @Override
+            public JsonObject handleHealth(long sessionEpoch) {
+                HealthSnapshot snap = callMainThread(() -> {
+                    WorldIdentityService.WorldIdentity live = identity.readLiveIdentityOnMainThread();
+                    Plugin[] plugins = getServer().getPluginManager().getPlugins();
+                    List<String> names = new ArrayList<>(plugins.length);
+                    for (Plugin p : plugins) {
+                        names.add(p.getName());
+                    }
+                    int unexpected = findUnexpectedPlugins(names, getPluginMeta().getName()).size();
+                    return new HealthSnapshot(live, plugins.length, unexpected);
+                });
+
+                JsonObject out = new JsonObject();
+                out.addProperty("ready", initializedSuccessfully);
+                out.addProperty("mode", "bridge-v1");
+                out.addProperty("sessionEpoch", sessionEpoch);
+                out.addProperty(
+                        "minAcceptedSessionEpoch",
+                        coordinator.getSessionFenceStore().getMinAcceptedSessionEpoch());
+                out.addProperty("canonicalWorldId", snap.identity().canonicalWorldId());
+                out.addProperty("worldUid", snap.identity().worldUid());
+                out.addProperty("dimensionKey", snap.identity().dimensionKey());
+                out.addProperty("worldName", snap.identity().worldName());
+                out.addProperty("exclusiveEditing", guard.isExclusiveEditingIntact());
+                out.addProperty("exclusiveEditingStatus", guard.getStatusLabel());
+                out.add("exclusiveGuardStatus", guard.toStatusJson());
+                out.add("checkpointStatus", cpManager.getStartupReport().toJson());
+                out.addProperty("ledgersHealthy", coordinator.areLedgersHealthy());
+                out.addProperty("bridgeLedgerCorrupted", coordinator.getBridgeLedger().isCorrupted());
+                out.addProperty("ownershipLedgerCorrupted", coordinator.getOwnershipLedger().isCorrupted());
+                out.addProperty("ledgerRecordCount", coordinator.getBridgeLedger().getRecordCount());
+                out.addProperty("activeOwnershipCount", coordinator.getOwnershipLedger().getActiveValidCount());
+                out.addProperty("causalSeq", signer.getLastIssuedCausalSeq());
+                out.addProperty("appliedMutationCount", coordinator.getAppliedMutationCount());
+                out.addProperty("pluginCount", snap.pluginCount());
+                out.addProperty("unexpectedPluginCount", snap.unexpectedPluginCount());
+                out.addProperty("worldLoaded", true);
+                out.addProperty("productWriteReady", false);
+                return out;
+            }
+
+            @Override
+            public JsonObject handleWorldReadRegion(JsonObject payload, long sessionEpoch) {
+                String requestedWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String observationId = BridgeProtocol.requireNonEmptyString(payload, "observationId");
+                String startedAt = BridgeProtocol.requireNonEmptyString(payload, "startedAt");
+                JsonObject regionObj = payload.getAsJsonObject("region");
+                if (regionObj == null) {
+                    throw new IllegalArgumentException("Missing region object");
+                }
+                PocWorldOperations.RegionBounds region = PocWorldOperations.parseRegionFromJson(regionObj);
+                RegionReader.ReadRegionResult result = reader.readRegionFromWorker(
+                        new RegionReader.ReadRegionRequest(requestedWorldUid, region, observationId, startedAt));
+                return result.toJson();
+            }
+
+            @Override
+            public JsonObject handleWorldApplyBlock(
+                    JsonObject payload,
+                    long sessionEpoch,
+                    ConditionalBlockWriter.SessionLivenessCheck sessionLiveness) {
+                String reqServerId = BridgeProtocol.requireNonEmptyString(payload, "serverInstanceId");
+                String reqCanonical = BridgeProtocol.requireNonEmptyString(payload, "canonicalWorldId");
+                String reqWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String reqDimension = BridgeProtocol.requireNonEmptyString(payload, "dimensionKey");
+                long reqEpoch = BridgeProtocol.requireExactLong(payload, "sessionEpoch");
+                String reqPlanId = BridgeProtocol.requireNonEmptyString(payload, "authorizedPlanId");
+                String reqApprovalToken = BridgeProtocol.requireNonEmptyString(payload, "writeApprovalToken");
+                String taskId = BridgeProtocol.requireNonEmptyString(payload, "taskId");
+                String executionId = BridgeProtocol.requireNonEmptyString(payload, "executionId");
+                String operationId = BridgeProtocol.requireNonEmptyString(payload, "operationId");
+
+                JsonElement posEl = payload.get("position");
+                if (posEl == null || !posEl.isJsonObject()) {
+                    throw new IllegalArgumentException("Missing position object");
+                }
+                JsonObject pos = posEl.getAsJsonObject();
+                BridgeProtocol.validateAllowedKeys(pos, Set.of("x", "y", "z"), "position");
+                int x = BridgeProtocol.requireExactInt(pos, "x");
+                int y = BridgeProtocol.requireExactInt(pos, "y");
+                int z = BridgeProtocol.requireExactInt(pos, "z");
+
+                String before = BridgeProtocol.requireNonEmptyString(payload, "before");
+                String after = BridgeProtocol.requireNonEmptyString(payload, "after");
+
+                Map<String, String> blockStateProps = Map.of();
+                if (payload.has("blockState") && !payload.get("blockState").isJsonNull()) {
+                    JsonElement bsEl = payload.get("blockState");
+                    if (!bsEl.isJsonObject()) {
+                        throw new IllegalArgumentException("blockState must be a JSON object when provided");
+                    }
+                    Map<String, String> parsedProps = new LinkedHashMap<>();
+                    for (Map.Entry<String, JsonElement> entry : bsEl.getAsJsonObject().entrySet()) {
+                        if (!entry.getValue().isJsonPrimitive()
+                                || !entry.getValue().getAsJsonPrimitive().isString()) {
+                            throw new IllegalArgumentException(
+                                    "blockState property values must be strings: " + entry.getKey());
+                        }
+                        parsedProps.put(entry.getKey(), entry.getValue().getAsString());
+                    }
+                    blockStateProps = Collections.unmodifiableMap(parsedProps);
+                }
+
+                DurableWriteCoordinator.RecoveryGuardInput recoveryGuard = null;
+                if (payload.has("recoveryGuard") && !payload.get("recoveryGuard").isJsonNull()) {
+                    JsonElement rgEl = payload.get("recoveryGuard");
+                    if (!rgEl.isJsonObject()) {
+                        throw new IllegalArgumentException("recoveryGuard must be a JSON object");
+                    }
+                    JsonObject rgObj = rgEl.getAsJsonObject();
+                    BridgeProtocol.validateAllowedKeys(
+                            rgObj,
+                            Set.of("sourceTaskId", "sourceOperationId", "ownershipEvidence"),
+                            "recoveryGuard");
+                    recoveryGuard = new DurableWriteCoordinator.RecoveryGuardInput(
+                            BridgeProtocol.requireNonEmptyString(rgObj, "sourceTaskId"),
+                            BridgeProtocol.requireNonEmptyString(rgObj, "sourceOperationId"),
+                            BridgeProtocol.requireNonEmptyString(rgObj, "ownershipEvidence"));
+                }
+
+                return coordinator.applyBlockFromWorker(
+                        new DurableWriteCoordinator.ApplyBlockRequest(
+                                reqServerId,
+                                reqCanonical,
+                                reqWorldUid,
+                                reqDimension,
+                                reqEpoch,
+                                reqPlanId,
+                                reqApprovalToken,
+                                taskId,
+                                executionId,
+                                operationId,
+                                x,
+                                y,
+                                z,
+                                before,
+                                after,
+                                blockStateProps,
+                                recoveryGuard),
+                        sessionLiveness);
+            }
+
+            @Override
+            public JsonObject handleWorldResolveWrite(
+                    JsonObject payload, long sessionEpoch, Runnable closeOtherActiveSessions) {
+                String reqWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String reqCanonical = payload.has("canonicalWorldId") && !payload.get("canonicalWorldId").isJsonNull()
+                        ? BridgeProtocol.requireNonEmptyString(payload, "canonicalWorldId")
+                        : null;
+                String opId = BridgeProtocol.requireNonEmptyString(payload, "operationId");
+                boolean fencePrior = BridgeProtocol.requireBoolean(payload, "fencePriorSessions");
+                return coordinator.resolveWriteFromWorker(
+                        new DurableWriteCoordinator.ResolveWriteRequest(
+                                reqWorldUid, reqCanonical, opId, fencePrior),
+                        sessionEpoch,
+                        closeOtherActiveSessions);
+            }
+
+            @Override
+            public JsonObject handleWorldVerifyOwnership(JsonObject payload, long sessionEpoch) {
+                String reqServerId = BridgeProtocol.requireNonEmptyString(payload, "serverInstanceId");
+                String reqCanonical = BridgeProtocol.requireNonEmptyString(payload, "canonicalWorldId");
+                String reqWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String reqDimension = BridgeProtocol.requireNonEmptyString(payload, "dimensionKey");
+                String sourceTaskId = BridgeProtocol.requireNonEmptyString(payload, "sourceTaskId");
+                String sourceOpId = BridgeProtocol.requireNonEmptyString(payload, "sourceOperationId");
+                String block = BridgeProtocol.requireNonEmptyString(payload, "block");
+                String evidence = BridgeProtocol.requireNonEmptyString(payload, "ownershipEvidence");
+
+                JsonElement posEl = payload.get("position");
+                if (posEl == null || !posEl.isJsonObject()) {
+                    throw new IllegalArgumentException("Missing position object");
+                }
+                JsonObject pos = posEl.getAsJsonObject();
+                BridgeProtocol.validateAllowedKeys(pos, Set.of("x", "y", "z"), "position");
+                int x = BridgeProtocol.requireExactInt(pos, "x");
+                int y = BridgeProtocol.requireExactInt(pos, "y");
+                int z = BridgeProtocol.requireExactInt(pos, "z");
+
+                return coordinator.verifyOwnershipFromWorker(
+                        new DurableWriteCoordinator.VerifyOwnershipRequest(
+                                reqServerId,
+                                reqCanonical,
+                                reqWorldUid,
+                                reqDimension,
+                                sourceTaskId,
+                                sourceOpId,
+                                x,
+                                y,
+                                z,
+                                block,
+                                evidence));
+            }
+        };
     }
 
     private void startConditionalWriteServices(
@@ -970,7 +1366,8 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                             + SUPPORTED_MINECRAFT_VERSION
                             + ")");
         }
-        String isolationPolicyDefault = "conditional-write".equals(mode) ? "fail" : "warn";
+        String isolationPolicyDefault =
+                ("conditional-write".equals(mode) || "bridge-v1".equals(mode)) ? "fail" : "warn";
         String isolationPolicy = props.getProperty("unexpectedPluginPolicy", isolationPolicyDefault).trim();
         if (!ALLOWED_ISOLATION_POLICIES.contains(isolationPolicy)) {
             throw new IllegalArgumentException(
@@ -991,6 +1388,14 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
         String writeApprovalToken = props.getProperty("writeApprovalToken", "").trim();
         String allowedWriteBoundsRaw = props.getProperty("allowedWriteBounds", "").trim();
         String checkpointRegionRaw = props.getProperty("checkpointRegion", "").trim();
+        boolean testFaultHookEnabled = Boolean.parseBoolean(props.getProperty("testFaultHookEnabled", "false").trim());
+        String testFaultHookPoint = props.getProperty("testFaultHookPoint", "").trim();
+
+        if (!"bridge-v1".equals(mode)
+                && (props.containsKey("testFaultHookEnabled") || props.containsKey("testFaultHookPoint"))) {
+            throw new IllegalArgumentException(
+                    "testFaultHook* config keys are only permitted in isolated bridge-v1 test mode");
+        }
 
         List<PocWorldOperations.RegionBounds> allowedWriteBounds = List.of();
         PocWorldOperations.RegionBounds checkpointRegion = DEFAULT_POC_REGION;
@@ -1017,23 +1422,28 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 throw new IllegalArgumentException(
                         "mode=read-only forbids write config keys");
             }
-        } else if ("conditional-write".equals(mode)) {
+        } else if ("conditional-write".equals(mode) || "bridge-v1".equals(mode)) {
             if (runtimeDir.isEmpty() || dataDir.isEmpty() || worldName.isEmpty()) {
                 throw new IllegalArgumentException(
-                        "mode=conditional-write requires non-empty runtimeDir, dataDir, and worldName");
+                        "mode=" + mode + " requires non-empty runtimeDir, dataDir, and worldName");
             }
             if (props.containsKey("pocPlanId") || props.containsKey("pocApprovalToken")) {
                 throw new IllegalArgumentException(
-                        "mode=conditional-write forbids Stage 03 PoC config keys (pocPlanId, pocApprovalToken)");
+                        "mode=" + mode + " forbids Stage 03 PoC config keys (pocPlanId, pocApprovalToken)");
             }
             if (authorizedPlanId.isEmpty() || writeApprovalToken.isEmpty() || allowedWriteBoundsRaw.isEmpty()) {
                 throw new IllegalArgumentException(
-                        "mode=conditional-write requires non-empty authorizedPlanId, writeApprovalToken, and allowedWriteBounds");
+                        "mode=" + mode
+                                + " requires non-empty authorizedPlanId, writeApprovalToken, and allowedWriteBounds");
             }
             allowedWriteBounds = parseBoundsList(allowedWriteBoundsRaw);
             if (!checkpointRegionRaw.isEmpty()) {
                 checkpointRegion = parseSingleBounds(checkpointRegionRaw);
                 RegionReader.validateRegionLimits(checkpointRegion);
+            }
+            if (testFaultHookEnabled && !testFaultHookPoint.isEmpty()
+                    && !TestFaultHook.VALID_POINTS.contains(testFaultHookPoint)) {
+                throw new IllegalArgumentException("Unknown testFaultHookPoint: " + testFaultHookPoint);
             }
         }
 
@@ -1050,7 +1460,9 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 authorizedPlanId,
                 writeApprovalToken,
                 allowedWriteBounds,
-                checkpointRegion);
+                checkpointRegion,
+                testFaultHookEnabled,
+                testFaultHookPoint);
     }
 
     public static List<PocWorldOperations.RegionBounds> parseBoundsList(String raw) {
@@ -1112,7 +1524,9 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             String authorizedPlanId,
             String writeApprovalToken,
             List<PocWorldOperations.RegionBounds> allowedWriteBounds,
-            PocWorldOperations.RegionBounds checkpointRegion) {
+            PocWorldOperations.RegionBounds checkpointRegion,
+            boolean testFaultHookEnabled,
+            String testFaultHookPoint) {
         public static BootstrapConfig defaults() {
             return new BootstrapConfig(
                     "bootstrap-only",
@@ -1127,7 +1541,9 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                     "",
                     "",
                     List.of(),
-                    DEFAULT_POC_REGION);
+                    DEFAULT_POC_REGION,
+                    false,
+                    "");
         }
     }
 

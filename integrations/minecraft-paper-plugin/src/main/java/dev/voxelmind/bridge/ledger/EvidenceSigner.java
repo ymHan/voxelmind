@@ -48,6 +48,10 @@ public final class EvidenceSigner {
     public static final int CAUSAL_SEQ_FILE_VERSION = 1;
     public static final String OBSERVATION_PROVENANCE_PREFIX = "mcobs-v2-";
     public static final String OBSERVATION_SIGNING_TAG = "mc-obs-v2";
+    public static final String CLOSURE_EVIDENCE_PREFIX = "mccls-v2-";
+    public static final String CLOSURE_SIGNING_TAG = "mc-closure-v2";
+    public static final String OWNERSHIP_EVIDENCE_PREFIX = "mcown-v2-";
+    public static final String OWNERSHIP_SIGNING_TAG = "mc-own-v2";
 
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final Pattern HEX_64_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
@@ -241,6 +245,119 @@ public final class EvidenceSigner {
         }
     }
 
+    /**
+     * Serializes the canonical ADR-0011 §5 closure HMAC input JSON array:
+     * {@code ["mc-closure-v2", serverInstanceId, canonicalWorldId, operationId,
+     * outcome, closedAt, causalSeq, ownershipEvidence ?? null]}
+     */
+    public static String serializeClosureSigningPayload(ClosureSigningInput input) {
+        Objects.requireNonNull(input, "ClosureSigningInput must not be null");
+        validateClosureSigningInput(input);
+        StringBuilder sb = new StringBuilder(256);
+        sb.append('[');
+        sb.append(COMPACT_GSON.toJson(CLOSURE_SIGNING_TAG)).append(',');
+        sb.append(COMPACT_GSON.toJson(input.serverInstanceId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.canonicalWorldId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.operationId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.outcome())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.closedAt())).append(',');
+        sb.append(input.causalSeq()).append(',');
+        if (input.ownershipEvidence() == null) {
+            sb.append("null");
+        } else {
+            sb.append(COMPACT_GSON.toJson(input.ownershipEvidence()));
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    public String signClosureEvidence(ClosureSigningInput input) {
+        if (!Objects.equals(this.serverInstanceId, input.serverInstanceId())) {
+            throw new IllegalArgumentException("serverInstanceId mismatch in closure signing input");
+        }
+        String canonicalPayload = serializeClosureSigningPayload(input);
+        String macHex = computeHmacSha256Hex(this.secretUtf8Bytes, canonicalPayload);
+        return CLOSURE_EVIDENCE_PREFIX + macHex;
+    }
+
+    public boolean verifyClosureEvidence(ClosureSigningInput input, String closureEvidence) {
+        if (input == null || closureEvidence == null) {
+            return false;
+        }
+        if (!closureEvidence.startsWith(CLOSURE_EVIDENCE_PREFIX)) {
+            return false;
+        }
+        String hexPart = closureEvidence.substring(CLOSURE_EVIDENCE_PREFIX.length());
+        if (!HEX_64_PATTERN.matcher(hexPart).matches()) {
+            return false;
+        }
+        if (!Objects.equals(this.serverInstanceId, input.serverInstanceId())) {
+            return false;
+        }
+        try {
+            String expected = signClosureEvidence(input);
+            return FilesystemSecurity.constantTimeEquals(expected, closureEvidence);
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Serializes the canonical ownership HMAC input JSON array:
+     * {@code ["mc-own-v2", serverInstanceId, canonicalWorldId, sourceTaskId, sourceOperationId,
+     * {"x":...,"y":...,"z":...}, originalBefore, appliedAfter, generationSeq]}
+     */
+    public static String serializeOwnershipSigningPayload(OwnershipSigningInput input) {
+        Objects.requireNonNull(input, "OwnershipSigningInput must not be null");
+        validateOwnershipSigningInput(input);
+        StringBuilder sb = new StringBuilder(256);
+        sb.append('[');
+        sb.append(COMPACT_GSON.toJson(OWNERSHIP_SIGNING_TAG)).append(',');
+        sb.append(COMPACT_GSON.toJson(input.serverInstanceId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.canonicalWorldId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.sourceTaskId())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.sourceOperationId())).append(',');
+        sb.append("{\"x\":").append(input.x())
+                .append(",\"y\":").append(input.y())
+                .append(",\"z\":").append(input.z()).append("},");
+        sb.append(COMPACT_GSON.toJson(input.originalBefore())).append(',');
+        sb.append(COMPACT_GSON.toJson(input.appliedAfter())).append(',');
+        sb.append(input.generationSeq());
+        sb.append(']');
+        return sb.toString();
+    }
+
+    public String signOwnershipEvidence(OwnershipSigningInput input) {
+        if (!Objects.equals(this.serverInstanceId, input.serverInstanceId())) {
+            throw new IllegalArgumentException("serverInstanceId mismatch in ownership signing input");
+        }
+        String canonicalPayload = serializeOwnershipSigningPayload(input);
+        String macHex = computeHmacSha256Hex(this.secretUtf8Bytes, canonicalPayload);
+        return OWNERSHIP_EVIDENCE_PREFIX + macHex;
+    }
+
+    public boolean verifyOwnershipEvidence(OwnershipSigningInput input, String ownershipEvidence) {
+        if (input == null || ownershipEvidence == null) {
+            return false;
+        }
+        if (!ownershipEvidence.startsWith(OWNERSHIP_EVIDENCE_PREFIX)) {
+            return false;
+        }
+        String hexPart = ownershipEvidence.substring(OWNERSHIP_EVIDENCE_PREFIX.length());
+        if (!HEX_64_PATTERN.matcher(hexPart).matches()) {
+            return false;
+        }
+        if (!Objects.equals(this.serverInstanceId, input.serverInstanceId())) {
+            return false;
+        }
+        try {
+            String expected = signOwnershipEvidence(input);
+            return FilesystemSecurity.constantTimeEquals(expected, ownershipEvidence);
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
     @Override
     public String toString() {
         return "EvidenceSigner{serverInstanceId="
@@ -285,6 +402,56 @@ public final class EvidenceSigner {
         }
         if (input.causalSeq() < 1) {
             throw new IllegalArgumentException("causalSeq must be >= 1");
+        }
+    }
+
+    private static void validateClosureSigningInput(ClosureSigningInput input) {
+        if (input.serverInstanceId() == null || input.serverInstanceId().isBlank()) {
+            throw new IllegalArgumentException("serverInstanceId must be non-empty");
+        }
+        if (input.canonicalWorldId() == null || input.canonicalWorldId().isBlank()) {
+            throw new IllegalArgumentException("canonicalWorldId must be non-empty");
+        }
+        if (input.operationId() == null || input.operationId().isBlank()) {
+            throw new IllegalArgumentException("operationId must be non-empty");
+        }
+        if (!"APPLIED".equals(input.outcome())
+                && !"NOT_APPLIED".equals(input.outcome())
+                && !"UNKNOWN".equals(input.outcome())) {
+            throw new IllegalArgumentException("Invalid closure outcome: " + input.outcome());
+        }
+        if ("NOT_APPLIED".equals(input.outcome()) && input.ownershipEvidence() != null) {
+            throw new IllegalArgumentException("ownershipEvidence must be null when outcome is NOT_APPLIED");
+        }
+        if (input.closedAt() == null || input.closedAt().isBlank()) {
+            throw new IllegalArgumentException("closedAt must be non-empty");
+        }
+        if (input.causalSeq() < 1) {
+            throw new IllegalArgumentException("causalSeq must be >= 1");
+        }
+    }
+
+    private static void validateOwnershipSigningInput(OwnershipSigningInput input) {
+        if (input.serverInstanceId() == null || input.serverInstanceId().isBlank()) {
+            throw new IllegalArgumentException("serverInstanceId must be non-empty");
+        }
+        if (input.canonicalWorldId() == null || input.canonicalWorldId().isBlank()) {
+            throw new IllegalArgumentException("canonicalWorldId must be non-empty");
+        }
+        if (input.sourceTaskId() == null || input.sourceTaskId().isBlank()) {
+            throw new IllegalArgumentException("sourceTaskId must be non-empty");
+        }
+        if (input.sourceOperationId() == null || input.sourceOperationId().isBlank()) {
+            throw new IllegalArgumentException("sourceOperationId must be non-empty");
+        }
+        if (input.originalBefore() == null || input.originalBefore().isBlank()) {
+            throw new IllegalArgumentException("originalBefore must be non-empty");
+        }
+        if (input.appliedAfter() == null || input.appliedAfter().isBlank()) {
+            throw new IllegalArgumentException("appliedAfter must be non-empty");
+        }
+        if (input.generationSeq() < 1) {
+            throw new IllegalArgumentException("generationSeq must be >= 1");
         }
     }
 
@@ -398,4 +565,25 @@ public final class EvidenceSigner {
             String startedAt,
             String observedAt,
             long causalSeq) {}
+
+    public record ClosureSigningInput(
+            String serverInstanceId,
+            String canonicalWorldId,
+            String operationId,
+            String outcome,
+            String closedAt,
+            long causalSeq,
+            String ownershipEvidence) {}
+
+    public record OwnershipSigningInput(
+            String serverInstanceId,
+            String canonicalWorldId,
+            String sourceTaskId,
+            String sourceOperationId,
+            int x,
+            int y,
+            int z,
+            String originalBefore,
+            String appliedAfter,
+            long generationSeq) {}
 }

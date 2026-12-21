@@ -21,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 import org.bukkit.World;
 import org.bukkit.event.EventHandler;
@@ -115,6 +116,7 @@ public final class ExclusiveEditingGuard implements Listener {
     private final CopyOnWriteArrayList<TaintRecord> taintHistory = new CopyOnWriteArrayList<>();
     private final AtomicLong blockedExternalEventsCount = new AtomicLong(0);
     private final AtomicLong blockedExternalPhysicsCount = new AtomicLong(0);
+    private volatile Consumer<TaintRecord> onTaintListener;
     private boolean bridgeWriteInProgress = false;
 
     public ExclusiveEditingGuard(
@@ -286,6 +288,10 @@ public final class ExclusiveEditingGuard implements Listener {
         }
     }
 
+    public void setOnTaintListener(Consumer<TaintRecord> listener) {
+        this.onTaintListener = listener;
+    }
+
     public void markTainted(String code, String detail) {
         TaintRecord record = new TaintRecord(
                 code, detail, Instant.now().truncatedTo(ChronoUnit.MILLIS).toString());
@@ -295,6 +301,15 @@ public final class ExclusiveEditingGuard implements Listener {
         if (transitioned) {
             logger.severe(
                     "[VoxelMindBridge] EXCLUSIVE_EDITING_BROKEN code=" + code + " detail=" + detail);
+            Consumer<TaintRecord> listener = this.onTaintListener;
+            if (listener != null) {
+                try {
+                    listener.accept(record);
+                } catch (Exception ex) {
+                    logger.severe(
+                            "[VoxelMindBridge] EXCLUSIVE_TAINT_LISTENER_FAILED reason=" + ex.getMessage());
+                }
+            }
         } else {
             logger.warning(
                     "[VoxelMindBridge] EXCLUSIVE_EDITING_ADDITIONAL_VIOLATION code=" + code

@@ -174,6 +174,52 @@ public final class BlockMutationValidator {
         return new BlockTargetSpec(after, Map.of());
     }
 
+    /**
+     * Validates M3 restricted RECOVERY policy: restores a previously placed allowed solid block
+     * ({@code minecraft:stone} or {@code minecraft:oak_planks}) strictly back to {@code minecraft:air}.
+     */
+    public static BlockTargetSpec validateRecoveryPolicy(
+            String before,
+            String after,
+            Map<String, String> blockStateProperties) {
+        validateBlockIdSyntax(before, "before");
+        validateBlockIdSyntax(after, "after");
+
+        if (blockStateProperties != null && !blockStateProperties.isEmpty()) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED",
+                    "BlockState properties are not supported in M3 RECOVERY");
+        }
+
+        if (before.equals(after)) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "INVALID_INPUT", "before and after BlockId must differ");
+        }
+
+        if (!AIR_BLOCK_ID.equals(after)) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "FORBIDDEN",
+                    "RECOVERY conditional write may ONLY restore to minecraft:air (got after=" + after + ")");
+        }
+
+        if (!ALLOWED_BUILD_WRITABLE_BLOCKS.contains(before)) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED",
+                    "RECOVERY before BlockId '" + before
+                            + "' is not in allowed placed block set " + ALLOWED_BUILD_WRITABLE_BLOCKS);
+        }
+
+        return new BlockTargetSpec(after, Map.of());
+    }
+
+    public static Material resolveRecoveryMaterial(String afterBlockId) {
+        if (!AIR_BLOCK_ID.equals(afterBlockId)) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "FORBIDDEN", "RECOVERY target material must be minecraft:air");
+        }
+        return Material.AIR;
+    }
+
     public static Material resolveBuildMaterial(String afterBlockId) {
         Material mat = BUILD_MATERIAL_BY_ID.get(afterBlockId);
         if (mat == null) {
