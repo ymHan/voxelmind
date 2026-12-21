@@ -18,14 +18,24 @@ coverage/
 *.log
 logs/
 
-# Minecraft
+# Minecraft & isolated local test server
+.local-mc-test/
 /data/
 /world/
 /world_nether/
 /world_the_end/
 /backups/
 *.jar
+!integrations/minecraft-paper-plugin/gradle/wrapper/gradle-wrapper.jar
 eula.txt
+server.properties
+bridge.token
+bridge.secret
+server-identity.json
+*.mca
+*.mcc
+integrations/minecraft-paper-plugin/.gradle/
+integrations/minecraft-paper-plugin/build/
 
 # Temporary
 tmp/

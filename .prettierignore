@@ -1,1 +1,4 @@
 pnpm-lock.yaml
+.local-mc-test/
+integrations/minecraft-paper-plugin/.gradle/
+integrations/minecraft-paper-plugin/build/

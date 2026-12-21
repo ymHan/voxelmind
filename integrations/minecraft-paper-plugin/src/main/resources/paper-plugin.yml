@@ -1,0 +1,7 @@
+name: VoxelMindBridge
+version: "${version}"
+main: dev.voxelmind.bridge.VoxelMindBridgePlugin
+description: Minimal bootstrap bridge plugin for VoxelMind M3 isolated Paper test environment.
+api-version: "1.21.11"
+authors:
+  - VoxelMind
