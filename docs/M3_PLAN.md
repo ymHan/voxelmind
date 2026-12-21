@@ -1,7 +1,7 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01단계 설계·계획 수립 완료 (제안 — 사용자 ADR 채택 후 02단계 착수)**
-- 작성일: 2026-12-21
+- 상태: **M3 01~02단계 완료 (`PASS`) · 03단계(통신·안전 경계 PoC) 진입 가능 (`GO`) — `ADR-0009~0011`은 03단계 PoC 통과 전까지 `제안` 상태 유지**
+- 작성일: 2026-12-21 / 갱신일: 2026-12-21
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
 - 관련 제안 ADR: [ADR-0009](adr/0009-minecraft-platform-and-adapter.md) (`Q-01`), [ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md) (`Q-03`), [ADR-0011](adr/0011-minecraft-bridge-protocol.md) (브리지 프로토콜·펜싱)
@@ -15,8 +15,8 @@
 
 ```mermaid
 flowchart LR
-  S01["01. 기술 조사·설계 (완료)"] --> S02["02. 격리 테스트 환경 구축"]
-  S02 --> S03["03. 통신·안전 경계 PoC (Go/No-Go)"]
+  S01["01. 기술 조사·설계 (완료)"] --> S02["02. 격리 테스트 환경 (완료)"]
+  S02 --> S03["03. 통신·안전 경계 PoC (다음)"]
   S03 --> S04["04. 실제 세계 식별·관찰"]
   S04 --> S05["05. 조건부 블록 변경"]
   S05 --> S06["06. 쓰기 종결·소유권 증거"]
@@ -69,6 +69,7 @@ flowchart LR
 - **완료 조건**: 고정된 Paper 버전/빌드 SHA-256 문서화, 헤드리스 기동·종료 재현 성공, 테스트 월드 `(0,0,0)~(4,3,4)` 영역이 전부 `minecraft:air`이고 `y=-1`이 고정 지반임을 확인.
 - **관련 AT/NFR**: `NFR-05` 환경 격리 기반, `SECURITY.md` §1·§4.
 - **다음 단계 진입 조건 (Go/No-Go)**: **GO** — Java 21 + Gradle Wrapper 빌드 성공 및 WSL2 `ext4`에서 Paper `nogui` 안정 기동·종료 확인. **NO-GO** — Paper `1.21.x` 다운로드·기동 불가 또는 라이선스 정책 충돌 시 Fabric 대안 재검토.
+- **완료 판정 (2026-12-21): `PASS` (03단계 진입 `GO`).** 상세 실증 결과는 [M3_ENVIRONMENT_VERIFICATION.md](M3_ENVIRONMENT_VERIFICATION.md) 및 [MINECRAFT_DEV_SETUP.md](MINECRAFT_DEV_SETUP.md)에 기록했다. Minecraft `1.21.11` / Paper Build `133` 공식 JAR SHA-256 검증, 사용자 직접 `eula=true` 동의, 독립 Gradle Wrapper `8.14.3` + Java 21 `VoxelMindBridge` 빌드·JUnit 5(6/6), 실제 Paper 서버 최초 기동·Superflat Creative 월드 생성·재기동·`VoxelMindBridge` Enable/Disable·`stop` 정상 종료·`127.0.0.1:25565` 격리·5종 장애 주입(EULA 미동의·포트 충돌·잘못된 설정·비인가 fixture `warn`/`fail`) 및 M2 385건 전체 회귀 통과를 확인했다.
 
 ---
 

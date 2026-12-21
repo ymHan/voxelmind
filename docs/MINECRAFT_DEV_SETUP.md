@@ -188,10 +188,12 @@ java -Xms512M -Xmx1G -jar paper-1.21.11-133.jar --nogui
 
 `.local-mc-test/server/logs/latest.log` 또는 콘솔에서 다음을 확인합니다:
 
-- `Done (...)! For help, type "help"` — Creative Superflat 테스트 월드(`world`) 생성 및 서버 준비 완료
-- `[VoxelMindBridge] STARTING name=VoxelMindBridge version=0.1.0 ... minecraftVersion=1.21.11 java=21...`
+- `Done (7.505s)! For help, type "help"` — Creative Superflat 테스트 월드(`world`) 생성 및 서버 준비 완료 (재기동 시 기존 월드 로드 약 `0.24s` / 전체 약 `7.2s`)
+- `[VoxelMindBridge] STARTING name=VoxelMindBridge version=0.1.0 server=Paper serverVersion=1.21.11-133-55000b1 (MC: 1.21.11) minecraftVersion=1.21.11 java=21.0.13.1+2-1-24.04.1-Ubuntu`
 - `[VoxelMindBridge] ENABLED name=VoxelMindBridge version=0.1.0 mode=bootstrap-only minecraftVersion=1.21.11 javaMajor=21 unexpectedPlugins=0 worldMutations=0 ipc=disabled`
-- 로컬 바인딩 확인(다른 터미널): `ss -tln | grep 25565` → `127.0.0.1:25565`만 수신 (`0.0.0.0` 또는 `:::` 미노출, `25575` RCON 미수신)
+- 읽기 전용 콘솔 `plugins` 명령 확인: `Server Plugins (1): Paper Plugins: - VoxelMindBridge`
+- 로컬 바인딩 확인(다른 터미널): `ss -tln | grep 25565` → `[::ffff:127.0.0.1]:25565` (또는 `127.0.0.1:25565`) 루프백만 수신 (`0.0.0.0` 또는 `:::` 미노출, `25575` RCON 미수신)
+- 참고: 오프라인 격리 환경에서는 Paper의 선택적 버전 조회(`PaperVersionFetcher`)나 `authlib` 공개키 조회가 실패 로그를 남길 수 있으며, `generator-settings={}` 기본 Superflat 생성 시 `No key layers in MapLike[{}]` 로그가 1회 출력되지만 `level.dat`에는 표준 Superflat(`minecraft:flat`, `bedrock`/`dirt`/`grass_block`)과 `GameType=1 (CREATIVE)`이 정상 생성됩니다.
 
 ### 7.3 서버 정상 종료 및 잔존 프로세스 확인
 

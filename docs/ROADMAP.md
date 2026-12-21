@@ -1,6 +1,6 @@
 # VoxelMind 개발 로드맵
 
-- 상태: M0·M1·M2 완료 확인 / M3 01단계(기술 조사·설계·구현 계획) 완료 · 실제 구현·실증 전 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-21
+- 상태: M0·M1·M2 완료 확인 / M3 01~02단계 완료 (`PASS`) · 03단계(통신·안전 경계 PoC) 대기 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-21
 - 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md), [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md)
 
 날짜나 진행률 대신 의존성과 완료 증거로 다음 단계 진입을 판단한다.
@@ -131,7 +131,10 @@
 - **M3 01/12 기술 조사·아키텍처 설계 및 구현 계획 완료 (2026-12-21, 조사·제안 완료 — 채택·실증·구현 전)**:
   - 상세 기술 조사·후보 비교(A~E)·계약 감사·통신/보안·적합성/성능 측정 계획은 [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), 12단계 구현 로드맵은 [M3 상세 계획](M3_PLAN.md)에 기록했다.
   - 권장안(`Paper 1.21.x + OpenJDK 21 + 전용 브리지 플러그인 + 로컬 UDS NDJSON + TypeScript @voxelmind/minecraft-adapter`, 메인 스레드 원자적 조건부 쓰기 + 격리 단독 편집 세계 이중 방어)은 [ADR-0009](adr/0009-minecraft-platform-and-adapter.md)(`Q-01`), [ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md)(`Q-03`), [ADR-0011](adr/0011-minecraft-bridge-protocol.md)에 **`제안` 상태**로 작성했다.
-  - **진행 구분**: `Q-01`·`Q-03`은 **조사·제안 완료 / 사용자 채택 대기 / 실제 서버 기술 실증(M3 02~03단계) 미실행** 상태이며, 서버 설치·플러그인·실제 어댑터 구현은 후속 단계로 남겨 둔다.
+  - **진행 구분**: `Q-01`·`Q-03`은 **조사·제안 완료 / 사용자 채택 대기 / 실제 서버 기술 실증(M3 03단계) 미실행** 상태이며, `ADR-0009~0011`은 03단계 PoC 완료 전까지 `제안` 상태를 유지한다.
+- **M3 02/12 격리된 Minecraft 테스트 환경 구축 완료 (2026-12-21, `PASS` — 03단계 `GO`)**:
+  - [MINECRAFT_DEV_SETUP.md](MINECRAFT_DEV_SETUP.md), [M3_ENVIRONMENT_VERIFICATION.md](M3_ENVIRONMENT_VERIFICATION.md), `integrations/minecraft-paper-plugin/`(독립 Gradle Wrapper `8.14.3` + OpenJDK 21 + 최소 `VoxelMindBridge` v0.1.0, JUnit 5 6/6) 구축을 완료했다.
+  - 사용자 승인과 직접 EULA 동의 하에 Minecraft `1.21.11` / Paper Build `133` 공식 JAR 무결성 검증, `.local-mc-test/` 로컬 루프백(`127.0.0.1:25565`) 격리 Creative Superflat 테스트 월드 생성·재기동, `VoxelMindBridge` 실제 Enable/Disable, `stop` 정상 종료, 5종 장애 주입 검증 및 기존 M2 385건 전체 회귀 통과를 확인했다(브리지 IPC·블록 변경은 미구현, 03단계 이후 범위).
 
 ### M4 — 실제 LLM 연동
 

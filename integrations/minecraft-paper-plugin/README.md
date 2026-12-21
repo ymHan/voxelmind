@@ -56,4 +56,4 @@ unexpectedPluginPolicy=warn
 - VoxelMind 루트 저장소의 `Apache-2.0` 라이선스는 임의로 변경하지 않았습니다.
 - 향후 배포 시 `integrations/minecraft-paper-plugin/` 독립 모듈은 **`GPL-3.0-only` 또는 `GPL-3.0-or-later`** 를 별도 명시하여 Paper API 라이선스와 정합성을 맞추고, TypeScript 어댑터(`packages/minecraft-adapter`) 및 핵심 엔진은 독립 로컬 IPC 경계 너머로 통신해 `Apache-2.0`을 유지하는 구성을 권장합니다(개발자 최종 확인 필요).
 
-상세한 로컬 Paper 테스트 서버 준비 및 EULA 직접 동의 절차는 [docs/MINECRAFT_DEV_SETUP.md](../../docs/MINECRAFT_DEV_SETUP.md)를 참고하세요.
+상세한 로컬 Paper 테스트 서버 준비 및 EULA 직접 동의 절차는 [docs/MINECRAFT_DEV_SETUP.md](../../docs/MINECRAFT_DEV_SETUP.md), 실제 Paper `1.21.11` Build `133` 서버 로딩·재시작·장애 주입 검증 결과(`M3 02/12 PASS`)는 [docs/M3_ENVIRONMENT_VERIFICATION.md](../../docs/M3_ENVIRONMENT_VERIFICATION.md)를 참고하세요.
