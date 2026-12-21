@@ -289,6 +289,19 @@ importers:
         specifier: workspace:*
         version: link:../test-support
 
+  packages/minecraft-adapter:
+    dependencies:
+      '@voxelmind/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      '@voxelmind/journal-store':
+        specifier: workspace:*
+        version: link:../journal-store
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../test-support
+
   packages/shared: {}
 
   packages/test-support:

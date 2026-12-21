@@ -1,6 +1,6 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~04단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 05단계(조건부 블록 변경) 진입 가능 (`GO`)**
+- 상태: **M3 01~07단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 08단계(작업 서비스·CLI 통합) 진입 가능 (`GO`)**
 - 작성일: 2026-12-21 / 갱신일: 2026-12-21
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
@@ -30,10 +30,10 @@ flowchart LR
   S01["01. 기술 조사·설계 (완료)"] --> S02["02. 격리 테스트 환경 (완료)"]
   S02 --> S03["03. 통신·안전 경계 PoC (완료)"]
   S03 --> S04["04. 실제 세계 식별·관찰 (완료)"]
-  S04 --> S05["05. 조건부 블록 변경 (다음)"]
-  S05 --> S06["06. 쓰기 종결·소유권 증거"]
-  S06 --> S07["07. Minecraft WorldPort 어댑터"]
-  S07 --> S08["08. 작업 서비스·CLI 통합"]
+  S04 --> S05["05. 조건부 블록 변경 (완료)"]
+  S05 --> S06["06. 쓰기 종결·소유권 증거 (완료)"]
+  S06 --> S07["07. Minecraft WorldPort 어댑터 (완료)"]
+  S07 --> S08["08. 작업 서비스·CLI 통합 (다음)"]
   S08 --> S09["09. 실제 기준 집 건축 (AT-01)"]
   S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10)"]
   S10 --> S11["11. 실제 성능 측정·지원 규모 확정"]
@@ -195,6 +195,7 @@ flowchart LR
 - **완료 조건**: 11개 워크스페이스 패키지 전체 `pnpm test` 통과 + 실제 Paper 서버 opt-in 적합성 스위트 100% 통과.
 - **관련 AT/NFR**: `FR-11`, `AT-07`, `NFR-04`, `ADR-0002`, `ADR-0011`.
 - **다음 단계 진입 조건**: 모의 브리지 및 실제 Paper 적합성 테스트 전원 PASS.
+- **완료 판정 (2026-12-21): `PASS` (08단계 진입 `GO`).** 상세 검증 증거·`WorldPort` 매핑·3단계 준비 플래그 분리·`WORLD_PORT_CONFORMANCE_CASES` 5/5 양측 결과·`SIGKILL` `FileJournal` 격리 해제·동일 `BlockId` 외부 편집 보호·성능 및 `256 KiB` 실측치는 [M3_MINECRAFT_ADAPTER_VERIFICATION.md](M3_MINECRAFT_ADAPTER_VERIFICATION.md)에 기록했다. 독립 제품 패키지 `packages/minecraft-adapter/`(`@voxelmind/minecraft-adapter`, 런타임 `dependencies`: `@voxelmind/shared` 단독, `@voxelmind/test-support` 제품 의존 0건)에 `MinecraftWorldAdapter implements WorldPort`·`createMinecraftObservationProvenanceVerifier`·`createMinecraftClosureProofVerifier`를 구현하고(`productWriteReady: false` 유지, M2 핵심 계약 무수정), Vitest 단위·적합성·장애 주입 4파일 19건 및 실제 격리 Paper `1.21.11` Build `133` 복제본(`.local-mc-test/adapter-07/`) 통합 테스트(`tests/minecraft-adapter.integration.mjs`)에서 `WORLD_PORT_CONFORMANCE_CASES` 5/5, 1/100/4,096셀 `mcobs-v2` 관찰(`196,097 B / 262,144 B`), 동기 `WriteDispatch`, `SIGKILL` → `UNKNOWN`(재발행 0회) → 토큰 회전 재접속 → `resolve()` `mccls-v2` → `FileJournal` 원자 격리 해제, 동일 `BlockId` 외부 편집 차단, 타 서버 재접속 `FORBIDDEN`, 비밀정보 노출 0건 및 Java 48건·04~06단계·루트 11개 패키지 무캐시 2회 연속 회귀 통과를 확인했다.
 
 ---
 
