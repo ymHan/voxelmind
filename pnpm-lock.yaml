@@ -220,6 +220,9 @@ importers:
       '@voxelmind/journal-store':
         specifier: workspace:*
         version: link:../../packages/journal-store
+      '@voxelmind/minecraft-adapter':
+        specifier: workspace:*
+        version: link:../../packages/minecraft-adapter
       '@voxelmind/shared':
         specifier: workspace:*
         version: link:../../packages/shared

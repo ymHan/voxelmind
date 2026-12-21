@@ -12,9 +12,9 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 
 쓰기 결과를 확인할 수 없으면 재전송을 금지하고, 서버 처리가 끝났다는 증거와 다시 관찰한 세계 상태를 저장할 때까지 해당 세계의 추가 변경을 차단하도록 설계했습니다. [실행 계약](docs/INTERFACES.md) · [보안 정책](docs/SECURITY.md)
 
-## 현재 구현 상태 (M0 · M1 · M2 완료 · M3 07/12 진행 중)
+## 현재 구현 상태 (M0 · M1 · M2 완료 · M3 08/12 진행 중)
 
-현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2(서버 없는 전체 흐름과 로컬 작업 서비스·영속 파일 저널·OS 배타 잠금·승인·순차 실행·단조 예산/취소·전체 목표 최종 평가·사후 대조·ADR-0008 격리 해제·제한된 역순 복구·실행형 CLI 및 경량 시뮬레이션 프로파일·전체 통합 검증 01~12단계)**까지 최종 **`PASS`**로 완료되었으며, **M3(실제 Minecraft Paper `1.21.11` 연동) 01~07/12단계**(`ADR-0009~0011` 채택, Paper `VoxelMindBridge` `mode=bridge-v1`, TypeScript `@voxelmind/minecraft-adapter` 실제 서버 적합성 검증)까지 **`PASS`**로 완료되었습니다(`productWriteReady: false`, CLI `--profile minecraft` 통합은 M3 08단계 예정). 실제 LLM API 연동(M4, `Q-02`), MCP 서버(M5)는 아직 진행 전입니다. 상세 검증 결과와 실제 CLI 데모 로그는 [M2 최종 검증 보고서](docs/M2_VERIFICATION.md), [M2 CLI 데모 기록](docs/M2_CLI_DEMO.md), [M3 Minecraft 어댑터 검증 보고서](docs/M3_MINECRAFT_ADAPTER_VERIFICATION.md), [CLI 실행 가이드](docs/CLI.md), [M1 검증 보고서](docs/M1_VERIFICATION.md)에서 확인할 수 있습니다.
+현재 **M0(개발 기준선)**, **M1(공통 계약과 순수 계획·검증 엔진)**, **M2(서버 없는 전체 흐름과 로컬 작업 서비스·영속 파일 저널·OS 배타 잠금·승인·순차 실행·단조 예산/취소·전체 목표 최종 평가·사후 대조·ADR-0008 격리 해제·제한된 역순 복구·실행형 CLI 및 경량 시뮬레이션 프로파일·전체 통합 검증 01~12단계)**까지 최종 **`PASS`**로 완료되었으며, **M3(실제 Minecraft Paper `1.21.11` 연동) 01~08/12단계**(`ADR-0009~0011` 채택, Paper `VoxelMindBridge` `mode=bridge-v1`, TypeScript `@voxelmind/minecraft-adapter`, `apps/cli` `--profile minecraft` 로컬 작업 서비스 통합)까지 **`PASS`**로 완료되었습니다(실제 기준 집 80블록 건축 `AT-01~03`은 M3 09단계 예정). 실제 LLM API 연동(M4, `Q-02`), MCP 서버(M5)는 아직 진행 전입니다. 상세 검증 결과와 실제 CLI 가이드는 [M2 최종 검증 보고서](docs/M2_VERIFICATION.md), [M3 CLI 통합 검증 보고서](docs/M3_CLI_INTEGRATION_VERIFICATION.md), [M3 Minecraft 어댑터 검증 보고서](docs/M3_MINECRAFT_ADAPTER_VERIFICATION.md), [CLI 실행 가이드](docs/CLI.md), [M1 검증 보고서](docs/M1_VERIFICATION.md)에서 확인할 수 있습니다.
 
 ### 구현된 패키지
 
@@ -30,7 +30,7 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 | `@voxelmind/world-lock`        | `packages/world-lock`        | Node-API v8 Linux 직접 `flock(2)` 커널 잠금 어댑터(`LinuxFlockWorldLockPort`, `acquireServiceEndpointLock`), `O_CLOEXEC`/`O_NOFOLLOW`                                                                                                                                                                                               |
 | `@voxelmind/agent-core`        | `packages/agent-core`        | 신뢰된 `WorldRegistry`, `AgentCoreService` 부트스트랩·`prepare`/`prepareRecovery`/`get`/`cancel`·신뢰 승인/만료·원자적 `execute`·`REVALIDATING`·`ExecutionRunner`(최종 평가·복구 포함)·`ReconciliationCoordinator`·단조 실행/사후 대조 예산·`WorldPolicyCoordinator`·`TaskAuditLogger`                                              |
 | `@voxelmind/minecraft-adapter` | `packages/minecraft-adapter` | 실제 Minecraft Paper `1.21.11` (`VoxelMindBridge` `mc-bridge-v1`) 로컬 UDS NDJSON `WorldPort` 어댑터(`MinecraftWorldAdapter`), 동기 `WriteDispatch` 경계, `mcobs-v2`/`mccls-v2` HMAC 검증기 팩토리 (`dependencies`: `@voxelmind/shared` 단독)                                                                                       |
-| `@voxelmind/cli`               | `apps/cli`                   | 실행형 CLI(`pnpm voxelmind`, `prepare`/`get`/`approve`/`execute`/`cancel`/`recover`/`reconcile`), 별도 로컬 작업 서비스(`service start\|status\|stop`), 경량 시뮬레이션 프로파일(`SimulationWorldAdapter`/`SimulationLlmAdapter`), `0700`/`0600` UDS NDJSON IPC 서버·클라이언트                                                     |
+| `@voxelmind/cli`               | `apps/cli`                   | 실행형 CLI(`pnpm voxelmind`, `prepare`/`get`/`approve`/`execute`/`cancel`/`recover`/`reconcile`), 별도 로컬 작업 서비스(`service start --profile simulation\|minecraft`), `0600` Minecraft 설정 로더 및 잠금-선행-핸드셰이크 조립, 경량 시뮬레이션 프로파일, `0700`/`0600` UDS NDJSON IPC 서버·클라이언트                           |
 
 ### 모의 환경 기준 집 검증 결과 (M2 완료 기준)
 
@@ -44,7 +44,7 @@ VoxelMind는 자연어로 받은 건축 요청을 블록 배치 계획으로 바
 | M0   | 완료                 | 워크스페이스와 빌드·타입 검사·테스트 기반을 정리합니다.                                                                                                                                                            |
 | M1   | 완료                 | 공통 계약, 모의 포트, 관찰·계획 컴파일·정책 검증 엔진과 기준 집 통합 검증을 완료합니다. ([검증 보고서](docs/M1_VERIFICATION.md))                                                                                   |
 | M2   | 완료                 | 모의 환경에서 로컬 작업 서비스(`agent-core`), 영속 파일 저널, OS 잠금, CLI로 미리보기·승인·실행·취소·복구·재시작 격리를 검증했습니다. ([최종 검증](docs/M2_VERIFICATION.md), [CLI 데모](docs/M2_CLI_DEMO.md))      |
-| M3   | 진행 중 (07/12 완료) | 격리된 Minecraft Creative 세계에서 고정 계획을 실행하고, 실제 블록 변경과 최종 세계 상태를 검증합니다([M3 계획](docs/M3_PLAN.md), [어댑터 검증](docs/M3_MINECRAFT_ADAPTER_VERIFICATION.md), `ADR-0009~0011` 채택). |
+| M3   | 진행 중 (08/12 완료) | 격리된 Minecraft Creative 세계에서 고정 계획을 실행하고, 실제 블록 변경과 최종 세계 상태를 검증합니다([M3 계획](docs/M3_PLAN.md), [CLI 통합 검증](docs/M3_CLI_INTEGRATION_VERIFICATION.md), `ADR-0009~0011` 채택). |
 | M4   | 예정                 | 실제 언어 모델을 연결하고 자연어 요청부터 결과 확인까지 검증합니다. 목표 충족 여부와 모델 사용량을 측정합니다.                                                                                                     |
 | M5   | 예정                 | CLI에서 검증한 로컬 작업 서비스에 MCP(Model Context Protocol)를 연결하고, 사용자 승인과 실행 흐름을 검증합니다.                                                                                                    |
 

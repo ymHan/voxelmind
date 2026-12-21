@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "bridgeSocketPath": "/path/to/.local-mc-test/cli-08/rt/bridge.sock",
+  "tokenFilePath": "/path/to/.local-mc-test/cli-08/rt/bridge.token",
+  "secretFilePath": "/path/to/.local-mc-test/cli-08/data/bridge.secret",
+  "expectedCanonicalWorldId": "mc-paper:00000000-0000-0000-0000-000000000000:11111111-1111-1111-1111-111111111111:minecraft:overworld",
+  "worldAliases": ["mc-test"],
+  "allowedRegion": {
+    "min": { "x": -32, "y": -64, "z": -32 },
+    "max": { "x": 32, "y": 319, "z": 32 }
+  },
+  "allowedBlocks": ["minecraft:stone", "minecraft:oak_planks"],
+  "callTimeoutMs": 10000,
+  "connectTimeoutMs": 5000,
+  "authorizedPlanId": "m3-local-authorized-plan",
+  "writeApprovalTokenFilePath": "/path/to/.local-mc-test/cli-08/cfg/write-approval.token"
+}

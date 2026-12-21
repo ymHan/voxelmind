@@ -397,4 +397,115 @@ describe("MinecraftWorldAdapter synchronous WriteDispatch, transport faults, fen
       adapter.close();
     }
   });
+
+  it("enforces requireDynamicExecutionContext=true and cliApprovalIntegrated readiness transitions", async () => {
+    let activeCtx:
+      | {
+          taskId: string;
+          executionId: string;
+          canonicalWorldId: string;
+          allowedOperationIds: ReadonlySet<string>;
+        }
+      | undefined;
+
+    const created = MinecraftWorldAdapter.create({
+      socketPath: server.socketPath,
+      tokenFilePath: server.tokenFilePath,
+      secretFilePath: server.secretFilePath,
+      expectedCanonicalWorldId: server.canonicalWorldId,
+      cliApprovalIntegrated: true,
+      writeScope: {
+        authorizedPlanId: server.authorizedPlanId,
+        writeApprovalToken: server.writeApprovalToken,
+        requireDynamicExecutionContext: true,
+        getExecutionContext: () => activeCtx,
+      },
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const adapter = created.value;
+
+    try {
+      // Disconnected -> productWriteReady=false
+      expect(adapter.getBridgeReadiness().productWriteReady).toBe(false);
+      expect((await adapter.connect()).ok).toBe(true);
+      expect(adapter.getBridgeReadiness().cliApprovalIntegrationReady).toBe(true);
+      expect(adapter.getBridgeReadiness().productWriteReady).toBe(true);
+
+      // No active execution context -> APPROVAL_REQUIRED, 0 frames transmitted
+      const noCtx = await adapter.apply(
+        server.canonicalWorldId,
+        {
+          operationId: "op-dyn-1",
+          position: { x: 6, y: 3, z: 6 },
+          before: AIR_BLOCK_ID,
+          after: "minecraft:stone",
+        },
+        allowDispatch,
+        new AbortController().signal,
+      );
+      expect(noCtx.ok).toBe(false);
+      if (!noCtx.ok) expect(noCtx.error.code).toBe("APPROVAL_REQUIRED");
+      expect(server.receivedApplyFrames).toBe(0);
+
+      // Operation not in allowedOperationIds -> APPROVAL_REQUIRED, 0 frames transmitted
+      activeCtx = {
+        taskId: "task-dyn-a",
+        executionId: "exec-dyn-a",
+        canonicalWorldId: server.canonicalWorldId,
+        allowedOperationIds: new Set(["op-dyn-allowed"]),
+      };
+      const notInPlan = await adapter.apply(
+        server.canonicalWorldId,
+        {
+          operationId: "op-dyn-other",
+          position: { x: 6, y: 3, z: 6 },
+          before: AIR_BLOCK_ID,
+          after: "minecraft:stone",
+        },
+        allowDispatch,
+        new AbortController().signal,
+      );
+      expect(notInPlan.ok).toBe(false);
+      if (!notInPlan.ok) expect(notInPlan.error.code).toBe("APPROVAL_REQUIRED");
+      expect(server.receivedApplyFrames).toBe(0);
+
+      // Matching approved operation -> APPLIED
+      const allowed = await adapter.apply(
+        server.canonicalWorldId,
+        {
+          operationId: "op-dyn-allowed",
+          position: { x: 6, y: 3, z: 6 },
+          before: AIR_BLOCK_ID,
+          after: "minecraft:stone",
+        },
+        allowDispatch,
+        new AbortController().signal,
+      );
+      expect(allowed.ok).toBe(true);
+      if (allowed.ok) expect(allowed.value.outcome).toBe("APPLIED");
+
+      // After clearing context -> rejected again
+      activeCtx = undefined;
+      const afterClear = await adapter.apply(
+        server.canonicalWorldId,
+        {
+          operationId: "op-dyn-after-clear",
+          position: { x: 7, y: 3, z: 6 },
+          before: AIR_BLOCK_ID,
+          after: "minecraft:stone",
+        },
+        allowDispatch,
+        new AbortController().signal,
+      );
+      expect(afterClear.ok).toBe(false);
+      if (!afterClear.ok) expect(afterClear.error.code).toBe("APPROVAL_REQUIRED");
+
+      // Closing drops productWriteReady immediately to false
+      adapter.close();
+      expect(adapter.getBridgeReadiness().productWriteReady).toBe(false);
+    } finally {
+      adapter.close();
+    }
+  });
 });

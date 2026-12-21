@@ -92,6 +92,9 @@ const UNSAFE_CTRL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009
 const SIM_OWNERSHIP_PATTERN = /\bsimown-v1-[A-Za-z0-9_-]+\b/g;
 const SIM_CLOSURE_PATTERN = /\bsimcls-v2-[A-Za-z0-9_-]+\b/g;
 const SIM_OBS_PATTERN = /\bsimobs-v2-[A-Za-z0-9_-]+\b/g;
+const MC_OWNERSHIP_PATTERN = /\bmcown-v2-[A-Za-z0-9_-]+\b/g;
+const MC_CLOSURE_PATTERN = /\bmccls-v2-[A-Za-z0-9_-]+\b/g;
+const MC_OBS_PATTERN = /\bmcobs-v2-[A-Za-z0-9_-]+\b/g;
 
 export function sanitizeTerminalText(
   text: string,
@@ -107,7 +110,10 @@ export function sanitizeTerminalText(
   let out = cleaned
     .replace(SIM_OWNERSHIP_PATTERN, "[REDACTED]")
     .replace(SIM_CLOSURE_PATTERN, "[REDACTED]")
-    .replace(SIM_OBS_PATTERN, "[REDACTED]");
+    .replace(SIM_OBS_PATTERN, "[REDACTED]")
+    .replace(MC_OWNERSHIP_PATTERN, "[REDACTED]")
+    .replace(MC_CLOSURE_PATTERN, "[REDACTED]")
+    .replace(MC_OBS_PATTERN, "[REDACTED]");
 
   if (options?.preserveApprovalId === true) {
     // Temporarily protect explicit approvalId output while redacting all other secrets

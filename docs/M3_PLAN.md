@@ -1,6 +1,6 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~07단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 08단계(작업 서비스·CLI 통합) 진입 가능 (`GO`)**
+- 상태: **M3 01~08단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 09단계(실제 기준 집 건축 `AT-01~03`) 진입 가능 (`GO`)**
 - 작성일: 2026-12-21 / 갱신일: 2026-12-21
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
@@ -33,8 +33,8 @@ flowchart LR
   S04 --> S05["05. 조건부 블록 변경 (완료)"]
   S05 --> S06["06. 쓰기 종결·소유권 증거 (완료)"]
   S06 --> S07["07. Minecraft WorldPort 어댑터 (완료)"]
-  S07 --> S08["08. 작업 서비스·CLI 통합 (다음)"]
-  S08 --> S09["09. 실제 기준 집 건축 (AT-01)"]
+  S07 --> S08["08. 작업 서비스·CLI 통합 (완료)"]
+  S08 --> S09["09. 실제 기준 집 건축 (AT-01) (다음)"]
   S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10)"]
   S10 --> S11["11. 실제 성능 측정·지원 규모 확정"]
   S11 --> S12["12. M3 전체 통합 검증 (PASS/GO)"]
@@ -218,6 +218,7 @@ flowchart LR
 - **완료 조건**: `pnpm voxelmind service start --profile minecraft` 정상 기동·`service status`·`service stop` 검증 완료.
 - **관련 AT/NFR**: `FR-01`, `FR-05`, `FR-12`, `NFR-05`, `NFR-07`, `ADR-0003`, `ADR-0007`.
 - **다음 단계 진입 조건**: CLI↔로컬 서비스↔Paper 브리지 핸드셰이크 및 설정 보안 테스트 전원 통과.
+- **완료 판정 (2026-12-21): `PASS` (09단계 진입 `GO`).** 상세 검증 증거·잠금-선행-핸드셰이크·동적 `ActiveExecutionScope`/`ActiveRecoveryVerificationScope`·`productWriteReady` 조건·3터미널 가이드는 [M3_CLI_INTEGRATION_VERIFICATION.md](M3_CLI_INTEGRATION_VERIFICATION.md)에 기록했다. `packages/shared`(선택 `profile`/`llmMode`/`minecraftBridge` IPC 상태), `packages/agent-core`(동적 실행·복구 검증 문맥 훅), `packages/minecraft-adapter`(`requireDynamicExecutionContext=true`·`cliApprovalIntegrated`), `apps/cli/src/minecraft/`(`0600` 설정 로더·`createMinecraftServiceHost`) 및 `--profile minecraft --config <path>` CLI 통합을 구현하고, 신규 Vitest 2파일+1건(7건) 및 실제 4프로세스 격리 Paper `1.21.11` Build `133` + CLI 통합(`tests/minecraft-cli-integration.integration.mjs`)에서 미기동 `WORLD_UNAVAILABLE`(시뮬레이션 대체 0), 중복 서비스 `BUSY`(브리지 핸드셰이크 0), 80블록 집 미리보기·취소(쓰기 0), 제한 2블록 승인·실행·중복 실행 멱등·복구·대조, 서비스/Paper 재시작·토큰 회전 재접속, 독립 `simulation` 회귀, 비밀정보 노출 0건 및 Java 48건·TS 11패키지 89파일 411건 무캐시 2회 연속 통과를 확인했다(80블록 기준 집 실제 건축은 M3 09단계 보존).
 
 ---
 

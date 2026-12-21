@@ -9,6 +9,7 @@ import {
   type JournalPort,
   type LlmPort,
   type ObservationProvenanceVerifier,
+  type PlanKind,
   type Policy,
   type QuarantinedWriteRef,
   type Result,
@@ -72,6 +73,35 @@ export type StorageEnvironmentValidator = (dataDir: string) => Result<true>;
 
 export type WorldPortResolver = (canonicalWorldId: string) => Result<WorldPort>;
 export type PolicyResolver = (canonicalWorldId: string) => Result<Policy>;
+
+/**
+ * Authoritative, journal-verified execution scope active strictly while ExecutionRunner is inside
+ * a durably committed EXECUTING phase (cleared unconditionally in finally).
+ */
+export type ActiveExecutionScope = Readonly<{
+  principalId: string;
+  taskId: string;
+  executionId: string;
+  canonicalWorldId: string;
+  planHash: string;
+  planKind: PlanKind;
+  policyVersion: string;
+  approvalId: string;
+  sourceTaskId?: string;
+  allowedOperationIds: ReadonlySet<string>;
+}>;
+
+/**
+ * Authoritative recovery verification scope active strictly while TaskPreparationCoordinator runs
+ * `planRecoveryFromSourceTask` (cleared unconditionally in finally) so WorldPort adapters can
+ * resolve exact `sourceTaskId` for every `sourceOperationId` even across service restarts.
+ */
+export type ActiveRecoveryVerificationScope = Readonly<{
+  recoveryTaskId: string;
+  sourceTaskId: string;
+  canonicalWorldId: string;
+  sourceOperationIds: ReadonlySet<string>;
+}>;
 
 export type AgentCoreServiceConfig = Readonly<{
   dataDir: string;
@@ -158,6 +188,14 @@ export type AgentCoreServiceConfig = Readonly<{
    * Optional NFR-07 structured task/execution audit sink (all secrets redacted before emission).
    */
   onAuditLog?: TaskAuditSink;
+  /**
+   * Optional lifecycle hook invoked when a verified EXECUTING scope begins or ends.
+   */
+  onExecutionScopeChanged?: (scope: ActiveExecutionScope | undefined) => void;
+  /**
+   * Optional lifecycle hook invoked when recovery ownership verification begins or ends.
+   */
+  onRecoveryVerificationScopeChanged?: (scope: ActiveRecoveryVerificationScope | undefined) => void;
   /**
    * Optional explicit secret literals (e.g. session tokens or runtime credentials) that MUST
    * always be masked as `[REDACTED]` in audit logs and sanitized error messages.

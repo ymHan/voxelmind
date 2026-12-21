@@ -47,7 +47,10 @@ import {
 } from "./clock.js";
 import { raceWithMonotonicCallTimeout } from "./deadline.js";
 import { type TaskAuditLogger } from "./observability.js";
-import { type ManagedWorldJournal } from "./service-bootstrap.js";
+import {
+  type ActiveRecoveryVerificationScope,
+  type ManagedWorldJournal,
+} from "./service-bootstrap.js";
 import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
 import { type WorldRegistry } from "./world-registry.js";
 
@@ -82,6 +85,7 @@ export interface PreparationHostContext {
     }>,
   ): Promise<void>;
   onTaskCancelling?(taskId: string): boolean;
+  onRecoveryVerificationScopeChanged?(scope: ActiveRecoveryVerificationScope | undefined): void;
 }
 
 interface KnownRegistrationEntry {
@@ -1798,26 +1802,47 @@ export class TaskPreparationCoordinator {
     }
 
     const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
-    const planResult = await planRecoveryFromSourceTask({
+    const sourceOperationIds = new Set<string>();
+    for (const ev of sourceEvents) {
+      if (ev.kind === "PLAN") {
+        for (const op of ev.payload.plan.operations) {
+          sourceOperationIds.add(op.operationId);
+        }
+      } else if (ev.kind === "WRITE_INTENT") {
+        sourceOperationIds.add(ev.payload.operationId);
+      }
+    }
+    this.host.onRecoveryVerificationScopeChanged?.({
       recoveryTaskId: taskId,
+      sourceTaskId: params.sourceTaskId,
       canonicalWorldId,
-      sourceEvents,
-      currentSnapshot: snapshot,
-      policy: envAfterObserve.value,
-      capabilities: worldPort.capabilities(),
-      worldPort,
-      signal,
-      runWorldCall: (invoke, label) =>
-        raceWithMonotonicCallTimeout({
-          parentSignal: signal,
-          timeoutMs: envAfterObserve.value.maxCallMs,
-          scheduler,
-          invoke,
-          timeoutMessage: `Recovery ${label} exceeded maxCallMs timeout`,
-          cancelledMessage: `Recovery preparation cancelled during ${label}`,
-          throwMessage: `WorldPort threw an unexpected error during ${label}`,
-        }),
+      sourceOperationIds,
     });
+    let planResult: Awaited<ReturnType<typeof planRecoveryFromSourceTask>>;
+    try {
+      planResult = await planRecoveryFromSourceTask({
+        recoveryTaskId: taskId,
+        canonicalWorldId,
+        sourceEvents,
+        currentSnapshot: snapshot,
+        policy: envAfterObserve.value,
+        capabilities: worldPort.capabilities(),
+        worldPort,
+        signal,
+        runWorldCall: (invoke, label) =>
+          raceWithMonotonicCallTimeout({
+            parentSignal: signal,
+            timeoutMs: envAfterObserve.value.maxCallMs,
+            scheduler,
+            invoke,
+            timeoutMessage: `Recovery ${label} exceeded maxCallMs timeout`,
+            cancelledMessage: `Recovery preparation cancelled during ${label}`,
+            throwMessage: `WorldPort threw an unexpected error during ${label}`,
+          }),
+      });
+    } finally {
+      this.host.onRecoveryVerificationScopeChanged?.(undefined);
+    }
 
     if (isCancelled()) {
       await this.finalizeCancellingToCancelled(journal, taskId);

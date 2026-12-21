@@ -235,4 +235,20 @@ rm -rf .local-mc-test/server/world
 
 1. `.local-mc-test/`는 저장소 루트 내부의 격리 경로이며 Windows `%APPDATA%\.minecraft\saves` 또는 Linux `~/.minecraft`를 절대 참조하지 않습니다.
 2. Windows 방화벽 변경, WSL 포트 포워딩, `0.0.0.0` 바인딩, RCON 활성화를 수행하지 않습니다.
-3. `.local-mc-test/`, `*.jar`(공식 `gradle-wrapper.jar` 예외), `eula.txt`, `server.properties`, `*.mca`, `bridge.token`, `bridge.secret`, `server-identity.json`은 모두 `.gitignore`로 차단됩니다.
+3. `.local-mc-test/`, `*.jar`(공식 `gradle-wrapper.jar` 예외), `eula.txt`, `server.properties`, `*.mca`, `bridge.token`, `bridge.secret`, `write-approval.token`, `server-identity.json`, `minecraft-config.local.json`, `*.mc-config.json`은 모두 `.gitignore`로 차단됩니다.
+
+---
+
+## 10. VoxelMind CLI (`--profile minecraft`) 연결 안내 (M3 08단계)
+
+격리된 Paper `1.21.11` Build `133` 서버를 `mode=bridge-v1`로 기동한 뒤, 비밀값이 없는 템플릿 [docs/examples/minecraft-config.example.json](examples/minecraft-config.example.json)을 `0700` 디렉터리에 복사해 `0600` 권한으로 설정하고 로컬 작업 서비스를 연결합니다.
+
+```bash
+pnpm voxelmind service start \
+  --profile minecraft \
+  --config <0600 설정파일 경로> \
+  --data-dir <로컬 저널 데이터 경로> \
+  --runtime-dir <로컬 IPC 런타임 경로>
+```
+
+상세 3터미널 절차 및 검증 결과는 [M3_CLI_INTEGRATION_VERIFICATION.md](M3_CLI_INTEGRATION_VERIFICATION.md)와 [CLI.md](CLI.md)를 참고하세요.

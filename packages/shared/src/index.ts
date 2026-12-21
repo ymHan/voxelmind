@@ -343,6 +343,8 @@ export {
 } from "./world-lock.js";
 
 export {
+  IPC_EXECUTION_PROFILES,
+  IPC_LLM_MODES,
   IPC_MAX_MESSAGE_BYTES,
   IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS,
   IPC_MAX_PLAN_TARGET_PAGE_ITEMS,
@@ -353,6 +355,7 @@ export {
   WORLD_RUNTIME_STATES,
   isIpcMethod,
   validateIpcAuthenticateResult,
+  validateIpcMinecraftBridgeStatus,
   validateIpcPingResult,
   validateIpcPlanPreviewDescriptor,
   validateIpcRequestEnvelope,
@@ -369,7 +372,10 @@ export {
   validateIpcWorldSummary,
   type IpcAuthenticatePayload,
   type IpcAuthenticateResult,
+  type IpcExecutionProfile,
+  type IpcLlmMode,
   type IpcMethod,
+  type IpcMinecraftBridgeStatus,
   type IpcPingResult,
   type IpcPlanPageSection,
   type IpcPlanPreviewDescriptor,

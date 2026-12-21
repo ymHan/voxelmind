@@ -2,8 +2,8 @@
 
 이 문서는 Linux/WSL 터미널에서 VoxelMind 로컬 작업 서비스와 CLI를 직접 실행해 **시뮬레이션 기준 집 건축·미리보기·명시적 승인·실행·취소·제한된 복구·사후 대조**를 수행하는 방법을 설명합니다.
 
-> **주의 (M2 완료 기준 — 로컬 시뮬레이션 프로파일)**
-> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**로 동작합니다. 실제 Minecraft 서버 연동(M3), 실제 LLM API 연동(M4), MCP 서버(M5)는 아직 연결되지 않았습니다.
+> **실행 프로파일 안내 (M3 08/12 기준)**
+> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**과 **실제 Minecraft Paper 브리지 프로파일(`--profile minecraft --config <0600 설정파일>`)**을 모두 지원합니다. 두 프로파일 모두 설계 모델은 로컬 모의 모델(`llmMode: "simulation"`)을 사용하며 실제 LLM API 연동(M4), MCP 서버(M5)는 후속 단계입니다. 실제 Minecraft 연동 상세 검증과 3터미널 가이드는 [M3 CLI 통합 검증 보고서](M3_CLI_INTEGRATION_VERIFICATION.md)를 참고하세요.
 
 ---
 
@@ -47,7 +47,17 @@ pnpm voxelmind service start --profile simulation \
   --runtime-dir /tmp/voxelmind-demo-rt
 ```
 
-> 동일한 `--runtime-dir` 또는 `--data-dir`에서 서비스를 중복 실행하면 `BUSY` (종료 코드 `5`)로 차단됩니다.
+실제 격리 Paper `1.21.11` (`VoxelMindBridge` `mode=bridge-v1`) 서버에 연결하려면 `0600` 설정 파일([예시 템플릿](examples/minecraft-config.example.json))을 준비한 뒤 `--profile minecraft`로 시작합니다(연결 실패 시 `simulation`으로 자동 대체하지 않습니다).
+
+```bash
+chmod 600 /path/to/minecraft-config.local.json
+pnpm voxelmind service start --profile minecraft \
+  --config /path/to/minecraft-config.local.json \
+  --data-dir .local-mc-test/cli-08/sdata \
+  --runtime-dir .local-mc-test/cli-08/srt
+```
+
+> 동일한 `--runtime-dir` 또는 `--data-dir`에서 서비스를 중복 실행하면 `BUSY` (종료 코드 `5`)로 차단됩니다. `--bridge-token`, `--bridge-secret`, `--write-approval-token`을 CLI 인자로 직접 전달하는 것은 `FORBIDDEN`으로 차단됩니다.
 
 ### 터미널 2 — 서비스 상태 확인
 

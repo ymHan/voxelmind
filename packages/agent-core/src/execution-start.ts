@@ -41,7 +41,7 @@ import {
   type ExecutionBudgetContext,
   type ValidatedExecutionHandoff,
 } from "./revalidation.js";
-import { type ManagedWorldJournal } from "./service-bootstrap.js";
+import { type ActiveExecutionScope, type ManagedWorldJournal } from "./service-bootstrap.js";
 import {
   buildTaskViewFromEvents,
   extractTaskSummaryFromEvents,
@@ -66,6 +66,7 @@ export interface ExecutionStartHostContext {
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
   readonly onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
+  readonly onExecutionScopeChanged?: (scope: ActiveExecutionScope | undefined) => void;
   isAcceptingWork(): boolean;
   locateTaskAcrossWorlds(taskId: string): Promise<
     Result<
@@ -126,6 +127,9 @@ export class ExecutionStartCoordinator {
       ...(host.onExecutionTrace !== undefined ? { onExecutionTrace: host.onExecutionTrace } : {}),
       ...(host.onEvaluationTrace !== undefined
         ? { onEvaluationTrace: host.onEvaluationTrace }
+        : {}),
+      ...(host.onExecutionScopeChanged !== undefined
+        ? { onExecutionScopeChanged: host.onExecutionScopeChanged }
         : {}),
       getActiveExecutionId: (taskId) => this.activeByTaskId.get(taskId)?.runtimeContext.executionId,
       isShuttingDown: () => this.shuttingDown || !this.host.isAcceptingWork(),

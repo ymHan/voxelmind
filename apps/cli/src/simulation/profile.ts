@@ -190,6 +190,12 @@ export function createSimulationServiceHost(
     observationProvenanceVerifier: simWorld.createObservationProvenanceVerifier(),
     enableSequentialExecution: true,
     enableFinalEvaluation: true,
+    enrichServiceStatus: (status) =>
+      ok({
+        ...status,
+        profile: "simulation",
+        llmMode: "simulation",
+      }),
     secretValuesToRedact: [confirmSecretHex],
     ...(input.installSignalHandlers !== undefined
       ? { installSignalHandlers: input.installSignalHandlers }

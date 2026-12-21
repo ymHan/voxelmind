@@ -103,11 +103,40 @@ export function formatServiceStatus(status: IpcServiceStatusResult): string {
   const lines: string[] = [
     "[VoxelMind 로컬 작업 서비스 상태]",
     `서비스 상태: ${status.state}`,
+    ...(status.profile !== undefined
+      ? [
+          `실행 프로파일: ${status.profile === "minecraft" ? "minecraft (실제 Minecraft Paper 서버)" : "simulation (로컬 결정론 시뮬레이션)"}`,
+        ]
+      : []),
+    ...(status.llmMode !== undefined
+      ? [`설계 모델: ${status.llmMode} (모의 설계 모델 — 외부 LLM 미연동)`]
+      : []),
     `인증 주체: ${sanitizeTerminalText(status.principalId)}`,
     `프로토콜 버전: v${status.protocolVersion}`,
     `시작 시각: ${status.startedAt}`,
-    `등록 세계 (${status.worlds.length}개):`,
   ];
+  if (status.minecraftBridge !== undefined) {
+    const b = status.minecraftBridge;
+    lines.push("--- Minecraft 브리지 상태 ---");
+    lines.push(`서버 연결: ${b.connected ? "연결됨 (CONNECTED)" : "연결 끊김 (DISCONNECTED)"}`);
+    lines.push(`브리지 모드: ${b.mode}`);
+    lines.push(`대상 세계 (canonicalWorldId): ${b.canonicalWorldId}`);
+    if (b.worldName !== undefined || b.dimensionKey !== undefined) {
+      lines.push(
+        `세계 정보: 이름=${sanitizeTerminalText(b.worldName ?? "미확인")} | 차원=${sanitizeTerminalText(b.dimensionKey ?? "미확인")}`,
+      );
+    }
+    lines.push(
+      `단독 편집 상태: ${b.exclusiveEditingStatus} | 원장 상태: ${b.ledgersHealthy ? "정상 (HEALTHY)" : "비정상 (UNHEALTHY)"}`,
+    );
+    lines.push(
+      `읽기 가능: ${b.readable ? "예" : "아니오"} | 제품 쓰기 준비(productWriteReady): ${b.productWriteReady ? "예 (개별 작업 승인 필수)" : "아니오"}`,
+    );
+    if (b.writeBlockReason !== undefined) {
+      lines.push(`쓰기 차단 사유: ${b.writeBlockReason}`);
+    }
+  }
+  lines.push(`등록 세계 (${status.worlds.length}개):`);
   for (const w of status.worlds) {
     lines.push(
       `  - ${w.canonicalWorldId} | 상태: ${w.state} | 게이트: ${GATE_LABELS[w.gate.status]} | 미완료: ${w.unfinishedTaskCount}건 | 격리 쓰기: ${w.quarantinedWriteCount}건 | commitSeq: ${w.commitSeq}`,
@@ -125,6 +154,7 @@ export function formatPrepareReceipt(params: {
   goal?: string;
   sourceTaskId?: string;
   simulationNotice?: boolean;
+  minecraftNotice?: boolean;
 }): string {
   const lines: string[] = [
     params.kind === "RECOVERY"
@@ -146,7 +176,11 @@ export function formatPrepareReceipt(params: {
   if (params.goal !== undefined) {
     lines.push(`목표: ${sanitizeTerminalText(params.goal)}`);
   }
-  if (params.simulationNotice === true) {
+  if (params.minecraftNotice === true) {
+    lines.push(
+      "참고: 실제 Minecraft 프로파일(minecraft)로 동작 중입니다(설계 모델: 모의 모델 / 명시적 승인 전 블록 변경 0회).",
+    );
+  } else if (params.simulationNotice === true) {
     lines.push(
       "참고: 로컬 결정론 시뮬레이션 프로파일로 동작 중입니다(실제 Minecraft/외부 LLM 미연동).",
     );
@@ -166,6 +200,10 @@ export function formatTaskView(view: TaskView): string {
   ];
 
   if (view.plan !== undefined) {
+    const isMinecraft = view.plan.worldId.startsWith("mc-paper:");
+    lines.push(
+      `실행 프로파일: ${isMinecraft ? "minecraft (실제 Minecraft Paper 서버 · 모의 설계 모델)" : "simulation (로컬 시뮬레이션)"}`,
+    );
     lines.push(`대상 세계: ${view.plan.worldId}`);
     if (view.plan.sourceTaskId !== undefined) {
       lines.push(`원본 작업 (sourceTaskId): ${view.plan.sourceTaskId}`);
@@ -174,8 +212,9 @@ export function formatTaskView(view: TaskView): string {
     lines.push(`정책 버전: ${view.plan.policyVersion}`);
     lines.push(`계획 해시 (planHash): ${view.plan.hash}`);
     const airCount = view.plan.target.filter((c) => c.block === AIR_BLOCK_ID).length;
+    const alreadyMatched = Math.max(0, view.plan.target.length - view.plan.operations.length);
     lines.push(
-      `목표 좌표 수: ${view.plan.target.length}셀 (명시 공기 ${airCount}셀) | 예정 변경 수: ${view.plan.operations.length}건`,
+      `목표 좌표 수: ${view.plan.target.length}셀 (명시 공기 ${airCount}셀, 이미 일치 ${alreadyMatched}셀) | 예정 변경 수: ${view.plan.operations.length}건`,
     );
     lines.push(`사용 블록: ${formatBlockSummaryLine(view.plan)}`);
   } else if (view.planHash !== undefined) {
@@ -266,9 +305,13 @@ export function formatTaskView(view: TaskView): string {
 export function formatApprovalPreview(preview: VerifiedPlanPreview, view: TaskView): string {
   const kind = preview.kind ?? "BUILD";
   const plan = view.plan;
+  const isMinecraft = preview.worldId.startsWith("mc-paper:");
+  const airCount = preview.target.filter((c) => c.block === AIR_BLOCK_ID).length;
+  const alreadyMatched = Math.max(0, preview.target.length - preview.changeCount);
   const lines: string[] = [
     "============================================================",
     `[승인 미리보기 — ${kind}]`,
+    `실행 프로파일: ${isMinecraft ? "minecraft (실제 Minecraft Paper 서버 · 모의 설계 모델)" : "simulation (로컬 시뮬레이션)"}`,
     `작업 ID: ${preview.taskId}`,
     `대상 세계: ${preview.worldId}`,
   ];
@@ -276,7 +319,9 @@ export function formatApprovalPreview(preview: VerifiedPlanPreview, view: TaskVi
     lines.push(`원본 작업 (sourceTaskId): ${preview.sourceTaskId}`);
   }
   lines.push(`변경 영역: ${formatRegion(preview.region)}`);
-  lines.push(`목표 좌표 수: ${preview.target.length}셀 | 예정 변경 수: ${preview.changeCount}건`);
+  lines.push(
+    `목표 좌표 수: ${preview.target.length}셀 (명시 공기 ${airCount}셀, 이미 일치 ${alreadyMatched}셀) | 예정 변경 수: ${preview.changeCount}건`,
+  );
   if (plan !== undefined) {
     lines.push(`사용 블록: ${formatBlockSummaryLine(plan)}`);
   }

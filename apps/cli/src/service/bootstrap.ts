@@ -3,6 +3,8 @@ import path from "node:path";
 import {
   AgentCoreService,
   WorldRegistry,
+  type ActiveExecutionScope,
+  type ActiveRecoveryVerificationScope,
   type EvaluationHandoffHook,
   type EvaluationTraceEvent,
   type ExecutionHandoffHook,
@@ -31,6 +33,7 @@ import {
   ok,
   type ClosureProofVerifier,
   type DomainError,
+  type IpcServiceStatusResult,
   type IpcTaskReconcileResult,
   type LlmPort,
   type ObservationProvenanceVerifier,
@@ -78,6 +81,20 @@ export type LocalTaskServiceOptions = Readonly<{
   onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
   onReconciliationTrace?: (event: ReconciliationTraceEvent) => void;
   onAuditLog?: TaskAuditSink;
+  onExecutionScopeChanged?: (scope: ActiveExecutionScope | undefined) => void;
+  onRecoveryVerificationScopeChanged?: (scope: ActiveRecoveryVerificationScope | undefined) => void;
+  /**
+   * Optional hook invoked strictly AFTER service.lock + AgentCoreService.start() (world locks +
+   * FileJournal + restart recovery) succeed and BEFORE session.token / UdsIpcServer open.
+   * Ensures external bridge handshakes NEVER run before exclusive OS locks are acquired.
+   */
+  onAfterCoreStarted?: () => Promise<Result<true>>;
+  /**
+   * Optional hook to enrich `service.status` with profile/bridge metadata.
+   */
+  enrichServiceStatus?: (
+    status: IpcServiceStatusResult,
+  ) => Promise<Result<IpcServiceStatusResult>> | Result<IpcServiceStatusResult>;
   secretValuesToRedact?: readonly string[];
   closureProofVerifier?: ClosureProofVerifier;
   observationProvenanceVerifier?: ObservationProvenanceVerifier;
@@ -309,6 +326,14 @@ export class LocalTaskServiceHost {
         ? { onReconciliationTrace: this.options.onReconciliationTrace }
         : {}),
       ...(this.options.onAuditLog !== undefined ? { onAuditLog: this.options.onAuditLog } : {}),
+      ...(this.options.onExecutionScopeChanged !== undefined
+        ? { onExecutionScopeChanged: this.options.onExecutionScopeChanged }
+        : {}),
+      ...(this.options.onRecoveryVerificationScopeChanged !== undefined
+        ? {
+            onRecoveryVerificationScopeChanged: this.options.onRecoveryVerificationScopeChanged,
+          }
+        : {}),
       secretValuesToRedact: secretsToRedact,
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       onOwnershipLost: (event) => {
@@ -330,6 +355,14 @@ export class LocalTaskServiceHost {
       return coreStartRes;
     }
 
+    if (this.options.onAfterCoreStarted !== undefined) {
+      const hookRes = await this.options.onAfterCoreStarted();
+      if (!hookRes.ok) {
+        await this.cleanupAfterStartFailure();
+        return hookRes;
+      }
+    }
+
     // Write pre-generated 32-byte CSPRNG session token atomically (0600) after core is READY
     const tokenWriteRes = writeSessionTokenFileAtomic(runtimePaths.tokenPath, rawToken);
     if (!tokenWriteRes.ok) {
@@ -343,7 +376,16 @@ export class LocalTaskServiceHost {
       tokenManager,
       handler: {
         principalId: this.principalId,
-        getServiceStatus: () => core.getServiceStatus(),
+        getServiceStatus: async () => {
+          const baseRes = await core.getServiceStatus();
+          if (!baseRes.ok) {
+            return baseRes;
+          }
+          if (this.options.enrichServiceStatus !== undefined) {
+            return await this.options.enrichServiceStatus(baseRes.value);
+          }
+          return baseRes;
+        },
         getWorldStatus: (worldId) => core.getWorldStatus(worldId),
         prepareTask: (request, requestId, signal) => core.prepare(request, requestId, signal),
         prepareRecoveryTask: (taskId, requestId, signal) =>

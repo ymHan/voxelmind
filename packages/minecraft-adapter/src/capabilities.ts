@@ -49,8 +49,8 @@ export type MinecraftBridgeReadiness = Readonly<{
   serverLedgersHealthy: boolean;
   adapterConformanceReady: true;
   adapterWriteScopeBound: boolean;
-  cliApprovalIntegrationReady: false;
-  productWriteReady: false;
+  cliApprovalIntegrationReady: boolean;
+  productWriteReady: boolean;
 }>;
 
 export function parseBridgeHandshakeValue(
@@ -217,6 +217,8 @@ export function deriveConservativeCapabilities(
 export function deriveBridgeReadiness(
   handshake: BridgeHandshakeInfo | undefined,
   hasWriteScope: boolean,
+  cliApprovalIntegrated = false,
+  isConnected = handshake !== undefined,
 ): MinecraftBridgeReadiness {
   const serverStage06Ready =
     handshake !== undefined &&
@@ -226,16 +228,28 @@ export function deriveBridgeReadiness(
     handshake.serverReadiness.stage06ClosureEvidenceReady &&
     handshake.serverReadiness.stage06OwnershipLedgerReady;
 
+  const serverExclusiveEditingIntact =
+    handshake !== undefined &&
+    handshake.serverCapabilities.exclusiveEditing &&
+    handshake.exclusiveEditingStatus === "INTACT";
+
+  const serverLedgersHealthy = handshake?.ledgersHealthy === true;
+  const cliApprovalIntegrationReady = cliApprovalIntegrated;
+  const productWriteReady =
+    isConnected &&
+    serverStage06Ready &&
+    serverExclusiveEditingIntact &&
+    serverLedgersHealthy &&
+    hasWriteScope &&
+    cliApprovalIntegrationReady;
+
   return {
     serverStage06Ready,
-    serverExclusiveEditingIntact:
-      handshake !== undefined &&
-      handshake.serverCapabilities.exclusiveEditing &&
-      handshake.exclusiveEditingStatus === "INTACT",
-    serverLedgersHealthy: handshake?.ledgersHealthy === true,
+    serverExclusiveEditingIntact,
+    serverLedgersHealthy,
     adapterConformanceReady: true,
     adapterWriteScopeBound: hasWriteScope,
-    cliApprovalIntegrationReady: false,
-    productWriteReady: false,
+    cliApprovalIntegrationReady,
+    productWriteReady,
   };
 }

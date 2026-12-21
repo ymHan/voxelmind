@@ -82,6 +82,7 @@ export class MinecraftWorldAdapter implements WorldPort {
   private readonly secretFilePath?: string;
   private readonly mountInfoPath?: string;
   private readonly writeScope?: MinecraftAdapterWriteScope;
+  private readonly cliApprovalIntegrated: boolean;
   private readonly resolveSourceTaskId?: (sourceOperationId: string) => string | undefined;
   private readonly fencePriorSessionsOnResolve: boolean;
   private readonly connection: BridgeUdsConnection;
@@ -108,6 +109,7 @@ export class MinecraftWorldAdapter implements WorldPort {
     if (validated.writeScope !== undefined) {
       this.writeScope = validated.writeScope;
     }
+    this.cliApprovalIntegrated = validated.cliApprovalIntegrated;
     if (validated.resolveSourceTaskId !== undefined) {
       this.resolveSourceTaskId = validated.resolveSourceTaskId;
     }
@@ -213,7 +215,12 @@ export class MinecraftWorldAdapter implements WorldPort {
   }
 
   public getBridgeReadiness(): MinecraftBridgeReadiness {
-    return deriveBridgeReadiness(this.connection.getHandshakeInfo(), this.writeScope !== undefined);
+    return deriveBridgeReadiness(
+      this.connection.getHandshakeInfo(),
+      this.writeScope !== undefined,
+      this.cliApprovalIntegrated,
+      this.connection.getState() === "CONNECTED",
+    );
   }
 
   public getObservationProvenanceVerifier(): ObservationProvenanceVerifier | undefined {
@@ -458,8 +465,41 @@ export class MinecraftWorldAdapter implements WorldPort {
 
     // 3. Resolve execution context & serialize frame completely BEFORE dispatch()
     const dynamicCtx = this.writeScope.getExecutionContext?.();
+    if (this.writeScope.requireDynamicExecutionContext === true) {
+      if (dynamicCtx === undefined) {
+        return errFrom(
+          "APPROVAL_REQUIRED",
+          "MinecraftWorldAdapter requires an active approved execution context before issuing writes",
+        );
+      }
+      if (
+        dynamicCtx.canonicalWorldId !== undefined &&
+        dynamicCtx.canonicalWorldId !== hs.canonicalWorldId
+      ) {
+        return errFrom(
+          "FORBIDDEN",
+          `Active execution context world "${dynamicCtx.canonicalWorldId}" does not match connected Minecraft world "${hs.canonicalWorldId}"`,
+        );
+      }
+      if (
+        dynamicCtx.allowedOperationIds !== undefined &&
+        !dynamicCtx.allowedOperationIds.has(validOp.operationId)
+      ) {
+        return errFrom(
+          "APPROVAL_REQUIRED",
+          `Operation "${validOp.operationId}" is not included in the active approved plan`,
+        );
+      }
+    }
+
     const taskId = dynamicCtx?.taskId ?? this.writeScope.defaultTaskId;
     const executionId = dynamicCtx?.executionId ?? this.writeScope.defaultExecutionId;
+    if (!isNonEmptyId(taskId) || !isNonEmptyId(executionId)) {
+      return errFrom(
+        "APPROVAL_REQUIRED",
+        "Missing dynamic taskId or executionId in active execution context",
+      );
+    }
     const authorizedPlanId = dynamicCtx?.authorizedPlanId ?? this.writeScope.authorizedPlanId;
     const writeApprovalToken = dynamicCtx?.writeApprovalToken ?? this.writeScope.writeApprovalToken;
 

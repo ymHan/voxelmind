@@ -141,12 +141,35 @@ export type IpcWorldSummary = Readonly<{
   commitSeq: number;
 }>;
 
+export const IPC_EXECUTION_PROFILES = ["simulation", "minecraft"] as const;
+export type IpcExecutionProfile = (typeof IPC_EXECUTION_PROFILES)[number];
+
+export const IPC_LLM_MODES = ["simulation"] as const;
+export type IpcLlmMode = (typeof IPC_LLM_MODES)[number];
+
+export type IpcMinecraftBridgeStatus = Readonly<{
+  connected: boolean;
+  mode: string;
+  serverInstanceId?: string;
+  canonicalWorldId: string;
+  worldName?: string;
+  dimensionKey?: string;
+  exclusiveEditingStatus: string;
+  ledgersHealthy: boolean;
+  readable: boolean;
+  productWriteReady: boolean;
+  writeBlockReason?: string;
+}>;
+
 export type IpcServiceStatusResult = Readonly<{
   state: ServiceLifecycleState;
   principalId: string;
   protocolVersion: IpcProtocolVersion;
   startedAt: string;
   worlds: readonly IpcWorldSummary[];
+  profile?: IpcExecutionProfile;
+  llmMode?: IpcLlmMode;
+  minecraftBridge?: IpcMinecraftBridgeStatus;
 }>;
 
 export type IpcWorldStatusPayload = Readonly<{
@@ -648,14 +671,90 @@ export function validateIpcPingResult(value: unknown): Result<IpcPingResult> {
   });
 }
 
+const IPC_PROFILE_SET: ReadonlySet<string> = new Set(IPC_EXECUTION_PROFILES);
+const IPC_LLM_MODE_SET: ReadonlySet<string> = new Set(IPC_LLM_MODES);
+
+export function validateIpcMinecraftBridgeStatus(value: unknown): Result<IpcMinecraftBridgeStatus> {
+  const objRes = validateObjectKeys(
+    value,
+    "minecraftBridge",
+    [
+      "connected",
+      "mode",
+      "canonicalWorldId",
+      "exclusiveEditingStatus",
+      "ledgersHealthy",
+      "readable",
+      "productWriteReady",
+    ],
+    ["serverInstanceId", "worldName", "dimensionKey", "writeBlockReason"],
+  );
+  if (!objRes.ok) {
+    return objRes;
+  }
+  const r = objRes.value;
+  if (typeof r["connected"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "minecraftBridge.connected must be a boolean");
+  }
+  if (!isNonEmptyString(r["mode"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.mode must be a non-empty string");
+  }
+  if (!isNonEmptyId(r["canonicalWorldId"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.canonicalWorldId must be a non-empty ID");
+  }
+  if (!isNonEmptyString(r["exclusiveEditingStatus"])) {
+    return errFrom(
+      "INVALID_INPUT",
+      "minecraftBridge.exclusiveEditingStatus must be a non-empty string",
+    );
+  }
+  if (typeof r["ledgersHealthy"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "minecraftBridge.ledgersHealthy must be a boolean");
+  }
+  if (typeof r["readable"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "minecraftBridge.readable must be a boolean");
+  }
+  if (typeof r["productWriteReady"] !== "boolean") {
+    return errFrom("INVALID_INPUT", "minecraftBridge.productWriteReady must be a boolean");
+  }
+  if (r["serverInstanceId"] !== undefined && !isNonEmptyId(r["serverInstanceId"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.serverInstanceId must be a non-empty ID");
+  }
+  if (r["worldName"] !== undefined && !isNonEmptyString(r["worldName"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.worldName must be a non-empty string");
+  }
+  if (r["dimensionKey"] !== undefined && !isNonEmptyString(r["dimensionKey"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.dimensionKey must be a non-empty string");
+  }
+  if (r["writeBlockReason"] !== undefined && !isNonEmptyString(r["writeBlockReason"])) {
+    return errFrom("INVALID_INPUT", "minecraftBridge.writeBlockReason must be a non-empty string");
+  }
+  return ok({
+    connected: r["connected"],
+    mode: r["mode"],
+    canonicalWorldId: r["canonicalWorldId"],
+    exclusiveEditingStatus: r["exclusiveEditingStatus"],
+    ledgersHealthy: r["ledgersHealthy"],
+    readable: r["readable"],
+    productWriteReady: r["productWriteReady"],
+    ...(typeof r["serverInstanceId"] === "string"
+      ? { serverInstanceId: r["serverInstanceId"] }
+      : {}),
+    ...(typeof r["worldName"] === "string" ? { worldName: r["worldName"] } : {}),
+    ...(typeof r["dimensionKey"] === "string" ? { dimensionKey: r["dimensionKey"] } : {}),
+    ...(typeof r["writeBlockReason"] === "string"
+      ? { writeBlockReason: r["writeBlockReason"] }
+      : {}),
+  });
+}
+
 export function validateIpcServiceStatusResult(value: unknown): Result<IpcServiceStatusResult> {
-  const objRes = validateObjectKeys(value, "serviceStatus", [
-    "state",
-    "principalId",
-    "protocolVersion",
-    "startedAt",
-    "worlds",
-  ]);
+  const objRes = validateObjectKeys(
+    value,
+    "serviceStatus",
+    ["state", "principalId", "protocolVersion", "startedAt", "worlds"],
+    ["profile", "llmMode", "minecraftBridge"],
+  );
   if (!objRes.ok) {
     return objRes;
   }
@@ -683,12 +782,37 @@ export function validateIpcServiceStatusResult(value: unknown): Result<IpcServic
     }
     worlds.push(wRes.value);
   }
+  let profile: IpcExecutionProfile | undefined;
+  if (r["profile"] !== undefined) {
+    if (typeof r["profile"] !== "string" || !IPC_PROFILE_SET.has(r["profile"])) {
+      return errFrom("INVALID_INPUT", "serviceStatus.profile is invalid");
+    }
+    profile = r["profile"] as IpcExecutionProfile;
+  }
+  let llmMode: IpcLlmMode | undefined;
+  if (r["llmMode"] !== undefined) {
+    if (typeof r["llmMode"] !== "string" || !IPC_LLM_MODE_SET.has(r["llmMode"])) {
+      return errFrom("INVALID_INPUT", "serviceStatus.llmMode is invalid");
+    }
+    llmMode = r["llmMode"] as IpcLlmMode;
+  }
+  let minecraftBridge: IpcMinecraftBridgeStatus | undefined;
+  if (r["minecraftBridge"] !== undefined) {
+    const bridgeRes = validateIpcMinecraftBridgeStatus(r["minecraftBridge"]);
+    if (!bridgeRes.ok) {
+      return bridgeRes;
+    }
+    minecraftBridge = bridgeRes.value;
+  }
   return ok({
     state: r["state"] as ServiceLifecycleState,
     principalId: r["principalId"],
     protocolVersion: IPC_PROTOCOL_VERSION,
     startedAt: r["startedAt"],
     worlds,
+    ...(profile !== undefined ? { profile } : {}),
+    ...(llmMode !== undefined ? { llmMode } : {}),
+    ...(minecraftBridge !== undefined ? { minecraftBridge } : {}),
   });
 }
 

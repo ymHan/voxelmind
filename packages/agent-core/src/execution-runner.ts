@@ -39,7 +39,7 @@ import {
 import { checkPlanAgainstCurrentPolicySync, createExecutionSyncGate } from "./execution-gate.js";
 import { type TaskAuditLogger } from "./observability.js";
 import { type ValidatedExecutionHandoff } from "./revalidation.js";
-import { type ManagedWorldJournal } from "./service-bootstrap.js";
+import { type ActiveExecutionScope, type ManagedWorldJournal } from "./service-bootstrap.js";
 import { buildTaskViewFromEvents, extractTaskSummaryFromEvents } from "./task-view.js";
 import { type WorldRegistry } from "./world-registry.js";
 
@@ -57,6 +57,7 @@ export interface ExecutionRunnerHost {
   readonly onExecutionReadyForEvaluation?: EvaluationHandoffHook;
   readonly onExecutionTrace?: (event: ExecutionTraceEvent) => void;
   readonly onEvaluationTrace?: (event: EvaluationTraceEvent) => void;
+  readonly onExecutionScopeChanged?: (scope: ActiveExecutionScope | undefined) => void;
   getActiveExecutionId(taskId: string): string | undefined;
   isShuttingDown(): boolean;
   getWorldPort(canonicalWorldId: string): Result<WorldPort>;
@@ -318,6 +319,21 @@ export class ExecutionRunner {
       };
 
       let execResult: SequentialExecutionResult;
+      const activeScope: ActiveExecutionScope = {
+        principalId,
+        taskId,
+        executionId,
+        canonicalWorldId,
+        planHash: immutablePlan.hash,
+        planKind: immutablePlan.kind,
+        policyVersion: immutablePlan.policyVersion,
+        approvalId: runtimeContext.approvalId,
+        ...(immutablePlan.sourceTaskId !== undefined
+          ? { sourceTaskId: immutablePlan.sourceTaskId }
+          : {}),
+        allowedOperationIds: new Set(immutablePlan.operations.map((op) => op.operationId)),
+      };
+
       if (immutablePlan.kind === "RECOVERY") {
         // Reconstruct RecoveryGuards strictly from durable source task journal (never from client input!)
         const guardsRes = await this.buildDurableRecoveryGuards({
@@ -354,48 +370,58 @@ export class ExecutionRunner {
           return err(safeGuardErr);
         }
 
-        execResult = await executeSequentialRecoveryPlan({
-          taskId,
-          executionId,
-          canonicalWorldId,
-          plan: immutablePlan,
-          recoveryGuardsByOperationId: guardsRes.value,
-          initialRevision: executingRevision,
-          worldPort,
-          journal,
-          syncGate,
-          budget: runtimeContext.budget,
-          scheduler: {
-            setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
-          },
-          signal: runtimeContext.abortController.signal,
-          nowIso: () => this.host.clock.nowIso(),
-          onActiveIntentChanged: (permit) => {
-            runtimeContext.activePermit = permit;
-          },
-          onTrace: commonTrace,
-        });
+        this.host.onExecutionScopeChanged?.(activeScope);
+        try {
+          execResult = await executeSequentialRecoveryPlan({
+            taskId,
+            executionId,
+            canonicalWorldId,
+            plan: immutablePlan,
+            recoveryGuardsByOperationId: guardsRes.value,
+            initialRevision: executingRevision,
+            worldPort,
+            journal,
+            syncGate,
+            budget: runtimeContext.budget,
+            scheduler: {
+              setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+            },
+            signal: runtimeContext.abortController.signal,
+            nowIso: () => this.host.clock.nowIso(),
+            onActiveIntentChanged: (permit) => {
+              runtimeContext.activePermit = permit;
+            },
+            onTrace: commonTrace,
+          });
+        } finally {
+          this.host.onExecutionScopeChanged?.(undefined);
+        }
       } else {
-        execResult = await executeSequentialBuildPlan({
-          taskId,
-          executionId,
-          canonicalWorldId,
-          plan: immutablePlan,
-          initialRevision: executingRevision,
-          worldPort,
-          journal,
-          syncGate,
-          budget: runtimeContext.budget,
-          scheduler: {
-            setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
-          },
-          signal: runtimeContext.abortController.signal,
-          nowIso: () => this.host.clock.nowIso(),
-          onActiveIntentChanged: (permit) => {
-            runtimeContext.activePermit = permit;
-          },
-          onTrace: commonTrace,
-        });
+        this.host.onExecutionScopeChanged?.(activeScope);
+        try {
+          execResult = await executeSequentialBuildPlan({
+            taskId,
+            executionId,
+            canonicalWorldId,
+            plan: immutablePlan,
+            initialRevision: executingRevision,
+            worldPort,
+            journal,
+            syncGate,
+            budget: runtimeContext.budget,
+            scheduler: {
+              setTimeout: (callback, delayMs) => this.host.scheduler.schedule(delayMs, callback),
+            },
+            signal: runtimeContext.abortController.signal,
+            nowIso: () => this.host.clock.nowIso(),
+            onActiveIntentChanged: (permit) => {
+              runtimeContext.activePermit = permit;
+            },
+            onTrace: commonTrace,
+          });
+        } finally {
+          this.host.onExecutionScopeChanged?.(undefined);
+        }
       }
 
       // 5. Handle READY_FOR_EVALUATION -> commit EXECUTING -> EVALUATING (NEVER COMPLETED!)

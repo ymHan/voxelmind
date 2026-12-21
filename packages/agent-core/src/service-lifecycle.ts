@@ -177,6 +177,9 @@ export class AgentCoreService implements TaskService {
         this.expiration.cancelTaskTimer(taskId);
         return this.executionStart.abortActiveExecution(taskId);
       },
+      ...(this.config.onRecoveryVerificationScopeChanged !== undefined
+        ? { onRecoveryVerificationScopeChanged: this.config.onRecoveryVerificationScopeChanged }
+        : {}),
     });
 
     this.approval = new ApprovalCoordinator({
@@ -217,6 +220,9 @@ export class AgentCoreService implements TaskService {
         : {}),
       ...(this.config.onEvaluationTrace !== undefined
         ? { onEvaluationTrace: this.config.onEvaluationTrace }
+        : {}),
+      ...(this.config.onExecutionScopeChanged !== undefined
+        ? { onExecutionScopeChanged: this.config.onExecutionScopeChanged }
         : {}),
       isAcceptingWork: () => this.state === "READY" || this.state === "DEGRADED_READ_ONLY",
       locateTaskAcrossWorlds: (taskId) => this.preparation.locateTaskAcrossWorlds(taskId),

@@ -95,4 +95,17 @@ export {
   summarizeBlockCounts,
 } from "./formatters/text.js";
 
+export {
+  MINECRAFT_CLI_CONFIG_VERSION,
+  createMinecraftPolicyFromConfig,
+  createMinecraftServiceHost,
+  loadMinecraftCliConfig,
+  readSecureTokenFile0600,
+  validateSecureSensitiveFile0600,
+  type CreateMinecraftServiceHostInput,
+  type LoadMinecraftCliConfigOptions,
+  type MinecraftCliConfig,
+  type MinecraftServiceBundle,
+} from "./minecraft/index.js";
+
 export { CLI_VERSION, createNodeCliIo, parseRegionSpec, runCli, type CliIo } from "./cli-runner.js";

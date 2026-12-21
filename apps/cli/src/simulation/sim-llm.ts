@@ -30,6 +30,40 @@ const HOUSE_GOAL_PATTERNS: readonly RegExp[] = [
   /(?:집|주택|오두막|건축|지붕|바닥|벽)/,
 ];
 
+const MARKER_GOAL_PATTERNS: readonly RegExp[] = [
+  /\b(?:marker|plinth|sample\s+blocks?|test\s+blocks?)\b/i,
+  /(?:표식|표지\s*블록|시험\s*블록|소형\s*블록)/,
+];
+
+export function buildSimulationSmallMarkerDesign(params: {
+  region: Design["region"];
+  primaryBlock: BlockId;
+  secondaryBlock: BlockId;
+}): Design {
+  const { region, primaryBlock, secondaryBlock } = params;
+  const cells: Cell[] = [];
+  let idx = 0;
+  for (let y = region.min.y; y <= region.max.y; y += 1) {
+    for (let x = region.min.x; x <= region.max.x; x += 1) {
+      for (let z = region.min.z; z <= region.max.z; z += 1) {
+        cells.push({
+          position: { x, y, z },
+          block: idx % 2 === 0 ? primaryBlock : secondaryBlock,
+        });
+        idx += 1;
+      }
+    }
+  }
+  return {
+    schemaVersion: DESIGN_SCHEMA_VERSION,
+    region: {
+      min: { ...region.min },
+      max: { ...region.max },
+    },
+    target: sortCellsCanonical(cells),
+  };
+}
+
 /**
  * Generates the canonical deterministic 5x4x5 small house design anchored at `origin`:
  * - 25 floor cells: `floorBlock` (default `minecraft:stone`) at y = 0
@@ -138,15 +172,42 @@ export class SimulationLlmAdapter implements LlmPort {
       }
     }
 
+    const isMarkerGoal = MARKER_GOAL_PATTERNS.some((pat) => pat.test(goal));
     const isHouseGoal = HOUSE_GOAL_PATTERNS.some((pat) => pat.test(goal));
-    if (!isHouseGoal) {
+    if (!isHouseGoal && !isMarkerGoal) {
       return errFrom(
         "NEEDS_INPUT",
-        "Local simulation model currently supports deterministic 5x4x5 small house goals (e.g., '작은 집을 지어줘' / 'build a small house'); external LLM is not connected in M2",
+        "Local simulation model currently supports deterministic 5x4x5 small house or 1..4-block marker goals (e.g., '작은 집을 지어줘' / '돌 표식 블록'); external LLM is not connected in M3",
       );
     }
 
     const size = getRegionSize(input.worldState.region);
+    if (isMarkerGoal && !isHouseGoal) {
+      const volume = size.x * size.y * size.z;
+      if (volume < 1 || volume > 4) {
+        return errFrom(
+          "NEEDS_INPUT",
+          `Small marker goal requires a bounded 1..4 cell region (requested volume=${volume})`,
+        );
+      }
+      const allowed = new Set<BlockId>(input.allowedBlocks);
+      const primaryBlock: BlockId | undefined = allowed.has("minecraft:stone")
+        ? "minecraft:stone"
+        : input.allowedBlocks[0];
+      const secondaryBlock: BlockId | undefined = allowed.has("minecraft:oak_planks")
+        ? "minecraft:oak_planks"
+        : primaryBlock;
+      if (primaryBlock === undefined || secondaryBlock === undefined) {
+        return errFrom("UNSUPPORTED", "No allowed non-air solid blocks available for design");
+      }
+      const design = buildSimulationSmallMarkerDesign({
+        region: input.worldState.region,
+        primaryBlock,
+        secondaryBlock,
+      });
+      return ok({ design, usage: estimatedUsage });
+    }
+
     if (size.x < HOUSE_WIDTH || size.y < HOUSE_HEIGHT || size.z < HOUSE_DEPTH) {
       return errFrom(
         "NEEDS_INPUT",

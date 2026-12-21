@@ -28,6 +28,11 @@ export type BridgeFilesystemInfo = Readonly<{
 export type MinecraftWriteExecutionContext = Readonly<{
   taskId: string;
   executionId: string;
+  canonicalWorldId?: string;
+  planHash?: string;
+  approvalId?: string;
+  policyVersion?: string;
+  allowedOperationIds?: ReadonlySet<string>;
   authorizedPlanId?: string;
   writeApprovalToken?: string;
 }>;
@@ -36,12 +41,17 @@ export type MinecraftWriteExecutionContext = Readonly<{
  * Trusted local-service write scope supplied externally by the approved task runner or
  * isolated test harness. The adapter NEVER approves plans on its own; without this scope
  * it remains strictly read-only and rejects `apply()` before dispatch.
+ *
+ * In production CLI/TaskService mode (`requireDynamicExecutionContext: true`), `apply()`
+ * fails closed with `APPROVAL_REQUIRED` (0 bytes transmitted) whenever no active approved
+ * execution context is bound or when an operationId is not in `allowedOperationIds`.
  */
 export type MinecraftAdapterWriteScope = Readonly<{
   authorizedPlanId: string;
   writeApprovalToken: string;
-  defaultTaskId: string;
-  defaultExecutionId: string;
+  defaultTaskId?: string;
+  defaultExecutionId?: string;
+  requireDynamicExecutionContext?: boolean;
   getExecutionContext?: () => MinecraftWriteExecutionContext | undefined;
 }>;
 
@@ -84,6 +94,13 @@ export type MinecraftWorldAdapterOptions = Readonly<{
    * Optional trusted write scope (omitted by default -> strictly read-only adapter).
    */
   writeScope?: MinecraftAdapterWriteScope;
+  /**
+   * Set to `true` ONLY when assembled inside the production CLI + LocalTaskServiceHost
+   * approval boundary (`AgentCoreService` + `UserConfirmationVerifier` + `FileJournal` +
+   * `LinuxFlockWorldLockPort` + `requireDynamicExecutionContext: true`).
+   * Defaults to `false` so standalone adapter instances report `productWriteReady: false`.
+   */
+  cliApprovalIntegrated?: boolean;
   /**
    * Optional resolver mapping a sourceOperationId to its authoritative sourceTaskId
    * when `WorldPort.verifyOwnership` is called through the standard 4-arg port method.
@@ -345,6 +362,7 @@ export function validateAdapterOptions(options: MinecraftWorldAdapterOptions): R
     connectTimeoutMs: number;
     maxInFlightRequests: number;
     writeScope?: MinecraftAdapterWriteScope;
+    cliApprovalIntegrated: boolean;
     resolveSourceTaskId?: (sourceOperationId: string) => string | undefined;
     fencePriorSessionsOnResolve: boolean;
     mountInfoPath?: string;
@@ -425,17 +443,37 @@ export function validateAdapterOptions(options: MinecraftWorldAdapterOptions): R
 
   if (options.writeScope !== undefined) {
     const ws = options.writeScope;
-    if (
-      !isNonEmptyId(ws.authorizedPlanId) ||
-      !isNonEmptyId(ws.writeApprovalToken) ||
-      !isNonEmptyId(ws.defaultTaskId) ||
-      !isNonEmptyId(ws.defaultExecutionId)
-    ) {
+    if (!isNonEmptyId(ws.authorizedPlanId) || !isNonEmptyId(ws.writeApprovalToken)) {
       return errFrom(
         "INVALID_INPUT",
-        "writeScope fields (authorizedPlanId, writeApprovalToken, defaultTaskId, defaultExecutionId) must be non-empty IDs",
+        "writeScope fields (authorizedPlanId, writeApprovalToken) must be non-empty IDs",
       );
     }
+    if (ws.requireDynamicExecutionContext === true) {
+      if (typeof ws.getExecutionContext !== "function") {
+        return errFrom(
+          "INVALID_INPUT",
+          "writeScope with requireDynamicExecutionContext=true requires getExecutionContext()",
+        );
+      }
+    } else if (!isNonEmptyId(ws.defaultTaskId) || !isNonEmptyId(ws.defaultExecutionId)) {
+      return errFrom(
+        "INVALID_INPUT",
+        "writeScope fields (defaultTaskId, defaultExecutionId) must be non-empty IDs when requireDynamicExecutionContext is not enabled",
+      );
+    }
+  }
+
+  const cliApprovalIntegrated = options.cliApprovalIntegrated === true;
+  if (
+    cliApprovalIntegrated &&
+    options.writeScope !== undefined &&
+    options.writeScope.requireDynamicExecutionContext !== true
+  ) {
+    return errFrom(
+      "INVALID_INPUT",
+      "cliApprovalIntegrated=true with writeScope requires requireDynamicExecutionContext=true",
+    );
   }
 
   return ok({
@@ -452,6 +490,7 @@ export function validateAdapterOptions(options: MinecraftWorldAdapterOptions): R
     connectTimeoutMs,
     maxInFlightRequests,
     ...(options.writeScope !== undefined ? { writeScope: options.writeScope } : {}),
+    cliApprovalIntegrated,
     ...(options.resolveSourceTaskId !== undefined
       ? { resolveSourceTaskId: options.resolveSourceTaskId }
       : {}),

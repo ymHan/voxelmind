@@ -29,6 +29,7 @@ import {
   formatServiceStatus,
   formatTaskView,
 } from "./formatters/text.js";
+import { createMinecraftServiceHost } from "./minecraft/profile.js";
 import { resolveRuntimeDir } from "./service/runtime-paths.js";
 import {
   DEFAULT_SIMULATION_REGION,
@@ -92,6 +93,9 @@ const FORBIDDEN_PRIVILEGED_FLAGS = new Set([
   "--max-changes",
   "--allowed-blocks",
   "--policy-version",
+  "--bridge-token",
+  "--bridge-secret",
+  "--write-approval-token",
 ]);
 
 interface ParsedArgs {
@@ -101,6 +105,7 @@ interface ParsedArgs {
 
 const VALUE_FLAGS = new Set([
   "--profile",
+  "--config",
   "--data-dir",
   "--runtime-dir",
   "--world-id",
@@ -258,13 +263,14 @@ function resolveClientRuntimeDir(
 
 function getMainHelpText(): string {
   return [
-    `VoxelMind CLI v${CLI_VERSION} (로컬 시뮬레이션 프로파일 — 실제 Minecraft/외부 LLM 미연동)`,
+    `VoxelMind CLI v${CLI_VERSION} (로컬 시뮬레이션 및 실제 Minecraft Paper 프로파일 — 설계 모델: 모의 모델)`,
     "",
     "사용법:",
     "  voxelmind <명령> [옵션]",
     "",
     "서비스 명령:",
     "  service start [--profile simulation] [--data-dir <경로>] [--runtime-dir <경로>] [--world-id <ID>]",
+    "  service start --profile minecraft --config <설정파일> [--data-dir <경로>] [--runtime-dir <경로>]",
     "  service status [--runtime-dir <경로>] [--json]",
     "  service stop [--runtime-dir <경로>] [--json]",
     "",
@@ -290,8 +296,10 @@ function getCommandHelpText(command: string): string {
     case "service":
       return [
         "사용법: voxelmind service <start|status|stop> [옵션]",
-        "  start   포그라운드 로컬 작업 서비스 시작 (--profile simulation, --data-dir, --runtime-dir, --world-id)",
-        "  status  실행 중인 로컬 서비스 및 세계 상태 조회",
+        "  start   포그라운드 로컬 작업 서비스 시작",
+        "          --profile simulation [--data-dir <경로>] [--runtime-dir <경로>] [--world-id <ID>]",
+        "          --profile minecraft --config <0600 설정파일> [--data-dir <경로>] [--runtime-dir <경로>]",
+        "  status  실행 중인 로컬 서비스·프로파일·Minecraft 브리지 및 세계 상태 조회",
         "  stop    실행 중인 로컬 서비스 정상 종료",
       ].join("\n");
     case "prepare":
@@ -429,23 +437,138 @@ export async function runCli(
 
     if (sub === "start") {
       const profile = getStringFlag(flags, "--profile") ?? "simulation";
-      if (profile !== "simulation") {
+      const configPath = getStringFlag(flags, "--config");
+      const explicitDataDir = getStringFlag(flags, "--data-dir");
+      const explicitRuntimeDir = getStringFlag(flags, "--runtime-dir");
+
+      if (profile !== "simulation" && profile !== "minecraft") {
         return emitError(
           io,
           errFrom(
             "UNSUPPORTED",
-            `Unsupported profile "${sanitizeTerminalText(profile)}": only "--profile simulation" is supported in M2 (real Minecraft/LLM are M3/M4)`,
+            `Unsupported profile "${sanitizeTerminalText(profile)}": expected "simulation" or "minecraft"`,
           ).error,
           jsonMode,
         );
       }
-      const dataDir = resolveDefaultDataDir(getStringFlag(flags, "--data-dir"), io.env);
-      const worldId = getStringFlag(flags, "--world-id", "--world") ?? DEFAULT_SIMULATION_WORLD_ID;
 
       let resolveStopped!: () => void;
       const stoppedPromise = new Promise<void>((resolve) => {
         resolveStopped = resolve;
       });
+
+      if (profile === "minecraft") {
+        if (configPath === undefined || configPath.trim().length === 0) {
+          return emitError(
+            io,
+            errFrom(
+              "INVALID_INPUT",
+              'Option "--config <CONFIG_PATH>" (mode 0600) is required for "--profile minecraft"',
+            ).error,
+            jsonMode,
+          );
+        }
+        if (getStringFlag(flags, "--world-id", "--world") !== undefined) {
+          return emitError(
+            io,
+            errFrom(
+              "INVALID_INPUT",
+              'Option "--world-id" cannot be combined with "--profile minecraft"; set expectedCanonicalWorldId in the 0600 config file',
+            ).error,
+            jsonMode,
+          );
+        }
+
+        const bundleRes = createMinecraftServiceHost({
+          configPath: configPath.trim(),
+          ...(explicitDataDir !== undefined ? { dataDir: explicitDataDir } : {}),
+          ...(explicitRuntimeDir !== undefined
+            ? { runtimeDir: explicitRuntimeDir }
+            : io.env["VOXELMIND_RUNTIME_DIR"] !== undefined
+              ? { runtimeDir }
+              : {}),
+          installSignalHandlers: false,
+          onStopRequested: () => resolveStopped(),
+        });
+        if (!bundleRes.ok) {
+          return emitError(io, bundleRes.error, jsonMode);
+        }
+        const bundle = bundleRes.value;
+
+        const startRes = await bundle.host.start();
+        if (!startRes.ok) {
+          return emitError(io, startRes.error, jsonMode);
+        }
+
+        const hs = bundle.adapter.getHandshakeInfo();
+        const readiness = bundle.adapter.getBridgeReadiness();
+
+        if (jsonMode) {
+          io.stdout(
+            JSON.stringify({
+              ok: true,
+              event: "SERVICE_STARTED",
+              profile: "minecraft",
+              llmMode: "simulation",
+              worldId: bundle.worldId,
+              dataDir: bundle.dataDir,
+              runtimeDir: bundle.runtimeDir,
+              socketPath: startRes.value.runtimePaths.socketPath,
+              principalId: startRes.value.principalId,
+              minecraftBridge: {
+                connected: bundle.adapter.getConnectionState() === "CONNECTED",
+                mode: hs?.mode ?? "bridge-v1",
+                serverInstanceId: hs?.serverInstanceId,
+                worldName: hs?.worldName,
+                dimensionKey: hs?.dimensionKey,
+                exclusiveEditingStatus: hs?.exclusiveEditingStatus ?? "UNKNOWN",
+                ledgersHealthy: hs?.ledgersHealthy ?? false,
+                productWriteReady: readiness.productWriteReady,
+              },
+            }),
+          );
+        } else {
+          io.stdout(
+            [
+              "[VoxelMind 로컬 작업 서비스 시작 완료]",
+              "프로파일: minecraft (실제 Minecraft Paper 브리지 연동 · 설계 모델: 모의 모델)",
+              `대상 세계 (canonicalWorldId): ${bundle.worldId}`,
+              `브리지 모드: ${hs?.mode ?? "bridge-v1"} | 단독 편집: ${hs?.exclusiveEditingStatus ?? "UNKNOWN"} | 제품 쓰기 준비: ${readiness.productWriteReady ? "예 (개별 작업 승인 필수)" : "아니오 (읽기 전용 또는 차단됨)"}`,
+              `데이터 디렉터리: ${bundle.dataDir}`,
+              `런타임 디렉터리: ${bundle.runtimeDir}`,
+              `인증 주체: ${startRes.value.principalId}`,
+              "다른 터미널에서 `voxelmind service status`, `voxelmind prepare ...`, `voxelmind service stop`을 실행하세요.",
+              "종료하려면 Ctrl-C 또는 `voxelmind service stop`을 실행하세요.",
+            ].join("\n"),
+          );
+        }
+
+        const onSignal = (): void => {
+          void bundle.host.shutdown().finally(() => resolveStopped());
+        };
+        process.once("SIGINT", onSignal);
+        process.once("SIGTERM", onSignal);
+        try {
+          await stoppedPromise;
+        } finally {
+          process.removeListener("SIGINT", onSignal);
+          process.removeListener("SIGTERM", onSignal);
+          await bundle.host.shutdown();
+        }
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (configPath !== undefined) {
+        return emitError(
+          io,
+          errFrom("INVALID_INPUT", 'Option "--config" is only valid with "--profile minecraft"')
+            .error,
+          jsonMode,
+        );
+      }
+
+      const dataDir = resolveDefaultDataDir(explicitDataDir, io.env);
+      const worldId = getStringFlag(flags, "--world-id", "--world") ?? DEFAULT_SIMULATION_WORLD_ID;
 
       const bundleRes = createSimulationServiceHost({
         dataDir,
@@ -470,6 +593,7 @@ export async function runCli(
             ok: true,
             event: "SERVICE_STARTED",
             profile: "simulation",
+            llmMode: "simulation",
             worldId: bundle.worldId,
             dataDir: bundle.dataDir,
             runtimeDir: bundle.runtimeDir,
@@ -554,7 +678,7 @@ export async function runCli(
         jsonMode,
       );
     }
-    const worldId = getStringFlag(flags, "--world", "--world-id") ?? DEFAULT_SIMULATION_WORLD_ID;
+    const explicitWorldId = getStringFlag(flags, "--world", "--world-id");
     const regionSpec = getStringFlag(flags, "--region");
     let region: Region = DEFAULT_SIMULATION_REGION;
     if (regionSpec !== undefined) {
@@ -566,9 +690,30 @@ export async function runCli(
     }
     const requestId = getStringFlag(flags, "--request-id") ?? `req-build-${randomUUID()}`;
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) =>
-      c.prepare({ goal: goal.trim(), worldId, region }, requestId),
-    );
+    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, async (c) => {
+      let resolvedWorldId = explicitWorldId ?? DEFAULT_SIMULATION_WORLD_ID;
+      let isMinecraftProfile = resolvedWorldId.startsWith("mc-paper:");
+      if (explicitWorldId === undefined) {
+        const statusRes = await c.getServiceStatus();
+        if (
+          statusRes.ok &&
+          statusRes.value.profile === "minecraft" &&
+          statusRes.value.worlds.length === 1 &&
+          statusRes.value.worlds[0] !== undefined
+        ) {
+          resolvedWorldId = statusRes.value.worlds[0].canonicalWorldId;
+          isMinecraftProfile = true;
+        }
+      }
+      const prepRes = await c.prepare(
+        { goal: goal.trim(), worldId: resolvedWorldId, region },
+        requestId,
+      );
+      if (!prepRes.ok) {
+        return prepRes;
+      }
+      return ok({ receipt: prepRes.value, worldId: resolvedWorldId, isMinecraftProfile });
+    });
     if (!res.ok) {
       return emitError(io, res.error, jsonMode);
     }
@@ -576,22 +721,25 @@ export async function runCli(
       io.stdout(
         JSON.stringify({
           ok: true,
-          receipt: res.value,
+          receipt: res.value.receipt,
           requestId,
-          worldId,
+          worldId: res.value.worldId,
           region,
+          ...(res.value.isMinecraftProfile ? { profile: "minecraft", llmMode: "simulation" } : {}),
         }),
       );
     } else {
       io.stdout(
         formatPrepareReceipt({
-          receipt: res.value,
+          receipt: res.value.receipt,
           kind: "BUILD",
           requestId,
-          worldId,
+          worldId: res.value.worldId,
           region,
           goal: goal.trim(),
-          simulationNotice: worldId === DEFAULT_SIMULATION_WORLD_ID,
+          simulationNotice:
+            !res.value.isMinecraftProfile && res.value.worldId === DEFAULT_SIMULATION_WORLD_ID,
+          minecraftNotice: res.value.isMinecraftProfile,
         }),
       );
     }

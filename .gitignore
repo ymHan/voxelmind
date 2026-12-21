@@ -31,7 +31,10 @@ eula.txt
 server.properties
 bridge.token
 bridge.secret
+write-approval.token
 server-identity.json
+minecraft-config.local.json
+*.mc-config.json
 *.mca
 *.mcc
 integrations/minecraft-paper-plugin/.gradle/

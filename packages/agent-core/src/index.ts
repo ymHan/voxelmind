@@ -5,6 +5,8 @@ export {
 } from "./world-registry.js";
 
 export {
+  type ActiveExecutionScope,
+  type ActiveRecoveryVerificationScope,
   type AgentCoreServiceConfig,
   type ManagedJournalHealth,
   type ManagedJournalHealthStatus,
