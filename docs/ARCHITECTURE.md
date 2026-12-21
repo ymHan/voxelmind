@@ -185,3 +185,5 @@ TaskView는 고정 TaskPhase, 계획·확인·미확인 변경 수, 최근 오�
 핵심 오류 코드는 [인터페이스](INTERFACES.md), 승인·권한·민감정보 정책은
 [보안 설계](SECURITY.md)에 정의한다. 모의 검증과 실제 연동의 완료 게이트는
 [로드맵](ROADMAP.md)으로 관리한다.
+
+> **M3 실제 Minecraft 연동 설계 제안 메모 (2026-12-21 — 제안 상태, 미구현·미실증)**: [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md), 제안 [ADR-0009](adr/0009-minecraft-platform-and-adapter.md)(`Q-01`)·[ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md)(`Q-03`)·[ADR-0011](adr/0011-minecraft-bridge-protocol.md)에 따라, 실제 Minecraft 연동은 기존 로컬 작업 서비스와 핵심 엔진을 무변경 보존한 채 `packages/minecraft-adapter`(`WorldPort` 구현)와 독립 Gradle Java 모듈 `integrations/minecraft-paper-plugin/`(Paper `1.21.x` 브리지 플러그인) 사이의 인증된 로컬 IPC(1순위 `AF_UNIX` NDJSON, 2순위 `127.0.0.1` HTTP) 분리형 구조로 제안되었다. 실제 서버 구현·적합성 실증은 사용자 ADR 채택 이후 M3 02~12단계에서 수행한다.
