@@ -1,24 +1,39 @@
 package dev.voxelmind.bridge;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.voxelmind.bridge.checkpoint.ShutdownCheckpointManager;
 import dev.voxelmind.bridge.ipc.BridgeUdsServer;
+import dev.voxelmind.bridge.ledger.EvidenceSigner;
 import dev.voxelmind.bridge.protocol.BridgeProtocol;
+import dev.voxelmind.bridge.security.ExclusiveEditingGuard;
+import dev.voxelmind.bridge.world.BlockMutationResult;
+import dev.voxelmind.bridge.world.ConditionalBlockWriter;
 import dev.voxelmind.bridge.world.PocWorldOperations;
+import dev.voxelmind.bridge.world.RegionReader;
+import dev.voxelmind.bridge.world.WorldIdentityService;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -43,7 +58,8 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             new PocWorldOperations.RegionBounds(0, -64, 0, 0, -58, 0);
     public static final String DEFAULT_POC_PLAN_ID = "m3-poc-03-fixed-plan-v1";
 
-    private static final Set<String> ALLOWED_MODES = Set.of("bootstrap-only", "poc-03");
+    private static final Set<String> ALLOWED_MODES =
+            Set.of("bootstrap-only", "poc-03", "read-only", "conditional-write");
     private static final Set<String> ALLOWED_ISOLATION_POLICIES = Set.of("warn", "fail");
     private static final Set<String> ALLOWED_CONFIG_KEYS = Set.of(
             "mode",
@@ -52,13 +68,23 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             "runtimeDir",
             "dataDir",
             "worldName",
+            "expectedCanonicalWorldId",
             "pocPlanId",
-            "pocApprovalToken");
+            "pocApprovalToken",
+            "authorizedPlanId",
+            "writeApprovalToken",
+            "allowedWriteBounds",
+            "checkpointRegion");
 
     private volatile boolean initializedSuccessfully = false;
     private volatile BootstrapConfig activeConfig;
     private volatile PocWorldOperations worldOps;
     private volatile ShutdownCheckpointManager checkpointManager;
+    private volatile WorldIdentityService worldIdentityService;
+    private volatile EvidenceSigner evidenceSigner;
+    private volatile RegionReader regionReader;
+    private volatile ExclusiveEditingGuard exclusiveGuard;
+    private volatile ConditionalBlockWriter conditionalWriter;
     private volatile BridgeUdsServer udsServer;
     private volatile String canonicalWorldId;
 
@@ -68,6 +94,11 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
         this.activeConfig = null;
         this.worldOps = null;
         this.checkpointManager = null;
+        this.worldIdentityService = null;
+        this.evidenceSigner = null;
+        this.regionReader = null;
+        this.exclusiveGuard = null;
+        this.conditionalWriter = null;
         this.udsServer = null;
         this.canonicalWorldId = null;
 
@@ -130,9 +161,47 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 failSafely("POC_INIT_FAILED", "Failed to initialize Stage 03 PoC services: " + ex.getMessage(), ex);
                 return;
             }
+        } else if ("read-only".equals(config.mode())) {
+            try {
+                startReadOnlyServices(config);
+            } catch (Exception ex) {
+                if (this.udsServer != null) {
+                    this.udsServer.stop();
+                    this.udsServer = null;
+                }
+                failSafely(
+                        "READ_ONLY_INIT_FAILED",
+                        "Failed to initialize Stage 04 read-only observation bridge: " + ex.getMessage(),
+                        ex);
+                return;
+            }
+        } else if ("conditional-write".equals(config.mode())) {
+            try {
+                startConditionalWriteServices(config, loadedPluginNames, unexpectedPlugins.size());
+            } catch (Exception ex) {
+                if (this.udsServer != null) {
+                    this.udsServer.stop();
+                    this.udsServer = null;
+                }
+                if (this.exclusiveGuard != null) {
+                    HandlerList.unregisterAll(this.exclusiveGuard);
+                    this.exclusiveGuard = null;
+                }
+                failSafely(
+                        "CONDITIONAL_WRITE_INIT_FAILED",
+                        "Failed to initialize Stage 05 conditional-write bridge: " + ex.getMessage(),
+                        ex);
+                return;
+            }
         }
 
         this.initializedSuccessfully = true;
+        String ipcMode = switch (config.mode()) {
+            case "poc-03" -> "uds-poc-03";
+            case "read-only" -> "uds-read-only";
+            case "conditional-write" -> "uds-conditional-write";
+            default -> "disabled";
+        };
         getLogger().info(
                 "[VoxelMindBridge] ENABLED name=" + pluginName
                         + " version=" + pluginVersion
@@ -141,7 +210,7 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                         + " javaMajor=" + javaMajor
                         + " unexpectedPlugins=" + unexpectedPlugins.size()
                         + " worldMutations=0"
-                        + " ipc=" + ("poc-03".equals(config.mode()) ? "uds-poc-03" : "disabled"));
+                        + " ipc=" + ipcMode);
     }
 
     @Override
@@ -158,7 +227,56 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             server.stop();
         }
 
+        ExclusiveEditingGuard guard = this.exclusiveGuard;
+        this.exclusiveGuard = null;
+        if (guard != null) {
+            HandlerList.unregisterAll(guard);
+        }
+
         if (wasInitialized
+                && this.activeConfig != null
+                && "conditional-write".equals(this.activeConfig.mode())
+                && this.checkpointManager != null
+                && this.worldIdentityService != null) {
+            try {
+                World world = this.worldIdentityService.requireBoundWorldOnMainThread();
+                WorldIdentityService.WorldIdentity liveId =
+                        this.worldIdentityService.readLiveIdentityOnMainThread();
+                PocWorldOperations.RegionBounds cpRegion = this.activeConfig.checkpointRegion();
+                RegionReader.RawScanResult finalScan =
+                        RegionReader.scanSingleTick(createBukkitReadSource(world), cpRegion);
+                String stateHash = RegionReader.computeSnapshotHash(
+                        liveId.canonicalWorldId(), cpRegion, finalScan.cells());
+                world.save();
+                Map<String, String> mcaHashes = ShutdownCheckpointManager.hashRegionMcaFiles(
+                        world.getWorldFolder().toPath(), cpRegion);
+                long mutations = this.conditionalWriter != null
+                        ? this.conditionalWriter.getAppliedMutationCount()
+                        : 0L;
+                this.checkpointManager.writeCleanShutdownCheckpoint(
+                        liveId.worldUid(),
+                        liveId.dimensionKey(),
+                        liveId.canonicalWorldId(),
+                        cpRegion,
+                        stateHash,
+                        mcaHashes,
+                        mutations);
+                getLogger().info(
+                        "[VoxelMindBridge] CHECKPOINT_SAVED bootSeq="
+                                + this.checkpointManager.getCurrentBootSeq()
+                                + " regionStateHash="
+                                + stateHash
+                                + " mcaCount="
+                                + mcaHashes.size()
+                                + " mutations="
+                                + mutations);
+            } catch (Exception ex) {
+                getLogger().log(
+                        Level.SEVERE,
+                        "[VoxelMindBridge] CHECKPOINT_SAVE_FAILED reason=" + ex.getMessage(),
+                        ex);
+            }
+        } else if (wasInitialized
                 && this.activeConfig != null
                 && "poc-03".equals(this.activeConfig.mode())
                 && this.checkpointManager != null
@@ -206,6 +324,399 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                         + " version=" + pluginVersion
                         + " state=" + state);
     }
+
+    private void startConditionalWriteServices(
+            BootstrapConfig config, List<String> loadedPluginNames, int unexpectedPluginCount)
+            throws IOException {
+        Path runtimeDir = Path.of(config.runtimeDir());
+        Path dataDir = Path.of(config.dataDir());
+
+        WorldIdentityService identity = WorldIdentityService.loadOrCreate(dataDir);
+        WorldIdentityService.WorldIdentity bound = identity.bindWorldOnMainThread(
+                config.worldName(), config.expectedCanonicalWorldId());
+        EvidenceSigner signer = EvidenceSigner.loadOrCreate(dataDir, identity.getServerInstanceId());
+        RegionReader reader = new RegionReader(this, identity, signer);
+
+        World boundWorld = identity.requireBoundWorldOnMainThread();
+        PocWorldOperations.RegionBounds cpRegion = config.checkpointRegion();
+        RegionReader.RawScanResult initialScan =
+                RegionReader.scanSingleTick(createBukkitReadSource(boundWorld), cpRegion);
+        String initialHash = RegionReader.computeSnapshotHash(
+                bound.canonicalWorldId(), cpRegion, initialScan.cells());
+        Map<String, String> observedMca = ShutdownCheckpointManager.hashRegionMcaFiles(
+                boundWorld.getWorldFolder().toPath(), cpRegion);
+
+        ShutdownCheckpointManager cpManager = new ShutdownCheckpointManager(dataDir);
+        cpManager.ensureServerInstanceId();
+        ShutdownCheckpointManager.ContinuityReport continuity = cpManager.evaluateAndBeginSession(
+                bound.worldUid(),
+                bound.dimensionKey(),
+                bound.canonicalWorldId(),
+                cpRegion,
+                initialHash,
+                observedMca,
+                unexpectedPluginCount);
+
+        ExclusiveEditingGuard.ServerIsolationSnapshot isolation =
+                ExclusiveEditingGuard.readServerIsolationSnapshot(
+                        getServer().getIp(),
+                        getServer().getOnlineMode(),
+                        getServer().hasWhitelist(),
+                        getServer().isWhitelistEnforced(),
+                        getServer().getMaxPlayers(),
+                        loadedPluginNames,
+                        Path.of("server.properties"));
+
+        ExclusiveEditingGuard guard = new ExclusiveEditingGuard(
+                getPluginMeta().getName(),
+                UUID.fromString(bound.worldUid()),
+                isolation,
+                continuity,
+                getLogger());
+        getServer().getPluginManager().registerEvents(guard, this);
+
+        ConditionalBlockWriter writer = new ConditionalBlockWriter(
+                this,
+                identity,
+                signer,
+                guard,
+                config.authorizedPlanId(),
+                config.writeApprovalToken(),
+                config.allowedWriteBounds());
+
+        this.worldIdentityService = identity;
+        this.evidenceSigner = signer;
+        this.regionReader = reader;
+        this.checkpointManager = cpManager;
+        this.exclusiveGuard = guard;
+        this.conditionalWriter = writer;
+        this.canonicalWorldId = bound.canonicalWorldId();
+
+        getLogger().info(
+                "[VoxelMindBridge] WORLD_IDENTITY"
+                        + " canonicalWorldId=" + bound.canonicalWorldId()
+                        + " serverInstanceId=" + bound.serverInstanceId()
+                        + " worldUid=" + bound.worldUid()
+                        + " dimensionKey=" + bound.dimensionKey()
+                        + " worldName=" + bound.worldName()
+                        + " minY=" + bound.minY()
+                        + " maxY=" + bound.maxY()
+                        + " causalSeq=" + signer.getLastIssuedCausalSeq());
+
+        getLogger().info(
+                "[VoxelMindBridge] EXCLUSIVE_GUARD"
+                        + " intact=" + guard.isExclusiveEditingIntact()
+                        + " status=" + guard.getStatusLabel()
+                        + " continuityCode=" + continuity.code()
+                        + " bootSeq=" + continuity.currentBootSeq()
+                        + " authorizedZones=" + config.allowedWriteBounds().size());
+
+        BridgeUdsServer server = new BridgeUdsServer(
+                runtimeDir,
+                getLogger(),
+                BridgeUdsServer.BridgeMode.CONDITIONAL_WRITE,
+                createConditionalWriteDispatcher(identity, signer, reader, cpManager, guard, writer));
+        server.start();
+        this.udsServer = server;
+    }
+
+    private BridgeUdsServer.BridgeRequestDispatcher createConditionalWriteDispatcher(
+            WorldIdentityService identity,
+            EvidenceSigner signer,
+            RegionReader reader,
+            ShutdownCheckpointManager cpManager,
+            ExclusiveEditingGuard guard,
+            ConditionalBlockWriter writer) {
+        return new BridgeUdsServer.BridgeRequestDispatcher() {
+            @Override
+            public JsonObject handleHandshake(JsonObject payload, long sessionEpoch) {
+                String expectedCanonical = BridgeProtocol.requireNonEmptyString(payload, "expectedCanonicalWorldId");
+                WorldIdentityService.WorldIdentity live = callMainThread(identity::readLiveIdentityOnMainThread);
+                WorldIdentityService.verifyExpectedCanonicalWorldId(expectedCanonical, live.canonicalWorldId());
+                return BridgeUdsServer.buildConditionalWriteHandshakeValue(
+                        live, sessionEpoch, signer.getLastIssuedCausalSeq(), guard, cpManager.getStartupReport());
+            }
+
+            @Override
+            public JsonObject handleHealth(long sessionEpoch) {
+                HealthSnapshot snap = callMainThread(() -> {
+                    WorldIdentityService.WorldIdentity live = identity.readLiveIdentityOnMainThread();
+                    Plugin[] plugins = getServer().getPluginManager().getPlugins();
+                    List<String> names = new ArrayList<>(plugins.length);
+                    for (Plugin p : plugins) {
+                        names.add(p.getName());
+                    }
+                    int unexpected = findUnexpectedPlugins(names, getPluginMeta().getName()).size();
+                    return new HealthSnapshot(live, plugins.length, unexpected);
+                });
+
+                JsonObject out = new JsonObject();
+                out.addProperty("ready", initializedSuccessfully);
+                out.addProperty("mode", "conditional-write");
+                out.addProperty("sessionEpoch", sessionEpoch);
+                out.addProperty("canonicalWorldId", snap.identity().canonicalWorldId());
+                out.addProperty("worldUid", snap.identity().worldUid());
+                out.addProperty("dimensionKey", snap.identity().dimensionKey());
+                out.addProperty("worldName", snap.identity().worldName());
+                out.addProperty("exclusiveEditing", guard.isExclusiveEditingIntact());
+                out.addProperty("exclusiveEditingStatus", guard.getStatusLabel());
+                out.add("exclusiveGuardStatus", guard.toStatusJson());
+                out.add("checkpointStatus", cpManager.getStartupReport().toJson());
+                out.addProperty("causalSeq", signer.getLastIssuedCausalSeq());
+                out.addProperty("appliedMutationCount", writer.getAppliedMutationCount());
+                out.addProperty("pluginCount", snap.pluginCount());
+                out.addProperty("unexpectedPluginCount", snap.unexpectedPluginCount());
+                out.addProperty("worldLoaded", true);
+                out.addProperty("productWriteReady", false);
+                return out;
+            }
+
+            @Override
+            public JsonObject handleWorldReadRegion(JsonObject payload, long sessionEpoch) {
+                String requestedWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String observationId = BridgeProtocol.requireNonEmptyString(payload, "observationId");
+                String startedAt = BridgeProtocol.requireNonEmptyString(payload, "startedAt");
+                JsonObject regionObj = payload.getAsJsonObject("region");
+                if (regionObj == null) {
+                    throw new IllegalArgumentException("Missing region object");
+                }
+                PocWorldOperations.RegionBounds region = PocWorldOperations.parseRegionFromJson(regionObj);
+                RegionReader.ReadRegionResult result = reader.readRegionFromWorker(
+                        new RegionReader.ReadRegionRequest(requestedWorldUid, region, observationId, startedAt));
+                return result.toJson();
+            }
+
+            @Override
+            public JsonObject handleWorldApplyBlock(
+                    JsonObject payload,
+                    long sessionEpoch,
+                    ConditionalBlockWriter.SessionLivenessCheck sessionLiveness) {
+                String reqServerId = BridgeProtocol.requireNonEmptyString(payload, "serverInstanceId");
+                String reqCanonical = BridgeProtocol.requireNonEmptyString(payload, "canonicalWorldId");
+                String reqWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String reqDimension = BridgeProtocol.requireNonEmptyString(payload, "dimensionKey");
+                long reqEpoch = BridgeProtocol.requireExactLong(payload, "sessionEpoch");
+                String reqPlanId = BridgeProtocol.requireNonEmptyString(payload, "authorizedPlanId");
+                String reqApprovalToken = BridgeProtocol.requireNonEmptyString(payload, "writeApprovalToken");
+                String taskId = BridgeProtocol.requireNonEmptyString(payload, "taskId");
+                String executionId = BridgeProtocol.requireNonEmptyString(payload, "executionId");
+                String operationId = BridgeProtocol.requireNonEmptyString(payload, "operationId");
+
+                JsonElement posEl = payload.get("position");
+                if (posEl == null || !posEl.isJsonObject()) {
+                    throw new IllegalArgumentException("Missing position object");
+                }
+                JsonObject pos = posEl.getAsJsonObject();
+                BridgeProtocol.validateAllowedKeys(pos, Set.of("x", "y", "z"), "position");
+                int x = BridgeProtocol.requireExactInt(pos, "x");
+                int y = BridgeProtocol.requireExactInt(pos, "y");
+                int z = BridgeProtocol.requireExactInt(pos, "z");
+
+                String before = BridgeProtocol.requireNonEmptyString(payload, "before");
+                String after = BridgeProtocol.requireNonEmptyString(payload, "after");
+
+                Map<String, String> blockStateProps = Map.of();
+                if (payload.has("blockState") && !payload.get("blockState").isJsonNull()) {
+                    JsonElement bsEl = payload.get("blockState");
+                    if (!bsEl.isJsonObject()) {
+                        throw new IllegalArgumentException("blockState must be a JSON object when provided");
+                    }
+                    Map<String, String> parsedProps = new LinkedHashMap<>();
+                    for (Map.Entry<String, JsonElement> entry : bsEl.getAsJsonObject().entrySet()) {
+                        if (!entry.getValue().isJsonPrimitive()
+                                || !entry.getValue().getAsJsonPrimitive().isString()) {
+                            throw new IllegalArgumentException(
+                                    "blockState property values must be strings: " + entry.getKey());
+                        }
+                        parsedProps.put(entry.getKey(), entry.getValue().getAsString());
+                    }
+                    blockStateProps = Collections.unmodifiableMap(parsedProps);
+                }
+
+                BlockMutationResult result = writer.applyBlockFromWorker(
+                        new ConditionalBlockWriter.ApplyBlockRequest(
+                                reqServerId,
+                                reqCanonical,
+                                reqWorldUid,
+                                reqDimension,
+                                reqEpoch,
+                                reqPlanId,
+                                reqApprovalToken,
+                                taskId,
+                                executionId,
+                                operationId,
+                                x,
+                                y,
+                                z,
+                                before,
+                                after,
+                                blockStateProps),
+                        sessionLiveness);
+                return result.toJson();
+            }
+        };
+    }
+
+    private static RegionReader.WorldBlockSource createBukkitReadSource(World world) {
+        return new RegionReader.WorldBlockSource() {
+            @Override
+            public int getMinHeight() {
+                return world.getMinHeight();
+            }
+
+            @Override
+            public int getMaxHeight() {
+                return world.getMaxHeight();
+            }
+
+            @Override
+            public long getFullTime() {
+                return world.getFullTime();
+            }
+
+            @Override
+            public boolean isChunkLoaded(int chunkX, int chunkZ) {
+                return world.isChunkLoaded(chunkX, chunkZ);
+            }
+
+            @Override
+            public boolean loadChunkWithoutGenerating(int chunkX, int chunkZ) {
+                return world.loadChunk(chunkX, chunkZ, false);
+            }
+
+            @Override
+            public String getNamespacedBlockId(int x, int y, int z) {
+                return world.getBlockAt(x, y, z).getType().getKey().toString();
+            }
+        };
+    }
+
+    private void startReadOnlyServices(BootstrapConfig config) throws IOException {
+        Path runtimeDir = Path.of(config.runtimeDir());
+        Path dataDir = Path.of(config.dataDir());
+
+        WorldIdentityService identity = WorldIdentityService.loadOrCreate(dataDir);
+        WorldIdentityService.WorldIdentity bound = identity.bindWorldOnMainThread(
+                config.worldName(), config.expectedCanonicalWorldId());
+        EvidenceSigner signer = EvidenceSigner.loadOrCreate(dataDir, identity.getServerInstanceId());
+        RegionReader reader = new RegionReader(this, identity, signer);
+
+        this.worldIdentityService = identity;
+        this.evidenceSigner = signer;
+        this.regionReader = reader;
+        this.canonicalWorldId = bound.canonicalWorldId();
+
+        getLogger().info(
+                "[VoxelMindBridge] WORLD_IDENTITY"
+                        + " canonicalWorldId=" + bound.canonicalWorldId()
+                        + " serverInstanceId=" + bound.serverInstanceId()
+                        + " worldUid=" + bound.worldUid()
+                        + " dimensionKey=" + bound.dimensionKey()
+                        + " worldName=" + bound.worldName()
+                        + " minY=" + bound.minY()
+                        + " maxY=" + bound.maxY()
+                        + " causalSeq=" + signer.getLastIssuedCausalSeq());
+
+        BridgeUdsServer server = new BridgeUdsServer(
+                runtimeDir,
+                getLogger(),
+                BridgeUdsServer.BridgeMode.READ_ONLY,
+                createReadOnlyDispatcher(identity, signer, reader));
+        server.start();
+        this.udsServer = server;
+    }
+
+    private BridgeUdsServer.BridgeRequestDispatcher createReadOnlyDispatcher(
+            WorldIdentityService identity,
+            EvidenceSigner signer,
+            RegionReader reader) {
+        return new BridgeUdsServer.BridgeRequestDispatcher() {
+            @Override
+            public JsonObject handleHandshake(JsonObject payload, long sessionEpoch) {
+                String expectedCanonical = BridgeProtocol.requireNonEmptyString(payload, "expectedCanonicalWorldId");
+                WorldIdentityService.WorldIdentity live = callMainThread(identity::readLiveIdentityOnMainThread);
+                WorldIdentityService.verifyExpectedCanonicalWorldId(expectedCanonical, live.canonicalWorldId());
+                return BridgeUdsServer.buildReadOnlyHandshakeValue(
+                        live, sessionEpoch, signer.getLastIssuedCausalSeq());
+            }
+
+            @Override
+            public JsonObject handleHealth(long sessionEpoch) {
+                HealthSnapshot snap = callMainThread(() -> {
+                    WorldIdentityService.WorldIdentity live = identity.readLiveIdentityOnMainThread();
+                    Plugin[] plugins = getServer().getPluginManager().getPlugins();
+                    List<String> names = new ArrayList<>(plugins.length);
+                    for (Plugin p : plugins) {
+                        names.add(p.getName());
+                    }
+                    int unexpected = findUnexpectedPlugins(names, getPluginMeta().getName()).size();
+                    return new HealthSnapshot(live, plugins.length, unexpected);
+                });
+
+                JsonObject out = new JsonObject();
+                out.addProperty("ready", initializedSuccessfully);
+                out.addProperty("mode", "read-only");
+                out.addProperty("sessionEpoch", sessionEpoch);
+                out.addProperty("canonicalWorldId", snap.identity().canonicalWorldId());
+                out.addProperty("worldUid", snap.identity().worldUid());
+                out.addProperty("dimensionKey", snap.identity().dimensionKey());
+                out.addProperty("worldName", snap.identity().worldName());
+                out.addProperty("exclusiveEditing", false);
+                out.addProperty("causalSeq", signer.getLastIssuedCausalSeq());
+                out.addProperty("pluginCount", snap.pluginCount());
+                out.addProperty("unexpectedPluginCount", snap.unexpectedPluginCount());
+                out.addProperty("worldLoaded", true);
+                return out;
+            }
+
+            @Override
+            public JsonObject handleWorldReadRegion(JsonObject payload, long sessionEpoch) {
+                String requestedWorldUid = BridgeProtocol.requireNonEmptyString(payload, "worldUid");
+                String observationId = BridgeProtocol.requireNonEmptyString(payload, "observationId");
+                String startedAt = BridgeProtocol.requireNonEmptyString(payload, "startedAt");
+                JsonObject regionObj = payload.getAsJsonObject("region");
+                if (regionObj == null) {
+                    throw new IllegalArgumentException("Missing region object");
+                }
+                PocWorldOperations.RegionBounds region = PocWorldOperations.parseRegionFromJson(regionObj);
+                RegionReader.ReadRegionResult result = reader.readRegionFromWorker(
+                        new RegionReader.ReadRegionRequest(requestedWorldUid, region, observationId, startedAt));
+                return result.toJson();
+            }
+        };
+    }
+
+    private <T> T callMainThread(Callable<T> task) {
+        if (Bukkit.isPrimaryThread()) {
+            throw new IllegalStateException("Refusing to block primary Minecraft server thread on Future.get()");
+        }
+        Future<T> future = Bukkit.getScheduler().callSyncMethod(this, task);
+        try {
+            return future.get(8_000L, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException ex) {
+            throw new PocWorldOperations.BridgeOpException("TIMEOUT", "Paper main-thread request timed out");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new PocWorldOperations.BridgeOpException(
+                    "CANCELLED", "Interrupted while awaiting Paper main-thread request");
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof PocWorldOperations.BridgeOpException boe) {
+                throw boe;
+            }
+            if (cause instanceof IllegalArgumentException iae) {
+                throw iae;
+            }
+            throw new PocWorldOperations.BridgeOpException(
+                    "INTERNAL_ERROR",
+                    "Main-thread request failed: " + (cause != null ? cause.getMessage() : ex.getMessage()));
+        }
+    }
+
+    private record HealthSnapshot(
+            WorldIdentityService.WorldIdentity identity,
+            int pluginCount,
+            int unexpectedPluginCount) {}
 
     private void startPoc03Services(BootstrapConfig config, int unexpectedPluginCount) throws IOException {
         Path runtimeDir = Path.of(config.runtimeDir());
@@ -459,7 +970,8 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                             + SUPPORTED_MINECRAFT_VERSION
                             + ")");
         }
-        String isolationPolicy = props.getProperty("unexpectedPluginPolicy", "warn").trim();
+        String isolationPolicyDefault = "conditional-write".equals(mode) ? "fail" : "warn";
+        String isolationPolicy = props.getProperty("unexpectedPluginPolicy", isolationPolicyDefault).trim();
         if (!ALLOWED_ISOLATION_POLICIES.contains(isolationPolicy)) {
             throw new IllegalArgumentException(
                     "Unsupported unexpectedPluginPolicy '"
@@ -472,8 +984,16 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
         String runtimeDir = props.getProperty("runtimeDir", "").trim();
         String dataDir = props.getProperty("dataDir", "").trim();
         String worldName = props.getProperty("worldName", "world").trim();
+        String expectedCanonicalWorldId = props.getProperty("expectedCanonicalWorldId", "").trim();
         String pocPlanId = props.getProperty("pocPlanId", DEFAULT_POC_PLAN_ID).trim();
         String pocApprovalToken = props.getProperty("pocApprovalToken", "").trim();
+        String authorizedPlanId = props.getProperty("authorizedPlanId", "").trim();
+        String writeApprovalToken = props.getProperty("writeApprovalToken", "").trim();
+        String allowedWriteBoundsRaw = props.getProperty("allowedWriteBounds", "").trim();
+        String checkpointRegionRaw = props.getProperty("checkpointRegion", "").trim();
+
+        List<PocWorldOperations.RegionBounds> allowedWriteBounds = List.of();
+        PocWorldOperations.RegionBounds checkpointRegion = DEFAULT_POC_REGION;
 
         if ("poc-03".equals(mode)) {
             if (runtimeDir.isEmpty() || dataDir.isEmpty()) {
@@ -483,10 +1003,100 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                 throw new IllegalArgumentException(
                         "mode=poc-03 requires non-empty worldName, pocPlanId, and pocApprovalToken");
             }
+        } else if ("read-only".equals(mode)) {
+            if (runtimeDir.isEmpty() || dataDir.isEmpty() || worldName.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "mode=read-only requires non-empty runtimeDir, dataDir, and worldName");
+            }
+            if (props.containsKey("pocPlanId")
+                    || props.containsKey("pocApprovalToken")
+                    || props.containsKey("authorizedPlanId")
+                    || props.containsKey("writeApprovalToken")
+                    || props.containsKey("allowedWriteBounds")
+                    || props.containsKey("checkpointRegion")) {
+                throw new IllegalArgumentException(
+                        "mode=read-only forbids write config keys");
+            }
+        } else if ("conditional-write".equals(mode)) {
+            if (runtimeDir.isEmpty() || dataDir.isEmpty() || worldName.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "mode=conditional-write requires non-empty runtimeDir, dataDir, and worldName");
+            }
+            if (props.containsKey("pocPlanId") || props.containsKey("pocApprovalToken")) {
+                throw new IllegalArgumentException(
+                        "mode=conditional-write forbids Stage 03 PoC config keys (pocPlanId, pocApprovalToken)");
+            }
+            if (authorizedPlanId.isEmpty() || writeApprovalToken.isEmpty() || allowedWriteBoundsRaw.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "mode=conditional-write requires non-empty authorizedPlanId, writeApprovalToken, and allowedWriteBounds");
+            }
+            allowedWriteBounds = parseBoundsList(allowedWriteBoundsRaw);
+            if (!checkpointRegionRaw.isEmpty()) {
+                checkpointRegion = parseSingleBounds(checkpointRegionRaw);
+                RegionReader.validateRegionLimits(checkpointRegion);
+            }
         }
 
         return new BootstrapConfig(
-                mode, expectedMc, isolationPolicy, runtimeDir, dataDir, worldName, pocPlanId, pocApprovalToken);
+                mode,
+                expectedMc,
+                isolationPolicy,
+                runtimeDir,
+                dataDir,
+                worldName,
+                expectedCanonicalWorldId,
+                pocPlanId,
+                pocApprovalToken,
+                authorizedPlanId,
+                writeApprovalToken,
+                allowedWriteBounds,
+                checkpointRegion);
+    }
+
+    public static List<PocWorldOperations.RegionBounds> parseBoundsList(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("allowedWriteBounds must be non-empty");
+        }
+        String[] parts = raw.split(";");
+        List<PocWorldOperations.RegionBounds> result = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                throw new IllegalArgumentException("allowedWriteBounds contains empty zone entry");
+            }
+            result.add(parseSingleBounds(trimmed));
+        }
+        return List.copyOf(result);
+    }
+
+    public static PocWorldOperations.RegionBounds parseSingleBounds(String raw) {
+        String[] halves = raw.split(":");
+        if (halves.length != 2) {
+            throw new IllegalArgumentException(
+                    "Region bounds must follow 'minX,minY,minZ:maxX,maxY,maxZ' format: " + raw);
+        }
+        int[] min = parseIntTriple(halves[0]);
+        int[] max = parseIntTriple(halves[1]);
+        if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2]) {
+            throw new IllegalArgumentException("Region bounds min must be <= max on every axis: " + raw);
+        }
+        return new PocWorldOperations.RegionBounds(min[0], min[1], min[2], max[0], max[1], max[2]);
+    }
+
+    private static int[] parseIntTriple(String raw) {
+        String[] nums = raw.trim().split(",");
+        if (nums.length != 3) {
+            throw new IllegalArgumentException("Expected 3 comma-separated integers: " + raw);
+        }
+        try {
+            return new int[] {
+                Integer.parseInt(nums[0].trim()),
+                Integer.parseInt(nums[1].trim()),
+                Integer.parseInt(nums[2].trim())
+            };
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Invalid integer in bounds triple: " + raw, ex);
+        }
     }
 
     public record BootstrapConfig(
@@ -496,8 +1106,13 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
             String runtimeDir,
             String dataDir,
             String worldName,
+            String expectedCanonicalWorldId,
             String pocPlanId,
-            String pocApprovalToken) {
+            String pocApprovalToken,
+            String authorizedPlanId,
+            String writeApprovalToken,
+            List<PocWorldOperations.RegionBounds> allowedWriteBounds,
+            PocWorldOperations.RegionBounds checkpointRegion) {
         public static BootstrapConfig defaults() {
             return new BootstrapConfig(
                     "bootstrap-only",
@@ -506,8 +1121,13 @@ public final class VoxelMindBridgePlugin extends JavaPlugin {
                     "",
                     "",
                     "world",
+                    "",
                     DEFAULT_POC_PLAN_ID,
-                    "");
+                    "",
+                    "",
+                    "",
+                    List.of(),
+                    DEFAULT_POC_REGION);
         }
     }
 

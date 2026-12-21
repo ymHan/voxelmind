@@ -4,8 +4,11 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.voxelmind.bridge.checkpoint.ShutdownCheckpointManager;
 import dev.voxelmind.bridge.protocol.BridgeProtocol;
+import dev.voxelmind.bridge.security.ExclusiveEditingGuard;
 import dev.voxelmind.bridge.security.FilesystemSecurity;
+import dev.voxelmind.bridge.world.ConditionalBlockWriter;
 import dev.voxelmind.bridge.world.PocWorldOperations;
+import dev.voxelmind.bridge.world.WorldIdentityService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
@@ -18,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -40,14 +44,24 @@ public final class BridgeUdsServer {
     private static final int READ_CHUNK_BYTES = 8192;
     private static final int MAX_WORKERS = 4;
 
+    public enum BridgeMode {
+        POC_03,
+        READ_ONLY,
+        CONDITIONAL_WRITE
+    }
+
     private final Path runtimeDir;
     private final Path socketPath;
     private final Path tokenPath;
     private final String bridgeToken;
     private final Logger logger;
+    private final BridgeMode mode;
+    private final Set<String> allowedMethods;
     private final BridgeRequestDispatcher dispatcher;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicLong sessionEpochCounter = new AtomicLong(0);
+    private final AtomicLong minAcceptedSessionEpoch = new AtomicLong(1);
+    private final Set<SessionState> activeSessions = ConcurrentHashMap.newKeySet();
 
     private ServerSocketChannel serverChannel;
     private Thread acceptThread;
@@ -58,20 +72,56 @@ public final class BridgeUdsServer {
 
         JsonObject handleHealth(long sessionEpoch);
 
-        JsonObject handleReadRegion(JsonObject payload);
+        default JsonObject handleWorldReadRegion(JsonObject payload, long sessionEpoch) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED", "world.readRegion is not enabled in active bridge mode");
+        }
 
-        JsonObject handleApplyConditional(JsonObject payload);
+        default JsonObject handleWorldApplyBlock(
+                JsonObject payload,
+                long sessionEpoch,
+                ConditionalBlockWriter.SessionLivenessCheck sessionLiveness) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED", "world.applyBlock is not enabled in active bridge mode");
+        }
 
-        JsonObject handleCheckpointStatus();
+        default JsonObject handleReadRegion(JsonObject payload) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED", "poc.readRegion is not enabled in active bridge mode");
+        }
+
+        default JsonObject handleApplyConditional(JsonObject payload) {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED", "poc.applyConditional is not enabled in active bridge mode");
+        }
+
+        default JsonObject handleCheckpointStatus() {
+            throw new PocWorldOperations.BridgeOpException(
+                    "UNSUPPORTED", "poc.checkpointStatus is not enabled in active bridge mode");
+        }
     }
 
     public BridgeUdsServer(Path runtimeDir, Logger logger, BridgeRequestDispatcher dispatcher) throws IOException {
+        this(runtimeDir, logger, BridgeMode.POC_03, dispatcher);
+    }
+
+    public BridgeUdsServer(
+            Path runtimeDir,
+            Logger logger,
+            BridgeMode mode,
+            BridgeRequestDispatcher dispatcher) throws IOException {
         this.runtimeDir = FilesystemSecurity.ensureSecureDirectory0700(runtimeDir);
         this.socketPath = this.runtimeDir.resolve(SOCKET_FILE_NAME);
         this.tokenPath = this.runtimeDir.resolve(TOKEN_FILE_NAME);
         FilesystemSecurity.validateSocketPathUtf8Length(this.socketPath);
         this.bridgeToken = FilesystemSecurity.generateBridgeTokenHex();
         this.logger = logger;
+        this.mode = mode;
+        this.allowedMethods = switch (mode) {
+            case READ_ONLY -> BridgeProtocol.READ_ONLY_METHODS;
+            case CONDITIONAL_WRITE -> BridgeProtocol.CONDITIONAL_WRITE_METHODS;
+            case POC_03 -> BridgeProtocol.POC_03_METHODS;
+        };
         this.dispatcher = dispatcher;
     }
 
@@ -133,6 +183,11 @@ public final class BridgeUdsServer {
         if (!running.compareAndSet(true, false)) {
             return;
         }
+        // Immediately invalidate all active sessions so queued main-thread tasks abort before mutating
+        for (SessionState session : activeSessions) {
+            session.invalidate();
+        }
+        activeSessions.clear();
         if (serverChannel != null) {
             try {
                 serverChannel.close();
@@ -187,13 +242,13 @@ public final class BridgeUdsServer {
     }
 
     private void handleClient(SocketChannel client) {
-        boolean authenticated = false;
-        long sessionEpoch = 0L;
+        SessionState session = new SessionState();
+        activeSessions.add(session);
         ByteBuffer readBuf = ByteBuffer.allocate(READ_CHUNK_BYTES);
         ByteArrayOutputStream frameBuf = new ByteArrayOutputStream(1024);
 
         try (SocketChannel ch = client) {
-            while (running.get()) {
+            while (running.get() && session.active.get()) {
                 readBuf.clear();
                 int n = ch.read(readBuf);
                 if (n < 0) {
@@ -214,10 +269,9 @@ public final class BridgeUdsServer {
                             System.arraycopy(rawFrame, 0, trimmed, 0, trimmed.length);
                             rawFrame = trimmed;
                         }
-                        FrameOutcome outcome = processFrame(rawFrame, authenticated, sessionEpoch);
+                        FrameOutcome outcome = processFrame(rawFrame, session);
                         if (outcome.newlyAuthenticated()) {
-                            authenticated = true;
-                            sessionEpoch = outcome.sessionEpoch();
+                            session.markAuthenticated(outcome.sessionEpoch());
                         }
                         writeAll(ch, outcome.responseNdjson());
                         if (outcome.closeConnection()) {
@@ -250,11 +304,16 @@ public final class BridgeUdsServer {
             }
         } catch (IOException ignored) {
             // Normal client disconnect or server shutdown
+        } finally {
+            session.invalidate();
+            activeSessions.remove(session);
         }
     }
 
-    private FrameOutcome processFrame(byte[] rawFrame, boolean authenticated, long sessionEpoch) {
-        BridgeProtocol.ParseResult parsed = BridgeProtocol.parseRequestFrame(rawFrame);
+    private FrameOutcome processFrame(byte[] rawFrame, SessionState session) {
+        boolean authenticated = session.authenticated;
+        long sessionEpoch = session.sessionEpoch;
+        BridgeProtocol.ParseResult parsed = BridgeProtocol.parseRequestFrame(rawFrame, allowedMethods);
         if (!parsed.ok()) {
             boolean closeOnLimit = "LIMIT_EXCEEDED".equals(parsed.errorCode());
             return new FrameOutcome(
@@ -266,10 +325,32 @@ public final class BridgeUdsServer {
         }
 
         BridgeProtocol.BridgeRequest req = parsed.request();
+        boolean productMode = mode == BridgeMode.READ_ONLY || mode == BridgeMode.CONDITIONAL_WRITE;
         try {
             if ("bridge.handshake".equals(req.method())) {
-                BridgeProtocol.validateAllowedKeys(
-                        req.payload(), Set.of("token", "clientSessionId"), "bridge.handshake.payload");
+                if (authenticated && productMode) {
+                    return new FrameOutcome(
+                            BridgeProtocol.encodeErrorResponse(
+                                    req.requestId(),
+                                    "FORBIDDEN",
+                                    "Re-handshake on an already authenticated session is forbidden",
+                                    false),
+                            false,
+                            sessionEpoch,
+                            true);
+                }
+
+                if (productMode) {
+                    BridgeProtocol.validateAllowedKeys(
+                            req.payload(),
+                            Set.of("token", "clientSessionId", "expectedCanonicalWorldId"),
+                            "bridge.handshake.payload");
+                    BridgeProtocol.requireNonEmptyString(req.payload(), "expectedCanonicalWorldId");
+                } else {
+                    BridgeProtocol.validateAllowedKeys(
+                            req.payload(), Set.of("token", "clientSessionId"), "bridge.handshake.payload");
+                }
+
                 String providedToken = BridgeProtocol.requireNonEmptyString(req.payload(), "token");
                 BridgeProtocol.requireNonEmptyString(req.payload(), "clientSessionId");
                 if (!FilesystemSecurity.constantTimeEquals(bridgeToken, providedToken)) {
@@ -281,9 +362,23 @@ public final class BridgeUdsServer {
                             true);
                 }
                 long nextEpoch = sessionEpochCounter.incrementAndGet();
-                JsonObject value = dispatcher.handleHandshake(req.payload(), nextEpoch);
+                JsonObject value;
+                try {
+                    value = dispatcher.handleHandshake(req.payload(), nextEpoch);
+                } catch (PocWorldOperations.BridgeOpException ex) {
+                    boolean close = "FORBIDDEN".equals(ex.getErrorCode());
+                    return new FrameOutcome(
+                            BridgeProtocol.encodeErrorResponse(
+                                    req.requestId(), ex.getErrorCode(), ex.getMessage(), false),
+                            false,
+                            sessionEpoch,
+                            close);
+                }
                 return new FrameOutcome(
-                        BridgeProtocol.encodeOkResponse(req.requestId(), value), true, nextEpoch, false);
+                        BridgeProtocol.encodeOkResponseOrLimitExceeded(req.requestId(), value),
+                        true,
+                        nextEpoch,
+                        false);
             }
 
             if (!authenticated) {
@@ -298,16 +393,101 @@ public final class BridgeUdsServer {
                         true);
             }
 
+            if (sessionEpoch < minAcceptedSessionEpoch.get()) {
+                return new FrameOutcome(
+                        BridgeProtocol.encodeErrorResponse(
+                                req.requestId(),
+                                "FORBIDDEN",
+                                "Bridge session epoch has expired and is no longer accepted",
+                                false),
+                        false,
+                        sessionEpoch,
+                        true);
+            }
+
             JsonObject value = switch (req.method()) {
                 case "bridge.health" -> {
-                    BridgeProtocol.validateAllowedKeys(req.payload(), Set.of(), "bridge.health.payload");
+                    if (productMode) {
+                        BridgeProtocol.validateAllowedKeys(
+                                req.payload(), Set.of("sessionEpoch"), "bridge.health.payload");
+                        long providedEpoch = BridgeProtocol.requireExactLong(req.payload(), "sessionEpoch");
+                        if (providedEpoch <= 0 || providedEpoch != sessionEpoch) {
+                            throw new PocWorldOperations.BridgeOpException(
+                                    "FORBIDDEN", "Invalid or mismatched sessionEpoch for active bridge session");
+                        }
+                    } else {
+                        BridgeProtocol.validateAllowedKeys(req.payload(), Set.of(), "bridge.health.payload");
+                    }
                     yield dispatcher.handleHealth(sessionEpoch);
                 }
+                case "world.readRegion" -> {
+                    if (!productMode) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "UNSUPPORTED", "world.readRegion is only available in product bridge modes");
+                    }
+                    BridgeProtocol.validateAllowedKeys(
+                            req.payload(),
+                            Set.of("worldUid", "region", "observationId", "startedAt", "sessionEpoch"),
+                            "world.readRegion.payload");
+                    if (req.payload().has("sessionEpoch")) {
+                        long providedEpoch = BridgeProtocol.requireExactLong(req.payload(), "sessionEpoch");
+                        if (providedEpoch <= 0 || providedEpoch != sessionEpoch) {
+                            throw new PocWorldOperations.BridgeOpException(
+                                    "FORBIDDEN", "Invalid or mismatched sessionEpoch for active bridge session");
+                        }
+                    }
+                    yield dispatcher.handleWorldReadRegion(req.payload(), sessionEpoch);
+                }
+                case "world.applyBlock" -> {
+                    if (mode != BridgeMode.CONDITIONAL_WRITE) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "UNSUPPORTED", "world.applyBlock is forbidden outside conditional-write mode");
+                    }
+                    BridgeProtocol.validateAllowedKeys(
+                            req.payload(),
+                            Set.of(
+                                    "serverInstanceId",
+                                    "canonicalWorldId",
+                                    "worldUid",
+                                    "dimensionKey",
+                                    "sessionEpoch",
+                                    "authorizedPlanId",
+                                    "writeApprovalToken",
+                                    "taskId",
+                                    "executionId",
+                                    "operationId",
+                                    "position",
+                                    "before",
+                                    "after",
+                                    "blockState"),
+                            "world.applyBlock.payload");
+                    long providedEpoch = BridgeProtocol.requireExactLong(req.payload(), "sessionEpoch");
+                    if (providedEpoch <= 0
+                            || providedEpoch != sessionEpoch
+                            || providedEpoch < minAcceptedSessionEpoch.get()) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "FORBIDDEN", "Invalid, stale, or mismatched sessionEpoch for world.applyBlock");
+                    }
+                    ConditionalBlockWriter.SessionLivenessCheck liveness = requestedEpoch ->
+                            running.get()
+                                    && session.active.get()
+                                    && requestedEpoch == session.sessionEpoch
+                                    && requestedEpoch >= minAcceptedSessionEpoch.get();
+                    yield dispatcher.handleWorldApplyBlock(req.payload(), sessionEpoch, liveness);
+                }
                 case "poc.readRegion" -> {
+                    if (mode != BridgeMode.POC_03) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "UNSUPPORTED", "poc.readRegion is forbidden outside poc-03 mode");
+                    }
                     BridgeProtocol.validateAllowedKeys(req.payload(), Set.of("region"), "poc.readRegion.payload");
                     yield dispatcher.handleReadRegion(req.payload());
                 }
                 case "poc.applyConditional" -> {
+                    if (mode != BridgeMode.POC_03) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "UNSUPPORTED", "poc.applyConditional is forbidden outside poc-03 mode");
+                    }
                     BridgeProtocol.validateAllowedKeys(
                             req.payload(),
                             Set.of(
@@ -322,6 +502,10 @@ public final class BridgeUdsServer {
                     yield dispatcher.handleApplyConditional(req.payload());
                 }
                 case "poc.checkpointStatus" -> {
+                    if (mode != BridgeMode.POC_03) {
+                        throw new PocWorldOperations.BridgeOpException(
+                                "UNSUPPORTED", "poc.checkpointStatus is forbidden outside poc-03 mode");
+                    }
                     BridgeProtocol.validateAllowedKeys(req.payload(), Set.of(), "poc.checkpointStatus.payload");
                     yield dispatcher.handleCheckpointStatus();
                 }
@@ -329,7 +513,10 @@ public final class BridgeUdsServer {
                         "UNSUPPORTED", "Unsupported method: " + req.method());
             };
             return new FrameOutcome(
-                    BridgeProtocol.encodeOkResponse(req.requestId(), value), false, sessionEpoch, false);
+                    BridgeProtocol.encodeOkResponseOrLimitExceeded(req.requestId(), value),
+                    false,
+                    sessionEpoch,
+                    false);
         } catch (PocWorldOperations.BridgeOpException ex) {
             return new FrameOutcome(
                     BridgeProtocol.encodeErrorResponse(req.requestId(), ex.getErrorCode(), ex.getMessage(), false),
@@ -375,6 +562,79 @@ public final class BridgeUdsServer {
         return caps;
     }
 
+    public static JsonObject buildReadOnlyHandshakeValue(
+            WorldIdentityService.WorldIdentity worldId,
+            long sessionEpoch,
+            long currentCausalSeq) {
+        JsonObject value = new JsonObject();
+        value.addProperty("protocolVersion", BridgeProtocol.PROTOCOL_VERSION);
+        value.addProperty("mode", "read-only");
+        value.addProperty("pocMode", false);
+        value.addProperty("serverInstanceId", worldId.serverInstanceId());
+        value.addProperty("worldUid", worldId.worldUid());
+        value.addProperty("dimensionKey", worldId.dimensionKey());
+        value.addProperty("canonicalWorldId", worldId.canonicalWorldId());
+        value.addProperty("worldName", worldId.worldName());
+        value.addProperty("sessionEpoch", sessionEpoch);
+        value.add("capabilities", buildConservativeProductCapabilitiesJson());
+        value.addProperty("exclusiveEditingStatus", "READ_ONLY_MODE");
+        value.addProperty("minY", worldId.minY());
+        value.addProperty("maxY", worldId.maxY());
+        value.addProperty("causalSeq", currentCausalSeq);
+        return value;
+    }
+
+    public static JsonObject buildConditionalWriteCapabilitiesJson(boolean exclusiveIntact) {
+        JsonObject caps = new JsonObject();
+        caps.addProperty("conditionalWrite", exclusiveIntact);
+        caps.addProperty("exclusiveEditing", exclusiveIntact);
+        caps.addProperty("placementWithoutSupport", exclusiveIntact);
+        JsonArray readable = new JsonArray();
+        readable.add("minecraft:air");
+        readable.add("minecraft:stone");
+        readable.add("minecraft:oak_planks");
+        caps.add("readableBlocks", readable);
+        JsonArray writable = new JsonArray();
+        if (exclusiveIntact) {
+            writable.add("minecraft:stone");
+            writable.add("minecraft:oak_planks");
+        }
+        caps.add("writableBlocks", writable);
+        // Honest Stage 05 boundary: Stage 06 durable ledger, closure evidence & ownership are NOT ready yet
+        caps.addProperty("productWriteReady", false);
+        caps.addProperty("stage06DurableLedgerReady", false);
+        caps.addProperty("stage06ClosureEvidenceReady", false);
+        caps.addProperty("stage06OwnershipLedgerReady", false);
+        return caps;
+    }
+
+    public static JsonObject buildConditionalWriteHandshakeValue(
+            WorldIdentityService.WorldIdentity worldId,
+            long sessionEpoch,
+            long currentCausalSeq,
+            ExclusiveEditingGuard guard,
+            ShutdownCheckpointManager.ContinuityReport continuity) {
+        boolean exclusiveIntact = guard.isExclusiveEditingIntact();
+        JsonObject value = new JsonObject();
+        value.addProperty("protocolVersion", BridgeProtocol.PROTOCOL_VERSION);
+        value.addProperty("mode", "conditional-write");
+        value.addProperty("pocMode", false);
+        value.addProperty("serverInstanceId", worldId.serverInstanceId());
+        value.addProperty("worldUid", worldId.worldUid());
+        value.addProperty("dimensionKey", worldId.dimensionKey());
+        value.addProperty("canonicalWorldId", worldId.canonicalWorldId());
+        value.addProperty("worldName", worldId.worldName());
+        value.addProperty("sessionEpoch", sessionEpoch);
+        value.add("capabilities", buildConditionalWriteCapabilitiesJson(exclusiveIntact));
+        value.addProperty("exclusiveEditingStatus", guard.getStatusLabel());
+        value.add("exclusiveGuardStatus", guard.toStatusJson());
+        value.add("checkpointStatus", continuity.toJson());
+        value.addProperty("minY", worldId.minY());
+        value.addProperty("maxY", worldId.maxY());
+        value.addProperty("causalSeq", currentCausalSeq);
+        return value;
+    }
+
     public static JsonObject buildHandshakeValue(
             String serverInstanceId,
             PocWorldOperations.WorldIdentitySnapshot worldId,
@@ -397,6 +657,21 @@ public final class BridgeUdsServer {
         value.addProperty("maxY", worldId.maxY());
         value.add("checkpointStatus", continuity.toJson());
         return value;
+    }
+
+    private static final class SessionState {
+        final AtomicBoolean active = new AtomicBoolean(true);
+        volatile boolean authenticated = false;
+        volatile long sessionEpoch = 0L;
+
+        void markAuthenticated(long epoch) {
+            this.sessionEpoch = epoch;
+            this.authenticated = true;
+        }
+
+        void invalidate() {
+            this.active.set(false);
+        }
     }
 
     private record FrameOutcome(

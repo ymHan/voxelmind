@@ -219,15 +219,15 @@ rm -rf .local-mc-test/server/world
 
 ## 8. 문제 해결 가이드
 
-| 증상 / 로그 코드                                                   | 원인                                                                 | 조치 방법                                                                                                    |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `You need to agree to the EULA in order to run the server.`        | `.local-mc-test/server/eula.txt` 미동의                              | 공식 EULA 확인 후 개발자가 직접 `eula=true` 설정                                                             |
-| `[VoxelMindBridge] INIT_FAILED code=UNSUPPORTED_JAVA_VERSION`      | Java 21 이외 JVM으로 기동                                            | `java -version` 확인 후 OpenJDK 21(`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) 사용                      |
-| `[VoxelMindBridge] INIT_FAILED code=UNSUPPORTED_MINECRAFT_VERSION` | `1.21.11` 이외 Paper 서버에 배치                                     | Paper `1.21.11` Build `133` 사용 여부 확인                                                                   |
-| `[VoxelMindBridge] INIT_FAILED code=INVALID_CONFIG`                | `plugins/VoxelMindBridge/bridge-bootstrap.properties` 오타·미지원 키 | 허용 키(`mode=bootstrap-only`, `expectedMinecraftVersion=1.21.11`, `unexpectedPluginPolicy=warn\|fail`) 확인 |
-| `[VoxelMindBridge] ISOLATION_WARNING` 또는 `UNEXPECTED_PLUGINS`    | `.local-mc-test/server/plugins/`에 타 플러그인 존재                  | 격리 테스트 서버에서 `VoxelMindBridge` 외 플러그인 제거                                                      |
-| `FAILED TO BIND TO PORT`                                           | `127.0.0.1:25565` 이미 사용 중                                       | `ss -tln` 확인 후 기존 프로세스 정리 또는 `server.properties`의 `server-port` 변경                           |
-| `sha256sum: WARNING: 1 computed checksum did NOT match`            | 다운로드 손상 또는 위변조                                            | 해당 JAR 즉시 삭제 후 공식 Fill v3 URL에서 재다운로드                                                        |
+| 증상 / 로그 코드                                                   | 원인                                                                 | 조치 방법                                                                                                                                                         |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `You need to agree to the EULA in order to run the server.`        | `.local-mc-test/server/eula.txt` 미동의                              | 공식 EULA 확인 후 개발자가 직접 `eula=true` 설정                                                                                                                  |
+| `[VoxelMindBridge] INIT_FAILED code=UNSUPPORTED_JAVA_VERSION`      | Java 21 이외 JVM으로 기동                                            | `java -version` 확인 후 OpenJDK 21(`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) 사용                                                                           |
+| `[VoxelMindBridge] INIT_FAILED code=UNSUPPORTED_MINECRAFT_VERSION` | `1.21.11` 이외 Paper 서버에 배치                                     | Paper `1.21.11` Build `133` 사용 여부 확인                                                                                                                        |
+| `[VoxelMindBridge] INIT_FAILED code=INVALID_CONFIG`                | `plugins/VoxelMindBridge/bridge-bootstrap.properties` 오타·미지원 키 | 허용 모드(`bootstrap-only`/`read-only`/`conditional-write`/`poc-03`) 및 해당 모드별 필수/금지 키([README](../integrations/minecraft-paper-plugin/README.md)) 확인 |
+| `[VoxelMindBridge] ISOLATION_WARNING` 또는 `UNEXPECTED_PLUGINS`    | `.local-mc-test/server/plugins/`에 타 플러그인 존재                  | 격리 테스트 서버에서 `VoxelMindBridge` 외 플러그인 제거                                                                                                           |
+| `FAILED TO BIND TO PORT`                                           | `127.0.0.1:25565` 이미 사용 중                                       | `ss -tln` 확인 후 기존 프로세스 정리 또는 `server.properties`의 `server-port` 변경                                                                                |
+| `sha256sum: WARNING: 1 computed checksum did NOT match`            | 다운로드 손상 또는 위변조                                            | 해당 JAR 즉시 삭제 후 공식 Fill v3 URL에서 재다운로드                                                                                                             |
 
 ---
 

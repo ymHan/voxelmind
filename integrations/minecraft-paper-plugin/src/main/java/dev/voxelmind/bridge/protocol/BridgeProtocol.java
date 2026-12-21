@@ -23,11 +23,31 @@ public final class BridgeProtocol {
     public static final String PROTOCOL_VERSION = "mc-bridge-v1";
     public static final int MAX_MESSAGE_BYTES = 256 * 1024; // 256 KiB
 
+    public static final Set<String> READ_ONLY_METHODS = Set.of(
+            "bridge.handshake",
+            "bridge.health",
+            "world.readRegion");
+
+    public static final Set<String> CONDITIONAL_WRITE_METHODS = Set.of(
+            "bridge.handshake",
+            "bridge.health",
+            "world.readRegion",
+            "world.applyBlock");
+
+    public static final Set<String> POC_03_METHODS = Set.of(
+            "bridge.handshake",
+            "bridge.health",
+            "poc.readRegion",
+            "poc.applyConditional",
+            "poc.checkpointStatus");
+
     private static final Set<String> ENVELOPE_KEYS =
             Set.of("protocolVersion", "requestId", "method", "payload");
     private static final Set<String> ALLOWED_METHODS = Set.of(
             "bridge.handshake",
             "bridge.health",
+            "world.readRegion",
+            "world.applyBlock",
             "poc.readRegion",
             "poc.applyConditional",
             "poc.checkpointStatus");
@@ -46,6 +66,10 @@ public final class BridgeProtocol {
     }
 
     public static ParseResult parseRequestFrame(byte[] frameBytes) {
+        return parseRequestFrame(frameBytes, ALLOWED_METHODS);
+    }
+
+    public static ParseResult parseRequestFrame(byte[] frameBytes, Set<String> allowedMethods) {
         if (frameBytes == null || frameBytes.length == 0) {
             return ParseResult.fail(null, "INVALID_INPUT", "Empty NDJSON frame is forbidden");
         }
@@ -107,9 +131,9 @@ public final class BridgeProtocol {
         if (method == null) {
             return ParseResult.fail(requestId, "INVALID_INPUT", "Missing or invalid required field: method");
         }
-        if (!ALLOWED_METHODS.contains(method)) {
+        if (allowedMethods == null || !allowedMethods.contains(method)) {
             return ParseResult.fail(
-                    requestId, "UNSUPPORTED", "Method is not permitted by mc-bridge-v1 PoC: " + method);
+                    requestId, "UNSUPPORTED", "Method is not permitted in active bridge mode: " + method);
         }
 
         JsonElement payloadEl = obj.get("payload");
@@ -153,6 +177,22 @@ public final class BridgeProtocol {
         return (int) d;
     }
 
+    public static long requireExactLong(JsonObject obj, String field) {
+        JsonElement el = obj.get(field);
+        if (el == null || !el.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Missing integer field: " + field);
+        }
+        JsonPrimitive prim = el.getAsJsonPrimitive();
+        if (!prim.isNumber()) {
+            throw new IllegalArgumentException("Field must be an integer number: " + field);
+        }
+        double d = prim.getAsDouble();
+        if (!Double.isFinite(d) || d != Math.rint(d) || Math.abs(d) > 9_007_199_254_740_991.0d) {
+            throw new IllegalArgumentException("Field must be a finite safe integer: " + field);
+        }
+        return (long) d;
+    }
+
     public static boolean requireBoolean(JsonObject obj, String field) {
         JsonElement el = obj.get(field);
         if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
@@ -170,6 +210,28 @@ public final class BridgeProtocol {
         root.addProperty("ok", true);
         root.add("value", value);
         return GSON.toJson(root) + "\n";
+    }
+
+    /**
+     * Encodes an {@code ok: true} NDJSON response while strictly enforcing the {@value #MAX_MESSAGE_BYTES}
+     * UTF-8 byte ceiling. Never truncates oversized responses; returns an explicit {@code LIMIT_EXCEEDED}
+     * error envelope instead.
+     */
+    public static String encodeOkResponseOrLimitExceeded(String requestId, JsonObject value) {
+        String encoded = encodeOkResponse(requestId, value);
+        int utf8Bytes = encoded.getBytes(StandardCharsets.UTF_8).length;
+        if (utf8Bytes > MAX_MESSAGE_BYTES) {
+            return encodeErrorResponse(
+                    requestId,
+                    "LIMIT_EXCEEDED",
+                    "Encoded response ("
+                            + utf8Bytes
+                            + " UTF-8 bytes) exceeds maximum message limit of "
+                            + MAX_MESSAGE_BYTES
+                            + " bytes; truncation is forbidden",
+                    false);
+        }
+        return encoded;
     }
 
     public static String encodeErrorResponse(String requestId, String code, String message, boolean retryable) {

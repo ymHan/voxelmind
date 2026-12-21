@@ -1,6 +1,6 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~03단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 04단계(실제 세계 식별 및 관찰) 진입 가능 (`GO`)**
+- 상태: **M3 01~04단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 05단계(조건부 블록 변경) 진입 가능 (`GO`)**
 - 작성일: 2026-12-21 / 갱신일: 2026-12-21
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
@@ -29,8 +29,8 @@
 flowchart LR
   S01["01. 기술 조사·설계 (완료)"] --> S02["02. 격리 테스트 환경 (완료)"]
   S02 --> S03["03. 통신·안전 경계 PoC (완료)"]
-  S03 --> S04["04. 실제 세계 식별·관찰 (다음)"]
-  S04 --> S05["05. 조건부 블록 변경"]
+  S03 --> S04["04. 실제 세계 식별·관찰 (완료)"]
+  S04 --> S05["05. 조건부 블록 변경 (다음)"]
   S05 --> S06["06. 쓰기 종결·소유권 증거"]
   S06 --> S07["07. Minecraft WorldPort 어댑터"]
   S07 --> S08["08. 작업 서비스·CLI 통합"]
@@ -129,6 +129,7 @@ flowchart LR
 - **완료 조건**: 실제 Paper 서버에서 100셀 및 4,096셀 단일 틱 읽기 일관성·정식 SHA-256·HMAC 서명 검증 통과(블록 쓰기 0회).
 - **관련 AT/NFR**: `FR-02`, `NFR-01`, `ADR-0008`.
 - **다음 단계 진입 조건**: 모든 읽기/식별/출처 검증 테스트 통과.
+- **완료 판정 (2026-12-21): `PASS` (05단계 진입 `GO`).** 상세 실증 결과와 규모별 측정·256 KiB 경계·BlockState 한계·05단계 인계 사항은 [M3_WORLD_OBSERVATION_VERIFICATION.md](M3_WORLD_OBSERVATION_VERIFICATION.md)에 기록했다. `WorldIdentityService`·`RegionReader`·`EvidenceSigner` 및 인증된 제품용 읽기 전용 모드(`mode=read-only`: `bridge.handshake`, `bridge.health`, `world.readRegion`; `poc.*`/쓰기 전면 `UNSUPPORTED`)를 구현하고, JUnit 5(7개 스위트 · 28건) 및 실제 격리 Paper `1.21.11` Build `133` 복제본(`.local-mc-test/obs-04/`, 블록 쓰기 `0회`) 대상 Node 통합 테스트(2회 연속 통과: 100셀/4,096셀, 음수·4청크, 인접 4분할 비교 누락·중복 0건, TS SHA-256·`mcobs-v2` HMAC 교차 검증, 영속 단조 `causalSeq`, 1~4,096셀 응답 바이트·지연·틱 점유 측정, 월드 이름 변경 보존·교체 거절·Fail-Closed 기동 가드)와 루트 M2 385건 회귀 통과를 확인했다.
 
 ---
 
@@ -150,6 +151,7 @@ flowchart LR
 - **완료 조건**: 실제 Paper 서버에서 조건부 쓰기 원자성·멱등성·단독 편집 차단 테스트 100% 통과.
 - **관련 AT/NFR**: `FR-05`, `FR-07`, `NFR-04`, `Q-03`, `ADR-0010`.
 - **다음 단계 진입 조건 (Go/No-Go)**: 실제 서버에서 `WORLD_CONFLICT` 변경 0회 및 타 플러그인/명령 오염 탐지 100% 통과.
+- **완료 판정 (2026-12-21): `PASS` (06단계 진입 `GO`).** 상세 실증 증거·장애 주입·성능 측정·외부 편집 보호 한계·06단계 인계 조건은 [M3_CONDITIONAL_WRITE_VERIFICATION.md](M3_CONDITIONAL_WRITE_VERIFICATION.md)에 기록했다. `integrations/minecraft-paper-plugin/`에 `ConditionalBlockWriter`·`BlockMutationValidator`·`BlockMutationResult`·`ExclusiveEditingGuard` 및 opt-in `mode=conditional-write`(`productWriteReady: false` 정직 광고, `mode=read-only`·`poc-03`·`bootstrap-only` 무회귀 보존)를 구현하고, JUnit 5(10개 스위트 · 39건) 및 실제 격리 Paper `1.21.11` Build `133` 복제본(`.local-mc-test/write-05/`, `127.0.0.1:25568`) 대상 통합 테스트(`tests/minecraft-conditional-write.integration.mjs`)에서 무지지 `stone`/`oak_planks`, 13개 음수·청크 경계 좌표, `minY`/`maxY-1`, 원점·청크 경계 동시 경쟁, 다중 구역·다중 청크 격리, 콘솔 `/setblock` 차단·오염 잠금, 오프라인 변조·타 플러그인·`SIGKILL` 잠금, 응답 유실 `UNKNOWN`(자동 재발행 0회), 단일/경계 청크 성능 실측(메인 스레드 중앙값 ~0.5ms, RTT ~50.4ms) 및 기존 04단계 관찰·M2 385건 전체 회귀 통과를 확인했다. (전체 영속 `bridge-ledger.log` WAL, `world.resolveWrite` 펜싱·종결 증거 및 영속 `OwnershipLedger`/`RecoveryGuard`는 계획대로 06단계로 분리 인계.)
 
 ---
 

@@ -1,6 +1,6 @@
 # VoxelMind 개발 로드맵
 
-- 상태: M0·M1·M2 완료 확인 / M3 01~03단계 완료 (`PASS`, `ADR-0009~0011` 채택) · 04단계(실제 세계 식별·관찰) 진입 가능 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-21
+- 상태: M0·M1·M2 완료 확인 / M3 01~04단계 완료 (`PASS`, `ADR-0009~0011` 채택) · 05단계(조건부 블록 변경) 진입 가능 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-21
 - 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md), [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md)
 
 날짜나 진행률 대신 의존성과 완료 증거로 다음 단계 진입을 판단한다.
@@ -139,6 +139,10 @@
   - 사용자 승인과 직접 EULA 동의 하에 Minecraft `1.21.11` / Paper Build `133` 공식 JAR 무결성 검증, `.local-mc-test/` 로컬 루프백(`127.0.0.1:25565`) 격리 Creative Superflat 테스트 월드 생성·재기동, `VoxelMindBridge` 실제 Enable/Disable, `stop` 정상 종료, 5종 장애 주입 검증 및 기존 M2 385건 전체 회귀 통과를 확인했다(브리지 IPC·블록 변경은 미구현, 03단계 이후 범위).
 - **M3 03/12 서버 통신 및 안전 경계 기술 실증(PoC) 완료 (2026-12-21, `PASS` / `GO` — `ADR-0009~0011` 채택)**:
   - 상세 실증 증거는 [M3_BRIDGE_POC.md](M3_BRIDGE_POC.md)에 기록했다. 실제 Paper `1.21.11` Build `133` + Node.js 24 환경(`scripts/poc/minecraft-bridge/verify.mjs`, 2회 연속 통과)에서 PoC 1~5(Java 21 UDS `0700`/`0600` NDJSON·토큰 회전·`256 KiB` 경계, Paper 메인 스레드 조건부 쓰기·동시 경쟁, 무지지 `stone`/`oak_planks` 배치·`applyPhysics` 비교·재시작 영속 보존, 2단계 정상 종료 체크포인트·오프라인 변조·0변경 포함 `SIGKILL` 무효화)를 실증 통과하고 [ADR-0009](adr/0009-minecraft-platform-and-adapter.md)~[ADR-0011](adr/0011-minecraft-bridge-protocol.md)을 **`채택`** 으로 승격했다. 전체 `bridge-ledger`, 종결 펜싱·소유권 원장, `@voxelmind/minecraft-adapter` 및 CLI 통합은 M3 04~12단계 대상이다.
+- **M3 04/12 실제 세계 식별 및 관찰 엔진 완료 (2026-12-21, `PASS` — 05단계 `GO`)**:
+  - 상세 검증 증거·규모별 측정·256 KiB 경계·BlockState 확장성은 [M3_WORLD_OBSERVATION_VERIFICATION.md](M3_WORLD_OBSERVATION_VERIFICATION.md)에 기록했다. `integrations/minecraft-paper-plugin/`에 `WorldIdentityService`·`RegionReader`·`EvidenceSigner`와 인증된 제품용 읽기 전용 모드(`mode=read-only`: `bridge.handshake`, `bridge.health`, `world.readRegion`; PoC 및 쓰기 메서드 전면 차단)를 구현하고, JUnit 5(28건) 및 실제 격리 Paper `1.21.11` Build `133` 복제본(블록 쓰기 `0회`) 대상 Node 통합 테스트(`tests/minecraft-world-observation.integration.mjs`, 2회 연속 통과)에서 100/4,096셀 단일 틱 스캔, 음수 `floorDiv`·4청크·인접 4분할 비교(누락·중복 0건), TS 정규 SHA-256 및 `mcobs-v2` HMAC 교차 검증, 영속 단조 `causalSeq`, 1~4,096셀 응답 바이트·지연·틱 점유 측정, 월드 이름 변경 보존·교체 거절 및 256 KiB 초과 잘림 금지를 검증했다. 조건부 쓰기·원장·종결·소유권·`@voxelmind/minecraft-adapter`·CLI 통합은 M3 05~12단계 대상이다.
+- **M3 05/12 실제 Minecraft 조건부 블록 변경 및 단독 편집 보호 완료 (2026-12-21, `PASS` — 06단계 `GO`)**:
+  - 상세 검증 증거·장애 주입·성능 측정·외부 편집 보호 한계는 [M3_CONDITIONAL_WRITE_VERIFICATION.md](M3_CONDITIONAL_WRITE_VERIFICATION.md)에 기록했다. `integrations/minecraft-paper-plugin/`에 `ConditionalBlockWriter`·`BlockMutationValidator`·`BlockMutationResult`·`ExclusiveEditingGuard`와 opt-in `mode=conditional-write`(`productWriteReady: false` 정직 보고, 기존 `read-only`·`poc-03`·`bootstrap-only` 무회귀 보존)를 구현하고, JUnit 5(39건) 및 격리 Paper `1.21.11` Build `133` 복제본(`.local-mc-test/write-05/`) 통합 테스트(`tests/minecraft-conditional-write.integration.mjs`)에서 Paper 메인 스레드 11단계 원자적 조건부 쓰기, 무지지 `stone`/`oak_planks`, 13개 음수·청크 경계 좌표, `minY`/`maxY-1`, 원점·청크 경계 동시 경쟁, 다중 구역·다중 청크 격리, 콘솔 `/setblock`·오프라인 변조·타 플러그인·`SIGKILL` 오염 잠금(이후 쓰기 `0회`), 응답 유실 `UNKNOWN`(자동 재발행 `0회`), 04단계 관찰 및 M2 385건 무회귀를 검증했다. 영속 `bridge-ledger.log`·`world.resolveWrite` 종결 증거·영속 `OwnershipLedger`/`RecoveryGuard`·`@voxelmind/minecraft-adapter`·CLI 통합은 M3 06~12단계 대상이다.
 
 ### M4 — 실제 LLM 연동
 
