@@ -1,7 +1,7 @@
 # ADR-0010: 실제 Minecraft 조건부 쓰기 안전성, 단독 편집 격리 및 변경 소유권 (`Q-03`)
 
-- 상태: **제안** (사용자 검토·채택 및 M3 03~06단계 기술 실증 대기 — 미채택)
-- 작성일: 2026-12-21
+- 상태: **채택** (M3 03단계 실제 Paper `1.21.11` Build `133` 메인 스레드 원자성·체크포인트·오프라인 변조·`SIGKILL` 기술 실증 통과 — 채택일: 2026-12-21; 전체 영속 원장·종결 펜싱·소유권 원장은 M3 05~06단계 구현·실증 대상)
+- 작성일: 2026-12-21 / 채택일: 2026-12-21
 - 적용 범위: M3 실제 Minecraft 서버에서의 조건부 블록 변경(`FR-07`), 검증 가능한 단독 편집 세계(`Q-03`), `UNKNOWN` 처리 종결 및 격리 유지(`AT-10`, `ADR-0005`, `ADR-0008`), 영속 변경 소유권 및 동일 값 외부 편집 방어(`FR-10`, `AT-05`), 세계 식별 및 재접속 안전성
 - 연결: [ROADMAP.md](../ROADMAP.md), [REQUIREMENTS.md](../REQUIREMENTS.md), [INTERFACES.md](../INTERFACES.md), [SECURITY.md](../SECURITY.md), [M3_TECHNICAL_REVIEW.md](../M3_TECHNICAL_REVIEW.md), [ADR-0003](0003-single-process-execution.md), [ADR-0005](0005-durable-start-world-quarantine.md), [ADR-0008](0008-observation-and-closure-evidence.md), [ADR-0009](0009-minecraft-platform-and-adapter.md), [ADR-0011](0011-minecraft-bridge-protocol.md)
 
@@ -28,7 +28,10 @@
    - **플레이어 및 환경 변경 차단**: `max-players=0`(예외적 관찰 허용 시 `spectator` 화이트리스트 전용) + `BlockBreakEvent`, `BlockPlaceEvent`, `PlayerInteractEvent`, `PlayerBucket*Event`, `EntityExplodeEvent`, `BlockExplodeEvent`, `BlockPiston*Event`, `BlockBurnEvent`, `BlockFadeEvent`, `BlockFromToEvent`, `StructureGrowEvent`, `EntityChangeBlockEvent`를 `EventPriority.LOWEST`에서 취소하고 발생 시 오염 로그를 남긴다.
    - **타 플러그인 금지**: `onEnable()` 및 매 쓰기 직전에 `Bukkit.getPluginManager().getPlugins()`가 `VoxelMindBridge` 단독(1개)인지 검증한다. 타 플러그인이 1개라도 감지되면 즉시 `exclusiveEditing = false`로 강등하고 모든 쓰기를 거절한다.
    - **콘솔·명령 통제**: `ServerCommandEvent` 및 `PlayerCommandPreprocessEvent`에서 세계 변경 가능 명령(`/setblock`, `/fill`, `/clone`, `/execute`, `/summon`, `/data`, `/gamerule`, `/forceload`, `/reload` 등)을 차단한다. 우회 실행이 감지되거나 차단이 비활성화된 테스트 주입 시 즉시 해당 세계의 **`exclusiveEpochBroken = true`** 를 영속 기록해 기존 모든 소유권 증거를 무효화한다.
-   - **재시작 간 연속성 검증 (오프라인 편집 탐지)**: 정상 종료(`onDisable`) 시 테스트 대상 영역의 블록 상태 해시(및 실증 가능 시 대상 `r.*.mca` 파일 체크포인트)와 `bridgeLedgerSeq`를 서명된 `shutdown-checkpoint.json`에 `fsync` 기록한다. 다음 기동 시 체크포인트가 없거나(비정상 크래시/`SIGKILL`), 해시가 불일치하거나(오프라인 월드 편집·백업 복원), 타 플러그인이 추가된 경우 **`exclusiveContinuityIntact = false`** 로 전환하여 이전 모든 소유권 레코드를 영구 무효화한다.
+   - **재시작 간 연속성 검증 (2단계 체크포인트 + 오프라인 편집 탐지 — 2026-12-21 실증 반영)**:
+     - 기동 시 `active-session.json` 존재 여부를 먼저 확인해 이전 실행의 비정상 종료(`SIGKILL`/크래시)를 탐지하고, `boot-history.json`의 `latestStartedBootSeq`와 `shutdown-checkpoint.json`의 `bootSeq`·SHA-256 무결성·세계 식별자·테스트 영역 논리 블록 상태 SHA-256(`regionStateHash`)을 검증한 뒤, 작업 수락 전 즉시 신규 `active-session.json`과 증가된 `bootSeq`를 `fsync` 기록한다(정상 종료 후 0변경 `SIGKILL` 시에도 이전 체크포인트 재사용 원천 차단).
+     - **실증 발견 반영 ([M3_BRIDGE_POC.md](../M3_BRIDGE_POC.md))**: 실제 Paper `1.21.11`에서 `onDisable()` 종료 이후 서버 코어가 Moonrise 청크 I/O를 비동기 최종 플러시하므로 `onDisable()` 시점의 원시 `r.*.mca` 파일 해시는 정상 재시작에서도 변동될 수 있음을 확인했다. 따라서 연속성 판정의 권위 기준은 **2단계 세션 마커(`active-session.json` + `bootSeq`) + 결정론적 논리 블록 상태 해시(`regionStateHash`)** 로 확정하고, `.mca` 해시는 진단 메타데이터로만 활용한다.
+     - 체크포인트 누락·손상·타 세계 혼입·논리 상태 불일치(오프라인 편집/백업 복원)·비정상 종료·타 플러그인 감지 시 즉시 `exclusiveContinuityIntact = false` 및 `priorOwnershipTrusted = false`로 전환해 기존 소유권 증거를 전면 무효화한다.
 
 ### 2. 서버 측 영속 원장, `UNKNOWN` 처리 종결 및 지연 적용 제거
 
@@ -69,13 +72,10 @@
 3. **로컬 호스트 root 변조 한계**: 로컬 호스트의 root 권한자가 서버 `.mca` 파일과 플러그인 비밀키·원장·체크포인트를 동시에 위조하는 위협은 단일 호스트 로컬 저장소([ADR-0006](0006-durable-journal-storage.md))의 신뢰 경계 밖이며, 이를 숨기지 않고 제한으로 명시한다.
 4. **기술 실증 실패 시**: 아래 필수 실증 항목 중 하나라도 충족하지 못하면 **안전 계약을 완화해 진행하지 않고 M3 해당 단계를 중단(NO-GO)** 한다.
 
-## 기술 실증 필수 항목 (M3 03·05·06·10단계)
+## 기술 실증 현황 및 후속 검증 대상 (2026-12-21 업데이트)
 
-1. Paper 메인 스레드 `callSyncMethod()` 안에서 동시 요청·플레이어/명령 이벤트 주입 시 `read → compare → setType` 원자성 및 `WORLD_CONFLICT` 정확성.
-2. 타 플러그인 로드·콘솔 `/setblock` 주입·플레이어 편집 시도 시 차단 및 `exclusiveEpochBroken` / 소유권 무효화 동작.
-3. 정상 `stop` 시 `world.save()`와 테스트 영역 체크포인트 해시의 재기동 일치성, 및 오프라인 블록 변조 후 재기동 시 불일치 탐지.
-4. 소켓 강제 단절·응답 유실·지연 패킷 재전송 주입 시 `resolve()` 메인 스레드 펜싱·툼스톤의 지연 적용 0회 및 `ADR-0008` 격리 해제.
-5. Paper JVM `SIGKILL` 직후 재기동 시 미완료 WAL의 `CLOSED(UNKNOWN)` 확정 및 소유권 무효화(`OWNERSHIP_UNPROVEN`).
+1. **M3 03단계 실증 완료 ([M3_BRIDGE_POC.md](../M3_BRIDGE_POC.md))**: Paper 메인 스레드(`Server thread`) `callSyncMethod()` 단일 콜백 조건부 쓰기·동시 경쟁(`1 APPLIED + 1 WORLD_CONFLICT`), 2회 연속 정상 종료 체크포인트 일치, 실제 오프라인 콘솔 `setblock` 변조 탐지(`OFFLINE_WORLD_TAMPER_DETECTED`), 체크포인트 손상/누락/타 세계/비인가 플러그인 탐지, 0변경 및 쓰기 직후 `SIGKILL` 연속성 무효화(`UNCLEAN_PREVIOUS_SHUTDOWN`).
+2. **M3 05~10단계 후속 구현·실증 필수 (아직 미검증)**: 서버 `bridge-ledger.log`(`fsync`) 멱등·충돌·`IN_PROGRESS` WAL 크래시 복원, `resolveWrite` 구 세션 epoch 펜싱·툼스톤 지연 프레임 차단, 전체 `OwnershipLedger` 및 `RecoveryGuard` 동일 값 외부 편집 방어, 콘솔·이벤트 실시간 차단 리스너.
 
 ## 재검토 조건
 

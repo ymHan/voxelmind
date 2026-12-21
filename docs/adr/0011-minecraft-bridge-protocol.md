@@ -1,7 +1,7 @@
 # ADR-0011: Minecraft 브리지 로컬 통신 프로토콜, 인증 및 종결 펜싱 규약
 
-- 상태: **제안** (사용자 검토·채택 및 M3 03단계 통신 PoC 검증 대기 — 미채택)
-- 작성일: 2026-12-21
+- 상태: **채택** (M3 03단계 실제 Paper `1.21.11` ↔ Node.js 24 `AF_UNIX` NDJSON 통신·권한·토큰·경계 실증 통과 — 채택일: 2026-12-21; `WriteDispatch` 동기 어댑터·세션 펜싱·HMAC 검증기는 M3 04~07단계 구현·실증 대상)
+- 작성일: 2026-12-21 / 채택일: 2026-12-21
 - 적용 범위: `packages/minecraft-adapter` (TypeScript) ↔ `integrations/minecraft-paper-plugin` (`VoxelMindBridge`, Java 21) 간 로컬 통신 전송 계층, 인증, 메시지 검증, `WriteDispatch` 동기 경계, 서버 원장 툼스톤/펜싱 프로토콜
 - 연결: [INTERFACES.md](../INTERFACES.md), [SECURITY.md](../SECURITY.md), [M3_TECHNICAL_REVIEW.md](../M3_TECHNICAL_REVIEW.md), [ADR-0007](0007-world-lock-and-service-ownership.md), [ADR-0008](0008-observation-and-closure-evidence.md), [ADR-0009](0009-minecraft-platform-and-adapter.md), [ADR-0010](0010-minecraft-write-safety-and-ownership.md)
 
@@ -74,14 +74,12 @@
 - **직접 Raw TCP (`127.0.0.1`)**: UDS 대비 로컬 OS 권한 격리가 약하고 HTTP 대비 디버깅 편의도 없음 → **기각**.
 - **RCON / Minecraft 게임 프로토콜**: [ADR-0009](0009-minecraft-platform-and-adapter.md)에서 기술·보안상 불가로 **기각**.
 
-## 결과 및 기술 실증 필수 조건
+## 결과 및 기술 실증 현황 (2026-12-21 업데이트)
 
 - **장점**: 외부 의존성 0개, 외부 포트 0개, M2 UDS IPC 패턴과 일관성 유지, `WriteDispatch` 동기 경계와 `ADR-0008` 증거 계약을 1:1로 만족.
-- **비용**: Java 측에서 `ServerSocketChannel(UNIX)` + NDJSON 프레이밍(~150~250줄)과 파일 권한(`PosixFilePermissions` `rw-------`) 처리를 직접 구현·검증해야 한다.
-- **M3 03단계 PoC 필수 검증**:
-  1. Linux/WSL2 `ext4`에서 Java 21 `ServerSocketChannel(UNIX)` 생성 소켓에 `0600` 권한 적용 및 Node.js 24 `net.createConnection()` 양방향 통신.
-  2. `WriteDispatch` 취소 시 소켓 0바이트 전송, 전송 직후 강제 소켓 단절 시 `UNKNOWN` 분류, `resolveWrite` 세션 epoch 펜싱·툼스톤의 지연 프레임 차단.
-  3. UDS 상호운용성에서 예기치 않은 JDK/WSL2 제약이 확인되면 즉시 2순위 대안(Loopback `127.0.0.1` `jdk.httpserver` + `0600` Bearer 토큰)으로 전환하며, 안전 계약은 전혀 완화하지 않는다.
+- **비용**: Java 측에서 `ServerSocketChannel(UNIX)` + NDJSON 프레이밍과 파일 권한(`PosixFilePermissions` `rw-------`) 처리를 직접 관리해야 한다.
+- **M3 03단계 PoC 실증 완료 ([M3_BRIDGE_POC.md](../M3_BRIDGE_POC.md))**: Linux/WSL2 `ext4`에서 Java 21 `ServerSocketChannel(UNIX)` `0600` 소켓·`0700` 런타임 디렉터리·`107B` UTF-8·`drvfs`/`9p` 거절·32B CSPRNG 회전 토큰·`256 KiB` 경계·분할/다중 프레임·`SIGKILL` 잔존 소켓 복구·Node.js 24 `node:net` 양방향 통신을 2회 연속 실증 통과했다(1순위 `AF_UNIX` NDJSON 확정).
+- **후속 구현·실증 대상 (M3 04~07단계, 아직 미검증)**: `WriteDispatch` 동기 전송 취소 0바이트 검증, `world.resolveWrite` 구 세션 epoch 펜싱·툼스톤 지연 프레임 차단, `bridge.secret` HMAC `ClosureProofVerifier`·`ObservationProvenanceVerifier`.
 
 ## 재검토 조건
 

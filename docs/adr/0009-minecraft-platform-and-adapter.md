@@ -1,7 +1,7 @@
 # ADR-0009: 실제 Minecraft 플랫폼, 서버 배포판 및 어댑터 방식 (`Q-01`)
 
-- 상태: **제안** (사용자 검토·채택 및 M3 02~03단계 기술 실증 대기 — 미채택)
-- 작성일: 2026-12-21
+- 상태: **채택** (M3 02~03단계 실제 Paper `1.21.11` Build `133` 기술 실증 통과 — 검토·채택일: 2026-12-21; 제품 `WorldPort` 어댑터·원장 구현은 M3 04~07단계 대상)
+- 작성일: 2026-12-21 / 채택일: 2026-12-21
 - 적용 범위: M3 실제 Minecraft Java Edition 연동 환경(`Q-01`), 서버 측 브리지 확장, `@voxelmind/minecraft-adapter`, 초기 블록 매핑 및 최소 권한 정책
 - 연결: [ROADMAP.md](../ROADMAP.md), [REQUIREMENTS.md](../REQUIREMENTS.md), [INTERFACES.md](../INTERFACES.md), [SECURITY.md](../SECURITY.md), [M3_TECHNICAL_REVIEW.md](../M3_TECHNICAL_REVIEW.md), [ADR-0001](0001-monorepo-typescript.md), [ADR-0002](0002-provider-world-boundaries.md), [ADR-0003](0003-single-process-execution.md), [ADR-0010](0010-minecraft-write-safety-and-ownership.md), [ADR-0011](0011-minecraft-bridge-protocol.md)
 
@@ -46,6 +46,7 @@
   - 읽기·목표 상태 검사·제한된 `RECOVERY` 복원 전용:
     - `minecraft:air` ↔ `org.bukkit.Material.AIR`
   - **공기 변종 비치환 규칙**: `minecraft:cave_air` (`Material.CAVE_AIR`), `minecraft:void_air` (`Material.VOID_AIR`)는 `minecraft:air`로 임의 치환하지 않고 `Material#getKey().toString()` 그대로 반환한다.
+  - **`applyPhysics` 실증 반영 (2026-12-21, [M3_BRIDGE_POC.md](../M3_BRIDGE_POC.md))**: Paper `1.21.11` Build `133` 실증에서 `stone`·`oak_planks` 무지지 배치(`y=3`)는 `applyPhysics=false`와 `true` 모두 18틱 및 재시작 이후 동일하게 보존됨을 확인했다. Paper Javadoc의 `applyPhysics=false` 주의 권고를 존중해 M3 비활성 고체 배치 기본값은 표준 `applyPhysics=true`로 정하되 허용 블록을 비활성 고체로 엄격 제한한다.
   - **비허용 블록**: 중력(`sand`, `gravel`, `*_concrete_powder`), 유체(`water`, `lava`), 레드스톤, 컨테이너, 블록 엔티티, 명령 블록은 읽기 시 namespaced ID 정규화만 허용하고 쓰기 시 서버·어댑터 양측에서 `UNSUPPORTED`로 거절한다.
 - **`WorldCapabilities` 선언 기준** (M3 03단계 PoC 통과 후 활성화):
   - `conditionalWrite: true` (메인 스레드 원자 비교·변경 실증 시)
@@ -88,11 +89,10 @@
   - Paper `1.21.x`는 최신 릴리스(`26.x`) 대비 upstream 보안 패치가 중단(EOL)될 수 있으므로, 반드시 **외부 포트 비공개 로컬 격리 테스트 전용**으로만 사용한다.
   - 실제 서버 JAR 다운로드 및 `eula.txt` 동의는 자동화하지 않으며 개발자가 직접 수행한다.
 
-## 기술 실증 필수 조건 (채택 전·구현 중 검증)
+## 기술 실증 결과 및 남은 구현 범위 (2026-12-21 업데이트)
 
-1. Paper `1.21.x` 헤드리스 서버 기동 및 `VoxelMindBridge` 로딩(Java 21 + Gradle Wrapper).
-2. `Block#setType`을 통한 `minecraft:stone`/`minecraft:oak_planks` 무지지 배치 및 서버 재시작 후 `.mca` 영속 보존.
-3. Paper `1.21.x`에서 `Material#getKey().toString()`과 `World#getUID()`·`getMinHeight()`·`getMaxHeight()` 정확성.
+1. **실증 완료 ([M3_ENVIRONMENT_VERIFICATION.md](../M3_ENVIRONMENT_VERIFICATION.md), [M3_BRIDGE_POC.md](../M3_BRIDGE_POC.md))**: Paper `1.21.11` Build `133` 헤드리스 기동·`VoxelMindBridge` 로딩(Java 21 + Gradle Wrapper `8.14.3`), `Block#setType` 무지지 `stone`/`oak_planks` 배치 및 재시작 영속 보존, `Material#getKey()`·`World#getUID()`·`getMinHeight()`(`-64`)·`getMaxHeight()`(`320`) 확인.
+2. **후속 구현·검증 대상 (미완성 — 완료로 간주하지 않음)**: `@voxelmind/minecraft-adapter` 제품 패키지(M3 07단계), `apps/cli` `--profile minecraft` 통합(M3 08단계), 기준 집 80블록 실제 건축·성능 측정(M3 09~11단계).
 
 ## 재검토 조건
 
