@@ -1,6 +1,6 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~11단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 12단계(M3 전체 통합 검증·완료 판정) 진입 가능 (`GO`)**
+- 상태: **M3 01~12단계 전체 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · M4(`Q-02` 실제 LLM 연동) 진입 가능 (`GO`, 조건부)**
 - 작성일: 2026-12-21 / 갱신일: 2026-12-22
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
@@ -37,7 +37,7 @@ flowchart LR
   S08 --> S09["09. 실제 기준 집 건축 (AT-01) (완료)"]
   S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10) (완료)"]
   S10 --> S11["11. 실제 성능 측정·지원 규모 확정 (완료)"]
-  S11 --> S12["12. M3 전체 통합 검증 (PASS/GO) (다음)"]
+  S11 --> S12["12. M3 전체 통합 검증 (PASS/GO) (완료)"]
 ```
 
 ---
@@ -308,3 +308,4 @@ flowchart LR
 - **완료 조건**: `ROADMAP.md` M3 완료 증거 충족, 미해결 제한(오프라인 root 변조, `SIGKILL` 시 `CLOSED(UNKNOWN)` 소유권 제외, 실제 지원 규모) 공개, M4(`Q-02`) 진입 판정 기록.
 - **관련 AT/NFR**: `AT-01~05`, `AT-07`, `AT-10`, `NFR-01~08`, `FR-01~12` (자연어 해석 품질 제외).
 - **다음 단계 진입 조건**: M3 12/12 `PASS` 및 M4(`Q-02` 실제 LLM 연동) 준비 `GO` 판정.
+- **완료 판정 (2026-12-22): `PASS` / M3 전체 마일스톤 `PASS` (M4 진입 `GO` — `Q-02` 확정 조건부).** 상세 감사 결과·요구사항 및 인수 테스트 추적표·안전 계약 감사·11단계 성능 독립 재검산(P3 단위·환산·표현 3건 수정)·M4 및 M6~M12 확장성 평가는 [M3_VERIFICATION.md](M3_VERIFICATION.md), 실제 CLI 데모 가이드 및 `.local-mc-test/final-12/` 18단계 마스킹 실행 기록은 [M3_CLI_DEMO.md](M3_CLI_DEMO.md)에 기록했다. 기존 `.local-mc-test/{build-09,fault-10,benchmark-11}/` 및 `docs/assets/*` 원본을 SHA-256 100% 보존하고, Java 클린 빌드(48건) 및 루트 TypeScript 무캐시 2회 연속 회귀(11패키지 92파일 428건) 통과를 확인했다.

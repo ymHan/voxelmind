@@ -1,8 +1,8 @@
 # VoxelMind 제품 요구사항
 
-- 상태: P0-03 초기 제품 방향 채택 / 1단계(모의 세계 + 모의 LLM + CLI, M2) 검증 완료 (`PASS`) · 2단계(M3) 01~03단계 완료 (`ADR-0009~0011` 채택, 제품 `WorldPort`·CLI 통합 전) · 3~4단계 미실행
-- 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-21
-- 상위 문서: [프로젝트 비전](VISION.md) · 검증 보고서: [M2 최종 검증 보고서](M2_VERIFICATION.md)
+- 상태: P0-03 초기 제품 방향 채택 / 1단계(모의 세계 + 모의 LLM + CLI, M2) 검증 완료 (`PASS`) · 2단계(실제 Minecraft + 모의 LLM + CLI, M3) 검증 완료 (`PASS`, `ADR-0009~0011` 채택) · 3~4단계 미실행
+- 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-22
+- 상위 문서: [프로젝트 비전](VISION.md) · 검증 보고서: [M2 최종 검증 보고서](M2_VERIFICATION.md) · [M3 최종 검증 보고서](M3_VERIFICATION.md)
 
 ## 1. 초기 제품 범위
 
@@ -126,15 +126,15 @@ MCP 단계 진입 전 최소 한 호스트에서 신뢰할 수 있는 사용자 
 크기·재료·출입구가 서로 다른 대표 요청 최소 3개에 필수 속성을 사전 정의하고 설계에 전부
 반영되는지 확인한다. 모호한 요청·범위 밖 요청도 각각 포함하며 쓰기 0회와 설명을 요구한다.
 표현별 성공률·호출 수·비용은 이 평가 집합에서 측정한다.
-현재 검증 현황(2026-12-20): **1단계(모의 세계 + 모의 LLM + CLI)**는 [M2 최종 검증 보고서](M2_VERIFICATION.md)와 [M2 CLI 데모 기록](M2_CLI_DEMO.md)을 통해 `AT-01~11` 및 `NFR-01~08` 통과를 확인했으며, **2~4단계(실제 Minecraft·실제 LLM·MCP)**는 미실행 상태다.
+현재 검증 현황(2026-12-22): **1단계(모의 세계 + 모의 LLM + CLI)**는 [M2 최종 검증 보고서](M2_VERIFICATION.md)와 [M2 CLI 데모 기록](M2_CLI_DEMO.md)으로 `AT-01~11` 및 `NFR-01~08` 통과를 확인했고, **2단계(실제 Minecraft + 모의 LLM + CLI)**는 [M3 최종 검증 보고서](M3_VERIFICATION.md)와 [M3 실제 CLI 데모](M3_CLI_DEMO.md)로 실제 Paper `1.21.11` Build `133` 서버에서 `AT-01~05`, `AT-10` 및 지원 규모 확정을 통과했다. **3~4단계(실제 LLM·MCP)**는 미실행 상태다.
 
 ## 6. 남은 결정
 
 | ID   | 질문                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 결정 시점                        | 결정 전 가능한 작업            |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------------------------------ |
-| Q-01 | 모의 목록 stone·oak_planks와 지지 없는 비활성 고체 배치는 기준에 반영. **설계 채택 및 M3 02~03단계 PoC 실증 완료** ([ADR-0009](adr/0009-minecraft-platform-and-adapter.md), [M3_BRIDGE_POC.md](M3_BRIDGE_POC.md)): Minecraft `1.21.11` / Paper Build `133` + OpenJDK 21 + Gradle Wrapper `8.14.3` + `VoxelMindBridge` + `AF_UNIX` NDJSON + `@voxelmind/minecraft-adapter` 확정(무지지 `stone`/`oak_planks` 배치·재시작 영속 보존 실증 완료; 제품 어댑터·CLI 통합은 M3 07~09단계)                   | 설계 확정 (제품 구현 M3 07~09)   | M3 04~07 구현                  |
-| Q-02 | 구조화된 출력·압축 상태·실패 포함 집계·사용량 불명 시 중단은 계약에 반영. 실제 공급자·모델·8,000토큰 적합성·금액 한도·전송 동의는 미정                                                                                                                                                                                                                                                                                                                                                             | 실제 모델 연동 전                | 모의 공급자·예산 검증          |
-| Q-03 | 원자적 조건부 쓰기 또는 검증된 단독 편집을 필수 실행 조건으로 적용. **설계 채택 및 M3 03단계 핵심 PoC 실증 완료** ([ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md), [ADR-0011](adr/0011-minecraft-bridge-protocol.md), [M3_BRIDGE_POC.md](M3_BRIDGE_POC.md)): Paper 메인 스레드 조건부 쓰기·동시 경쟁·2단계 정상 종료 체크포인트·오프라인 변조·`SIGKILL` 무효화 실증 완료(전체 영속 원장·종결 펜싱·소유권·복구는 M3 05~10단계 구현·검증)                                              | 설계 확정 (제품 검증 M3 05~10)   | M3 05~10 구현                  |
+| Q-01 | 모의 목록 stone·oak_planks와 지지 없는 비활성 고체 배치는 기준에 반영. **해소 (설계 채택 및 M3 전체 검증 완료)** ([ADR-0009](adr/0009-minecraft-platform-and-adapter.md), [M3_VERIFICATION.md](M3_VERIFICATION.md)): Minecraft `1.21.11` / Paper Build `133` + OpenJDK 21 + Gradle Wrapper `8.14.3` + `VoxelMindBridge` v0.1.0 (`mode=bridge-v1`) + `AF_UNIX` NDJSON + `@voxelmind/minecraft-adapter` + `apps/cli --profile minecraft` 통합·실증 완료                                              | 해소 (M3 완료)                   | —                              |
+| Q-02 | 구조화된 출력·압축 상태·실패 포함 집계·사용량 불명 시 중단은 계약에 반영. 실제 공급자·모델·8,000토큰 적합성·금액 한도·전송 동의는 미정                                                                                                                                                                                                                                                                                                                                                             | 실제 모델 연동 전 (M4)           | 모의 공급자·예산 검증 완료     |
+| Q-03 | 원자적 조건부 쓰기 또는 검증된 단독 편집을 필수 실행 조건으로 적용. **해소 (설계 채택 및 M3 전체 검증 완료)** ([ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md), [ADR-0011](adr/0011-minecraft-bridge-protocol.md), [M3_VERIFICATION.md](M3_VERIFICATION.md)): Paper 메인 스레드 조건부 쓰기·영속 `BridgeLedger`/`OwnershipLedger`·`SessionFenceStore`·`ExclusiveEditingGuard`·`RecoveryGuard`·2단계 정상 종료 체크포인트 및 `AT-01~05`/`AT-10` 실증 완료                              | 해소 (M3 완료)                   | —                              |
 | Q-04 | 쓰기 전 영속 저장·재시작 대조·비밀정보 제외는 계약에 반영. **설계 채택 및 M2 구현·검증 완료** ([ADR-0006](adr/0006-durable-journal-storage.md), [M2 최종 검증 보고서](M2_VERIFICATION.md)): `~/.local/share/voxelmind`(테스트 임시 디렉터리, `drvfs` 거절), append-only 프레이밍/SHA-256/`fdatasync`, 재시작 복원, 로컬 서비스 조회, 정상 종결 30일·미완료/격리/복구/소유권 영구 제외 판별(`evaluateTaskRetention`) 검증 완료(물리적 compaction CLI 명령은 후속 운영 유틸리티 범위, 자동 삭제 0건) | 해소 (설계 채택 및 M2 검증 완료) | 후속 운영 compaction CLI(선택) |
 
 Q-01~04가 해소되지 않아도 서버 없는 핵심 구현은 진행할 수 있다.

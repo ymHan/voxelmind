@@ -1,7 +1,7 @@
 # VoxelMind 개발 로드맵
 
-- 상태: M0·M1·M2 완료 확인 / M3 01~11단계 완료 (`PASS`, `ADR-0009~0011` 채택) · 12단계(M3 전체 통합 검증·완료 판정) 진입 가능 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-22
-- 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md), [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md)
+- 상태: M0·M1·M2·M3 완료 확인 (`PASS`, `ADR-0009~0011` 채택) · M4(`Q-02` 실제 LLM 연동) 진입 가능 (`GO`, 조건부) — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-22
+- 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md), [M3 최종 검증 보고서](M3_VERIFICATION.md), [M3 12단계 구현 계획](M3_PLAN.md)
 
 날짜나 진행률 대신 의존성과 완료 증거로 다음 단계 진입을 판단한다.
 문서 작성 완료, 설계 채택, 제품 구현 완료를 구분한다.
@@ -159,7 +159,12 @@
   - 신규 Vitest 5건(`apps/cli/test/minecraft-fault-recovery-at04-05-10.test.ts`), 실 Paper 통합 스위트 4종 + 결정적 크래시 워커, Java 48건 및 루트 TS 11패키지 91파일 424건 무캐시 2회 연속 통과를 확인했다. 정식 성능 벤치마크 및 M3 최종 감사는 M3 11~12단계 대상이다.
 - **M3 11/12 실제 Minecraft 성능 벤치마크, 병목 분석 및 지원 규모 확정 완료 (2026-12-22, `PASS` — 12단계 `GO`)**:
   - 상세 실측 결과·21단계 분해·TPS/MSPT·메모리/GC·256 KiB 분석·M6~M12 장기 추정·재현 명령은 [M3_PERFORMANCE_BENCHMARK.md](M3_PERFORMANCE_BENCHMARK.md), 계층별 지원 한도 판정은 [M3_SUPPORTED_LIMITS.md](M3_SUPPORTED_LIMITS.md), 시각화 SVG·JSON·CSV는 `docs/assets/m3-performance/`에 기록했다.
-  - 기존 `.local-mc-test/build-09/` 및 `.local-mc-test/fault-10/`을 SHA-256 100% 보존한 상태에서 전용 격리 환경(`.local-mc-test/benchmark-11/`, 포트 `25590~25593`)과 명시적 승인 후 실 Paper 벤치마크(`tests/minecraft-performance-benchmark.integration.mjs`)를 단독 실행해 **80블록 기준 집 5/5회(`4.08~4.11 s`, `19.58 blk/s`, 100% 1틱/블록, 예산 `3.43%`) + 80블록 역순 복구 5/5회(`4.08~4.09 s`, `19.59 blk/s`; 단 `prepareRecovery` 80회 `verifyOwnership` `4.06 s`)**, **256블록 5/5회(`12.93~25.75 s`, `15.44 blk/s`, 예산 `21.46%`)**, **512블록 5/5회(`25.72~52.13 s`, `12.07 blk/s`, 예산 `43.44%`, 최대 단일 호출 `119.98 ms`)**, **1~4,096셀 관찰 11종(음수 4,096셀 `251,749 B` = 256 KiB의 `96.03%`)**, **합성 `FileJournal` 냉간 재생(10k `176 ms`, 50k `1.71 s`)**을 실측하고, 신규 Vitest 4건(`apps/cli/test/minecraft-benchmark-metrics.test.ts`, `AT-08` 10초 타임아웃 및 `>256 KiB` 거절 포함) 및 Java 48건·루트 TS 11패키지 92파일 428건 무캐시 2회 연속 통과를 확인했다. M3 전체 최종 통합 감사는 M3 12단계 대상이다.
+  - 기존 `.local-mc-test/build-09/` 및 `.local-mc-test/fault-10/`을 SHA-256 100% 보존한 상태에서 전용 격리 환경(`.local-mc-test/benchmark-11/`, 포트 `25590~25593`)과 명시적 승인 후 실 Paper 벤치마크(`tests/minecraft-performance-benchmark.integration.mjs`)를 단독 실행해 **80블록 기준 집 5/5회(`4.08~4.11 s`, `19.58 blk/s`, 100% 1틱/블록, 예산 `3.43%`) + 80블록 역순 복구 5/5회(`4.08~4.09 s`, `19.59 blk/s`; 단 `prepareRecovery` 80회 `verifyOwnership` `4.06 s`)**, **256블록 5/5회(`12.93~25.75 s`, `15.44 blk/s`, 예산 `21.46%`)**, **512블록 5/5회(`25.72~52.13 s`, `12.07 blk/s`, 예산 `43.44%`, 최대 단일 호출 `119.98 ms`)**, **1~4,096셀 관찰 11종(음수 4,096셀 `251,749 B` = 256 KiB의 `96.03%`)**, **합성 `FileJournal` 냉간 재생(10k `176 ms`, 50k `1.71 s`)**을 실측하고, 신규 Vitest 4건(`apps/cli/test/minecraft-benchmark-metrics.test.ts`, `AT-08` 10초 타임아웃 및 `>256 KiB` 거절 포함) 및 Java 48건·루트 TS 11패키지 92파일 428건 무캐시 2회 연속 통과를 확인했다.
+- **M3 12/12 최종 통합 검증 및 완료 판정 (2026-12-22): 충족 (`PASS`, M4 준비 `GO` — `Q-02` 확정 조건부).** 상세 감사 증거·공식 완료 조건 및 인수 테스트 추적표·안전 계약 감사·11단계 성능 독립 재검산·M4 및 M6~M12 확장성 평가는 [M3 최종 검증 보고서](M3_VERIFICATION.md), 재현 가능한 실제 CLI 실행 가이드 및 마스킹 데모 로그는 [M3 실제 CLI 데모](M3_CLI_DEMO.md)에 기록했다.
+  - **구현 완료 모듈**: TypeScript 11개 패키지(`@voxelmind/minecraft-adapter` 및 `apps/cli --profile minecraft` 추가, `@voxelmind/test-support` 제품 의존 `0건`, 핵심 엔진 Minecraft 의존 `0건`) + 독립 Java 21 모듈 `integrations/minecraft-paper-plugin/` (`VoxelMindBridge` v0.1.0 `mode=bridge-v1`).
+  - **실제 Paper 최종 CLI 데모 (`.local-mc-test/final-12/`)**: 5×4×5 기준 집 80블록 건축(`task-d31ed4de-15`, `4,361.71 ms`, 100/100셀 일치, 외곽 548셀 0변경) → 서비스·Paper 정상 재시작 영속 보존(`snapshotHash` 일치, `causalSeq` `88→92`, 추가 쓰기 `0 B`) → 별도 승인 80블록 역순 복구(`task-d31ed4de-187`, `4,324.81 ms`, 최초 공기 `snapshotHash` 100% 복원, 외곽 548셀 0변경) 완주 및 기존 `.local-mc-test/{build-09,fault-10,benchmark-11}/`·`docs/assets/*` SHA-256 100% 보존 확인.
+  - **품질 검증 증거**: Java `./gradlew clean build --offline --no-daemon` (13 스위트 · 48건) 및 루트 `TURBO_FORCE=true pnpm build/typecheck/test` + `pnpm lint` + `pnpm format:check` 2회 연속 무캐시 통과(11개 패키지 · 92개 파일 · 428건 통과, 실패/skip `0건`).
+  - **남은 제한**: 실제 LLM API 연동(M4, `Q-02`), MCP 서버(M5), 방향성 `BlockState`·팔레트 관찰 압축·프로젝트 분할 시공·원장 아카이브(M6~M7)는 후속 마일스톤 범위로 유지한다.
 
 ### M4 — 실제 LLM 연동
 
