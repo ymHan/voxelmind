@@ -252,3 +252,9 @@ pnpm voxelmind service start \
 ```
 
 상세 3터미널 절차 및 검증 결과는 [M3_CLI_INTEGRATION_VERIFICATION.md](M3_CLI_INTEGRATION_VERIFICATION.md)와 [CLI.md](CLI.md)를 참고하세요.
+
+---
+
+## 11. M3 09단계 기준 집 데모 월드(`.local-mc-test/build-09/`) 및 안전 관찰 안내
+
+실제 Paper `1.21.11` Build `133`에서 5×4×5 기준 집(80블록 배치 · 명시 공기 20셀 · 전체 100셀 일치 · 재시작 영속 보존)을 자동 건축한 대표 데모 월드는 `.local-mc-test/build-09/server/build09_world/`(`127.0.0.1:25573`)에 보존되어 있습니다. 원본 실증 세계의 단독 편집 보호(`max-players=0`, `white-list=true`, `online-mode=true`)를 해제하지 않고 별도 관찰 전용 복제본(`gamemode=spectator`)으로 직접 확인하는 절차는 [M3_REFERENCE_HOUSE_DEMO.md](M3_REFERENCE_HOUSE_DEMO.md)를 참고하세요.

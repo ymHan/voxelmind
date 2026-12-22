@@ -2,8 +2,8 @@
 
 이 문서는 Linux/WSL 터미널에서 VoxelMind 로컬 작업 서비스와 CLI를 직접 실행해 **시뮬레이션 기준 집 건축·미리보기·명시적 승인·실행·취소·제한된 복구·사후 대조**를 수행하는 방법을 설명합니다.
 
-> **실행 프로파일 안내 (M3 08/12 기준)**
-> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**과 **실제 Minecraft Paper 브리지 프로파일(`--profile minecraft --config <0600 설정파일>`)**을 모두 지원합니다. 두 프로파일 모두 설계 모델은 로컬 모의 모델(`llmMode: "simulation"`)을 사용하며 실제 LLM API 연동(M4), MCP 서버(M5)는 후속 단계입니다. 실제 Minecraft 연동 상세 검증과 3터미널 가이드는 [M3 CLI 통합 검증 보고서](M3_CLI_INTEGRATION_VERIFICATION.md)를 참고하세요.
+> **실행 프로파일 안내 (M3 09/12 기준)**
+> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**과 **실제 Minecraft Paper 브리지 프로파일(`--profile minecraft --config <0600 설정파일>`)**을 모두 지원합니다. 두 프로파일 모두 설계 모델은 로컬 모의 모델(`llmMode: "simulation"`)을 사용하며 실제 LLM API 연동(M4), MCP 서버(M5)는 후속 단계입니다. 실제 Paper 서버 5×4×5 기준 집 80블록 자동 건축 데모와 안전 관찰 복제본 절차는 [M3 기준 집 데모 가이드](M3_REFERENCE_HOUSE_DEMO.md) 및 [M3 기준 집 검증 보고서](M3_REFERENCE_HOUSE_VERIFICATION.md)를, 3터미널 통합 검증은 [M3 CLI 통합 검증 보고서](M3_CLI_INTEGRATION_VERIFICATION.md)를 참고하세요.
 
 ---
 

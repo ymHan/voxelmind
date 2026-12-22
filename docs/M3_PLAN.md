@@ -1,7 +1,7 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~08단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 09단계(실제 기준 집 건축 `AT-01~03`) 진입 가능 (`GO`)**
-- 작성일: 2026-12-21 / 갱신일: 2026-12-21
+- 상태: **M3 01~09단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 10단계(취소·장애·재시작·복구 `AT-04/05/10`) 진입 가능 (`GO`)**
+- 작성일: 2026-12-21 / 갱신일: 2026-12-22
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
 - 관련 제안 ADR: [ADR-0009](adr/0009-minecraft-platform-and-adapter.md) (`Q-01`), [ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md) (`Q-03`), [ADR-0011](adr/0011-minecraft-bridge-protocol.md) (브리지 프로토콜·펜싱)
@@ -34,8 +34,8 @@ flowchart LR
   S05 --> S06["06. 쓰기 종결·소유권 증거 (완료)"]
   S06 --> S07["07. Minecraft WorldPort 어댑터 (완료)"]
   S07 --> S08["08. 작업 서비스·CLI 통합 (완료)"]
-  S08 --> S09["09. 실제 기준 집 건축 (AT-01) (다음)"]
-  S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10)"]
+  S08 --> S09["09. 실제 기준 집 건축 (AT-01) (완료)"]
+  S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10) (다음)"]
   S10 --> S11["11. 실제 성능 측정·지원 규모 확정"]
   S11 --> S12["12. M3 전체 통합 검증 (PASS/GO)"]
 ```
@@ -240,6 +240,7 @@ flowchart LR
 - **완료 조건**: 실제 Paper 세계에서 `AT-01`, `AT-02`, `AT-03` 전원 통과 및 재시작 후 블록 상태 보존 확인.
 - **관련 AT/NFR**: `FR-01~09`, `AT-01`, `AT-02`, `AT-03`, `NFR-06`.
 - **다음 단계 진입 조건**: 실제 기준 집 건축 100/100셀 일치 및 위반 사례 쓰기 0회 증거 확보.
+- **완료 판정 (2026-12-22): `PASS` (10단계 진입 `GO`).** 상세 실증 증거·`AT-01~03` 판정표·성능 기준선·시각화·대규모 확장성 검토는 [M3_REFERENCE_HOUSE_VERIFICATION.md](M3_REFERENCE_HOUSE_VERIFICATION.md) 및 [M3_REFERENCE_HOUSE_DEMO.md](M3_REFERENCE_HOUSE_DEMO.md)에 기록했다. 전용 격리 Paper `1.21.11` Build `133` 서버(`.local-mc-test/build-09/`, `127.0.0.1:25573`, `build09_world`)에서 기존 CLI·로컬 작업 서비스(`--profile minecraft`, `llmMode=simulation`) 및 명시적 사용자 승인(`yes`)으로 5×4×5 기준 집 80블록(`stone` 25 + `oak_planks` 55, 명시 공기 20셀, 총 100셀 `COMPLETED`, 실행 `4,236 ms` / CLI `4,348 ms`, 승인 전 쓰기 `0회`, 인접 548셀 변경 `0건`, 정상 재시작 후 100/100셀 동일 `snapshotHash` 영속 보존)을 실증하고, 신규 Vitest 8건(`apps/cli/test/minecraft-reference-house-at01-03.test.ts`)과 실서버 통합 스위트(`tests/minecraft-reference-house-readonly.integration.mjs`, `tests/minecraft-reference-house-at01-extra.integration.mjs`)로 `AT-01~03`·4청크 교차 기준 집 건축·사전 일치 블록 외부 변조 보호·기존 전체 무캐시 회귀 2회 연속 통과를 확인했다(데모 월드 `.local-mc-test/build-09/` 보존).
 
 ---
 
