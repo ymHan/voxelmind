@@ -1,0 +1,2684 @@
+{
+  "startedAt": "2026-12-22T07:46:59.073Z",
+  "finishedAt": "2026-12-22T07:56:06.566Z",
+  "environment": {
+    "cpuModel": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "logicalCpus": 20,
+    "totalMemGiB": 15.49,
+    "nodeVersion": "v24.13.1",
+    "platform": "linux 6.18.58.1-microsoft-standard-WSL2",
+    "paperVersion": "1.21.11-133",
+    "bridgeVersion": "VoxelMindBridge v0.1.0 (mode=bridge-v1)",
+    "jvmHeap": "-Xms512M -Xmx1G",
+    "viewDistance": 6,
+    "simulationDistance": 6
+  },
+  "scales": {
+    "scale80": {
+      "worldName": "bench11_ref80_world",
+      "canonicalWorldId": "mc-paper:99999d33-13c2-410f-a863-686b8026b980:50dac351-293d-40ed-b36e-dcee6e7ec47b:minecraft:overworld",
+      "llmProvider": "SimulationLlmAdapter (production)",
+      "warmup": {
+        "buildExecMs": 8328.431,
+        "recoveryExecMs": 4075.866
+      },
+      "buildSummary": {
+        "runs": 5,
+        "passed": 5,
+        "failed": 0,
+        "plannedBlocksPerRun": 80,
+        "confirmedAppliedTotal": 400,
+        "execMs": {
+          "count": 5,
+          "min": 4077.327,
+          "max": 4111.829,
+          "sum": 20433.483,
+          "mean": 4086.697,
+          "median": 4081.278,
+          "p95": 4106.043,
+          "p99": 4110.672,
+          "stdDevSample": 14.196,
+          "stdDevPopulation": 12.697,
+          "outlierCount": 0
+        },
+        "perBlockMs": {
+          "count": 400,
+          "min": 42.672,
+          "max": 63.442,
+          "sum": 19975.47,
+          "mean": 49.939,
+          "median": 49.855,
+          "p95": 52.737,
+          "p99": 53.962,
+          "stdDevSample": 1.775,
+          "stdDevPopulation": 1.773,
+          "outlierCount": 0
+        },
+        "throughputBlocksPerSec": 19.58,
+        "maxBudgetOccupancyPct": 3.43,
+        "minBudgetRemainingMs": 115888.17,
+        "maxSingleCallMs": 50.579,
+        "within120sBudgetAllRuns": true,
+        "within10sCallBudgetAllCalls": true,
+        "tickDeltaStats": {
+          "count": 395,
+          "min": 1,
+          "max": 1,
+          "sum": 395,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "p99": 1,
+          "stdDevSample": 0,
+          "stdDevPopulation": 0,
+          "outlierCount": 0
+        },
+        "pctOpsAt1Tick": 100
+      },
+      "perBlockBreakdownMs": {
+        "writeIntentMs": 4.589,
+        "serializeDispatchMs": 0.09,
+        "applyRpcMs": 40.435,
+        "queueWaitMs": 31.569,
+        "mainThreadMs": 0.231,
+        "setTypeMs": 0.175,
+        "serverLedgerIpcMs": 8.356,
+        "writeResultMs": 4.746
+      },
+      "buildDetailedStats": {
+        "writeIntentMs": {
+          "count": 400,
+          "min": 3.844,
+          "max": 8.776,
+          "sum": 1835.585,
+          "mean": 4.589,
+          "median": 4.507,
+          "p95": 5.309,
+          "p99": 5.955,
+          "stdDevSample": 0.471,
+          "stdDevPopulation": 0.47,
+          "outlierCount": 2
+        },
+        "writeResultMs": {
+          "count": 400,
+          "min": 4.091,
+          "max": 8.346,
+          "sum": 1898.565,
+          "mean": 4.746,
+          "median": 4.63,
+          "p95": 5.553,
+          "p99": 6.738,
+          "stdDevSample": 0.484,
+          "stdDevPopulation": 0.483,
+          "outlierCount": 2
+        },
+        "queueWaitMs": {
+          "count": 400,
+          "min": 16.341,
+          "max": 36.722,
+          "sum": 12627.649,
+          "mean": 31.569,
+          "median": 31.7,
+          "p95": 34.582,
+          "p99": 35.563,
+          "stdDevSample": 1.999,
+          "stdDevPopulation": 1.997,
+          "outlierCount": 0
+        },
+        "mainThreadMs": {
+          "count": 400,
+          "min": 0.124,
+          "max": 0.993,
+          "sum": 92.522,
+          "mean": 0.231,
+          "median": 0.209,
+          "p95": 0.386,
+          "p99": 0.562,
+          "stdDevSample": 0.099,
+          "stdDevPopulation": 0.099,
+          "outlierCount": 7
+        },
+        "setTypeMs": {
+          "count": 400,
+          "min": 0.088,
+          "max": 0.53,
+          "sum": 70.043,
+          "mean": 0.175,
+          "median": 0.161,
+          "p95": 0.307,
+          "p99": 0.443,
+          "stdDevSample": 0.076,
+          "stdDevPopulation": 0.076,
+          "outlierCount": 7
+        },
+        "serverLedgerIpcMs": {
+          "count": 400,
+          "min": 7.107,
+          "max": 16.544,
+          "sum": 3342.485,
+          "mean": 8.356,
+          "median": 8.204,
+          "p95": 9.599,
+          "p99": 11.655,
+          "stdDevSample": 0.88,
+          "stdDevPopulation": 0.879,
+          "outlierCount": 3
+        },
+        "prepareTotalMs": {
+          "count": 5,
+          "min": 58.043,
+          "max": 83.714,
+          "sum": 341.491,
+          "mean": 68.298,
+          "median": 69.219,
+          "p95": 81.249,
+          "p99": 83.221,
+          "stdDevSample": 10.456,
+          "stdDevPopulation": 9.352,
+          "outlierCount": 0
+        },
+        "prepareInitialReadMs": {
+          "count": 5,
+          "min": 18.264,
+          "max": 36.826,
+          "sum": 136.76,
+          "mean": 27.352,
+          "median": 29.332,
+          "p95": 35.62,
+          "p99": 36.585,
+          "stdDevSample": 7.448,
+          "stdDevPopulation": 6.662,
+          "outlierCount": 0
+        },
+        "prepareVerifyOwnershipTotalMs": {
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "sum": 0,
+          "mean": 0,
+          "median": 0,
+          "p95": 0,
+          "p99": 0,
+          "stdDevSample": 0,
+          "stdDevPopulation": 0,
+          "outlierCount": 0
+        },
+        "approveMs": {
+          "count": 5,
+          "min": 7.284,
+          "max": 9.011,
+          "sum": 39.547,
+          "mean": 7.909,
+          "median": 7.865,
+          "p95": 8.815,
+          "p99": 8.972,
+          "stdDevSample": 0.694,
+          "stdDevPopulation": 0.621,
+          "outlierCount": 0
+        },
+        "startCommitAndRevalMs": {
+          "count": 5,
+          "min": 22.747,
+          "max": 59.617,
+          "sum": 158.307,
+          "mean": 31.661,
+          "median": 24.939,
+          "p95": 53.194,
+          "p99": 58.332,
+          "stdDevSample": 15.732,
+          "stdDevPopulation": 14.071,
+          "outlierCount": 1
+        },
+        "revalReadMs": {
+          "count": 5,
+          "min": 5.181,
+          "max": 41.715,
+          "sum": 72.654,
+          "mean": 14.531,
+          "median": 8.581,
+          "p95": 35.592,
+          "p99": 40.49,
+          "stdDevSample": 15.371,
+          "stdDevPopulation": 13.748,
+          "outlierCount": 1
+        },
+        "sequentialLoopMs": {
+          "count": 5,
+          "min": 3998.458,
+          "max": 4001.686,
+          "sum": 20001.82,
+          "mean": 4000.364,
+          "median": 4000.571,
+          "p95": 4001.661,
+          "p99": 4001.681,
+          "stdDevSample": 1.373,
+          "stdDevPopulation": 1.228,
+          "outlierCount": 0
+        },
+        "finalReobserveMs": {
+          "count": 5,
+          "min": 35.251,
+          "max": 37.548,
+          "sum": 180.037,
+          "mean": 36.007,
+          "median": 35.576,
+          "p95": 37.26,
+          "p99": 37.49,
+          "stdDevSample": 0.915,
+          "stdDevPopulation": 0.818,
+          "outlierCount": 0
+        },
+        "evalReadAndComputeMs": {
+          "count": 5,
+          "min": 37.05,
+          "max": 39.284,
+          "sum": 188.499,
+          "mean": 37.7,
+          "median": 37.472,
+          "p95": 38.93,
+          "p99": 39.213,
+          "stdDevSample": 0.907,
+          "stdDevPopulation": 0.811,
+          "outlierCount": 0
+        },
+        "finalCommitAndReplyMs": {
+          "count": 5,
+          "min": 10.195,
+          "max": 12.769,
+          "sum": 56.517,
+          "mean": 11.303,
+          "median": 10.832,
+          "p95": 12.608,
+          "p99": 12.737,
+          "stdDevSample": 1.041,
+          "stdDevPopulation": 0.931,
+          "outlierCount": 0
+        }
+      },
+      "storagePerRunBytes": {
+        "fileJournalBytes": 166434,
+        "bridgeLedgerBytes": 158337,
+        "ownershipLedgerBytes": 61487,
+        "totalBytesPerBlock": 4828.2
+      },
+      "buildRuns": [
+        {
+          "taskId": "task-82edbfcf-345",
+          "executionId": "exec-82edbfcf-352",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 12.481,
+            "prepareTotalMs": 58.043,
+            "prepareInitialReadMs": 18.264,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 7.357,
+            "execTotalMs": 4080.152,
+            "startCommitAndRevalMs": 23.504,
+            "revalReadMs": 5.181,
+            "sequentialLoopMs": 4001.563,
+            "finalReobserveMs": 35.251,
+            "evalReadAndComputeMs": 37.472,
+            "finalCommitAndReplyMs": 11.964
+          },
+          "maxSingleCallMs": 44.147,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 165925,
+            "bridgeLedgerBytes": 158025,
+            "ownershipLedgerBytes": 61376
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 88.89,
+            "nodeHeapUsedMiB": 15.43,
+            "nodeHeapDeltaMiB": -3.74,
+            "nodeHeapTotalMiB": 31.32,
+            "nodeExternalMiB": 2.3,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1053.28,
+            "paperThreads": 75,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 369.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 380.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12081.6,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-689",
+          "executionId": "exec-82edbfcf-696",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 13.394,
+            "prepareTotalMs": 69.219,
+            "prepareInitialReadMs": 30.797,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 7.865,
+            "execTotalMs": 4081.278,
+            "startCommitAndRevalMs": 27.5,
+            "revalReadMs": 8.581,
+            "sequentialLoopMs": 4000.571,
+            "finalReobserveMs": 35.576,
+            "evalReadAndComputeMs": 37.179,
+            "finalCommitAndReplyMs": 10.195
+          },
+          "maxSingleCallMs": 43.854,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 165925,
+            "bridgeLedgerBytes": 158025,
+            "ownershipLedgerBytes": 61395
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 102.89,
+            "nodeHeapUsedMiB": 20.88,
+            "nodeHeapDeltaMiB": 3.96,
+            "nodeHeapTotalMiB": 49.32,
+            "nodeExternalMiB": 2.57,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1055.85,
+            "paperThreads": 71,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 394.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 405.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12077.9,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1033",
+          "executionId": "exec-82edbfcf-1040",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 11.316,
+            "prepareTotalMs": 83.714,
+            "prepareInitialReadMs": 29.332,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 9.011,
+            "execTotalMs": 4111.829,
+            "startCommitAndRevalMs": 59.617,
+            "revalReadMs": 41.715,
+            "sequentialLoopMs": 3998.458,
+            "finalReobserveMs": 35.555,
+            "evalReadAndComputeMs": 37.05,
+            "finalCommitAndReplyMs": 10.757
+          },
+          "maxSingleCallMs": 45.122,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 166773,
+            "bridgeLedgerBytes": 158466,
+            "ownershipLedgerBytes": 61555
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 107.05,
+            "nodeHeapUsedMiB": 24.58,
+            "nodeHeapDeltaMiB": 5.94,
+            "nodeHeapTotalMiB": 49.57,
+            "nodeExternalMiB": 2.69,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1056.27,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 419.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 429.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12091.4,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1377",
+          "executionId": "exec-82edbfcf-1384",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 10.109,
+            "prepareTotalMs": 71.387,
+            "prepareInitialReadMs": 36.826,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 7.284,
+            "execTotalMs": 4082.897,
+            "startCommitAndRevalMs": 24.939,
+            "revalReadMs": 11.098,
+            "sequentialLoopMs": 4001.686,
+            "finalReobserveMs": 36.107,
+            "evalReadAndComputeMs": 37.514,
+            "finalCommitAndReplyMs": 12.769
+          },
+          "maxSingleCallMs": 50.579,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 166773,
+            "bridgeLedgerBytes": 158585,
+            "ownershipLedgerBytes": 61555
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 108.84,
+            "nodeHeapUsedMiB": 26.96,
+            "nodeHeapDeltaMiB": 6.09,
+            "nodeHeapTotalMiB": 52.32,
+            "nodeExternalMiB": 2.71,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1078.28,
+            "paperThreads": 73,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 443.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 461.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12063.5,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1721",
+          "executionId": "exec-82edbfcf-1728",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 10.882,
+            "prepareTotalMs": 59.128,
+            "prepareInitialReadMs": 21.541,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 8.03,
+            "execTotalMs": 4077.327,
+            "startCommitAndRevalMs": 22.747,
+            "revalReadMs": 6.079,
+            "sequentialLoopMs": 3999.542,
+            "finalReobserveMs": 37.548,
+            "evalReadAndComputeMs": 39.284,
+            "finalCommitAndReplyMs": 10.832
+          },
+          "maxSingleCallMs": 44.884,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 166773,
+            "bridgeLedgerBytes": 158585,
+            "ownershipLedgerBytes": 61555
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 110.95,
+            "nodeHeapUsedMiB": 28.37,
+            "nodeHeapDeltaMiB": 7.68,
+            "nodeHeapTotalMiB": 53.32,
+            "nodeExternalMiB": 2.94,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1078.48,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 317.9,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 131.3,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.141
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 327.9,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 131.3,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.141
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12057.1,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        }
+      ],
+      "recoverySummary": {
+        "runs": 5,
+        "passed": 5,
+        "failed": 0,
+        "plannedBlocksPerRun": 80,
+        "confirmedAppliedTotal": 400,
+        "execMs": {
+          "count": 5,
+          "min": 4079.749,
+          "max": 4087.216,
+          "sum": 20421.398,
+          "mean": 4084.28,
+          "median": 4084.726,
+          "p95": 4087.027,
+          "p99": 4087.178,
+          "stdDevSample": 2.917,
+          "stdDevPopulation": 2.609,
+          "outlierCount": 0
+        },
+        "perBlockMs": {
+          "count": 400,
+          "min": 32.272,
+          "max": 64.785,
+          "sum": 19970.832,
+          "mean": 49.927,
+          "median": 49.897,
+          "p95": 52.975,
+          "p99": 54.775,
+          "stdDevSample": 2.079,
+          "stdDevPopulation": 2.076,
+          "outlierCount": 0
+        },
+        "throughputBlocksPerSec": 19.59,
+        "maxBudgetOccupancyPct": 3.41,
+        "minBudgetRemainingMs": 115912.78,
+        "maxSingleCallMs": 52.75,
+        "within120sBudgetAllRuns": true,
+        "within10sCallBudgetAllCalls": true,
+        "tickDeltaStats": {
+          "count": 395,
+          "min": 1,
+          "max": 1,
+          "sum": 395,
+          "mean": 1,
+          "median": 1,
+          "p95": 1,
+          "p99": 1,
+          "stdDevSample": 0,
+          "stdDevPopulation": 0,
+          "outlierCount": 0
+        },
+        "pctOpsAt1Tick": 100
+      },
+      "recoveryDetailedStats": {
+        "writeIntentMs": {
+          "count": 400,
+          "min": 3.92,
+          "max": 6.484,
+          "sum": 1833.734,
+          "mean": 4.584,
+          "median": 4.507,
+          "p95": 5.291,
+          "p99": 5.942,
+          "stdDevSample": 0.379,
+          "stdDevPopulation": 0.378,
+          "outlierCount": 0
+        },
+        "writeResultMs": {
+          "count": 400,
+          "min": 4.112,
+          "max": 7.625,
+          "sum": 1889.242,
+          "mean": 4.723,
+          "median": 4.623,
+          "p95": 5.409,
+          "p99": 6.659,
+          "stdDevSample": 0.443,
+          "stdDevPopulation": 0.443,
+          "outlierCount": 1
+        },
+        "queueWaitMs": {
+          "count": 400,
+          "min": 13.08,
+          "max": 36.477,
+          "sum": 12644.337,
+          "mean": 31.611,
+          "median": 31.777,
+          "p95": 34.28,
+          "p99": 35.266,
+          "stdDevSample": 1.983,
+          "stdDevPopulation": 1.98,
+          "outlierCount": 0
+        },
+        "mainThreadMs": {
+          "count": 400,
+          "min": 0.172,
+          "max": 1.729,
+          "sum": 115.275,
+          "mean": 0.288,
+          "median": 0.266,
+          "p95": 0.412,
+          "p99": 0.594,
+          "stdDevSample": 0.11,
+          "stdDevPopulation": 0.11,
+          "outlierCount": 6
+        },
+        "setTypeMs": {
+          "count": 400,
+          "min": 0.082,
+          "max": 0.439,
+          "sum": 60.259,
+          "mean": 0.151,
+          "median": 0.134,
+          "p95": 0.236,
+          "p99": 0.301,
+          "stdDevSample": 0.054,
+          "stdDevPopulation": 0.054,
+          "outlierCount": 3
+        },
+        "serverLedgerIpcMs": {
+          "count": 400,
+          "min": 7.095,
+          "max": 20.817,
+          "sum": 3311.262,
+          "mean": 8.278,
+          "median": 8.097,
+          "p95": 9.523,
+          "p99": 11.559,
+          "stdDevSample": 0.958,
+          "stdDevPopulation": 0.957,
+          "outlierCount": 3
+        },
+        "prepareTotalMs": {
+          "count": 5,
+          "min": 4041.427,
+          "max": 4081.26,
+          "sum": 20302.168,
+          "mean": 4060.434,
+          "median": 4056.5,
+          "p95": 4079.848,
+          "p99": 4080.978,
+          "stdDevSample": 16.85,
+          "stdDevPopulation": 15.071,
+          "outlierCount": 0
+        },
+        "prepareInitialReadMs": {
+          "count": 5,
+          "min": 11.535,
+          "max": 52.118,
+          "sum": 141.09,
+          "mean": 28.218,
+          "median": 22.742,
+          "p95": 49.328,
+          "p99": 51.56,
+          "stdDevSample": 16.698,
+          "stdDevPopulation": 14.935,
+          "outlierCount": 0
+        },
+        "prepareVerifyOwnershipTotalMs": {
+          "count": 5,
+          "min": 3972.246,
+          "max": 3976.477,
+          "sum": 19871.578,
+          "mean": 3974.316,
+          "median": 3974.442,
+          "p95": 3976.228,
+          "p99": 3976.427,
+          "stdDevSample": 1.666,
+          "stdDevPopulation": 1.49,
+          "outlierCount": 0
+        },
+        "approveMs": {
+          "count": 5,
+          "min": 8.124,
+          "max": 9.3,
+          "sum": 42.185,
+          "mean": 8.437,
+          "median": 8.255,
+          "p95": 9.112,
+          "p99": 9.262,
+          "stdDevSample": 0.492,
+          "stdDevPopulation": 0.44,
+          "outlierCount": 0
+        },
+        "startCommitAndRevalMs": {
+          "count": 5,
+          "min": 27.757,
+          "max": 35.643,
+          "sum": 164.48,
+          "mean": 32.896,
+          "median": 33.342,
+          "p95": 35.446,
+          "p99": 35.604,
+          "stdDevSample": 3.053,
+          "stdDevPopulation": 2.731,
+          "outlierCount": 0
+        },
+        "revalReadMs": {
+          "count": 5,
+          "min": 8.802,
+          "max": 17.07,
+          "sum": 69.653,
+          "mean": 13.931,
+          "median": 15.131,
+          "p95": 16.703,
+          "p99": 16.997,
+          "stdDevSample": 3.145,
+          "stdDevPopulation": 2.813,
+          "outlierCount": 0
+        },
+        "sequentialLoopMs": {
+          "count": 5,
+          "min": 3997.978,
+          "max": 4002.29,
+          "sum": 19996.479,
+          "mean": 3999.296,
+          "median": 3998.802,
+          "p95": 4001.695,
+          "p99": 4002.171,
+          "stdDevSample": 1.76,
+          "stdDevPopulation": 1.574,
+          "outlierCount": 0
+        },
+        "finalReobserveMs": {
+          "count": 5,
+          "min": 29.972,
+          "max": 36.44,
+          "sum": 166.805,
+          "mean": 33.361,
+          "median": 32.927,
+          "p95": 36.096,
+          "p99": 36.371,
+          "stdDevSample": 2.418,
+          "stdDevPopulation": 2.162,
+          "outlierCount": 0
+        },
+        "evalReadAndComputeMs": {
+          "count": 5,
+          "min": 32.715,
+          "max": 37.929,
+          "sum": 176.682,
+          "mean": 35.336,
+          "median": 35.56,
+          "p95": 37.588,
+          "p99": 37.861,
+          "stdDevSample": 1.975,
+          "stdDevPopulation": 1.767,
+          "outlierCount": 0
+        },
+        "finalCommitAndReplyMs": {
+          "count": 5,
+          "min": 10.318,
+          "max": 12.65,
+          "sum": 56.636,
+          "mean": 11.327,
+          "median": 11.042,
+          "p95": 12.58,
+          "p99": 12.636,
+          "stdDevSample": 1.095,
+          "stdDevPopulation": 0.98,
+          "outlierCount": 0
+        }
+      },
+      "recoveryRuns": [
+        {
+          "taskId": "task-82edbfcf-517",
+          "executionId": "exec-82edbfcf-524",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 12.74,
+            "prepareTotalMs": 4056.5,
+            "prepareInitialReadMs": 22.742,
+            "prepareVerifyOwnershipCount": 80,
+            "prepareVerifyOwnershipTotalMs": 3973.18,
+            "approveMs": 9.3,
+            "execTotalMs": 4083.434,
+            "startCommitAndRevalMs": 33.08,
+            "revalReadMs": 13.414,
+            "sequentialLoopMs": 3997.978,
+            "finalReobserveMs": 32.746,
+            "evalReadAndComputeMs": 34.253,
+            "finalCommitAndReplyMs": 12.3
+          },
+          "maxSingleCallMs": 45.439,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 166972,
+            "bridgeLedgerBytes": 166181,
+            "ownershipLedgerBytes": 41520
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 91.07,
+            "nodeHeapUsedMiB": 16.75,
+            "nodeHeapDeltaMiB": 1.13,
+            "nodeHeapTotalMiB": 49.57,
+            "nodeExternalMiB": 2.3,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1055.43,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 380.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 394.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12100.1,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-861",
+          "executionId": "exec-82edbfcf-868",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 13.615,
+            "prepareTotalMs": 4074.199,
+            "prepareInitialReadMs": 38.17,
+            "prepareVerifyOwnershipCount": 80,
+            "prepareVerifyOwnershipTotalMs": 3975.233,
+            "approveMs": 8.145,
+            "execTotalMs": 4079.749,
+            "startCommitAndRevalMs": 27.757,
+            "revalReadMs": 8.802,
+            "sequentialLoopMs": 4002.29,
+            "finalReobserveMs": 29.972,
+            "evalReadAndComputeMs": 32.715,
+            "finalCommitAndReplyMs": 11.042
+          },
+          "maxSingleCallMs": 43.995,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 167005,
+            "bridgeLedgerBytes": 166185,
+            "ownershipLedgerBytes": 41520
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 106.85,
+            "nodeHeapUsedMiB": 18.48,
+            "nodeHeapDeltaMiB": -2.58,
+            "nodeHeapTotalMiB": 49.32,
+            "nodeExternalMiB": 2.33,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1056.04,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 405.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 419.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12074.7,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1205",
+          "executionId": "exec-82edbfcf-1212",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 11.855,
+            "prepareTotalMs": 4041.427,
+            "prepareInitialReadMs": 11.535,
+            "prepareVerifyOwnershipCount": 80,
+            "prepareVerifyOwnershipTotalMs": 3972.246,
+            "approveMs": 8.124,
+            "execTotalMs": 4084.726,
+            "startCommitAndRevalMs": 34.658,
+            "revalReadMs": 15.236,
+            "sequentialLoopMs": 3998.802,
+            "finalReobserveMs": 32.927,
+            "evalReadAndComputeMs": 35.56,
+            "finalCommitAndReplyMs": 10.326
+          },
+          "maxSingleCallMs": 44.628,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 167822,
+            "bridgeLedgerBytes": 166905,
+            "ownershipLedgerBytes": 41520
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 107.93,
+            "nodeHeapUsedMiB": 20.71,
+            "nodeHeapDeltaMiB": -4.03,
+            "nodeHeapTotalMiB": 51.32,
+            "nodeExternalMiB": 2.35,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1056.51,
+            "paperThreads": 70,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 429.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 443.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12089.8,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1549",
+          "executionId": "exec-82edbfcf-1556",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 13.171,
+            "prepareTotalMs": 4048.782,
+            "prepareInitialReadMs": 16.525,
+            "prepareVerifyOwnershipCount": 80,
+            "prepareVerifyOwnershipTotalMs": 3974.442,
+            "approveMs": 8.361,
+            "execTotalMs": 4087.216,
+            "startCommitAndRevalMs": 33.342,
+            "revalReadMs": 15.131,
+            "sequentialLoopMs": 3998.096,
+            "finalReobserveMs": 36.44,
+            "evalReadAndComputeMs": 37.929,
+            "finalCommitAndReplyMs": 12.65
+          },
+          "maxSingleCallMs": 43.109,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 167822,
+            "bridgeLedgerBytes": 166901,
+            "ownershipLedgerBytes": 41520
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 110.18,
+            "nodeHeapUsedMiB": 20.53,
+            "nodeHeapDeltaMiB": -6.58,
+            "nodeHeapTotalMiB": 53.32,
+            "nodeExternalMiB": 2.34,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1078.48,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 461.53,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 129.49,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.13
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 317.9,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 131.3,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.141
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12055.3,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-82edbfcf-1893",
+          "executionId": "exec-82edbfcf-1900",
+          "status": "COMPLETED",
+          "confirmedApplied": 80,
+          "timingsMs": {
+            "prepareRegisterMs": 12.032,
+            "prepareTotalMs": 4081.26,
+            "prepareInitialReadMs": 52.118,
+            "prepareVerifyOwnershipCount": 80,
+            "prepareVerifyOwnershipTotalMs": 3976.477,
+            "approveMs": 8.255,
+            "execTotalMs": 4086.273,
+            "startCommitAndRevalMs": 35.643,
+            "revalReadMs": 17.07,
+            "sequentialLoopMs": 3999.313,
+            "finalReobserveMs": 34.72,
+            "evalReadAndComputeMs": 36.225,
+            "finalCommitAndReplyMs": 10.318
+          },
+          "maxSingleCallMs": 52.75,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 167822,
+            "bridgeLedgerBytes": 166901,
+            "ownershipLedgerBytes": 41520
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 111.57,
+            "nodeHeapUsedMiB": 25.8,
+            "nodeHeapDeltaMiB": -2.76,
+            "nodeHeapTotalMiB": 84.32,
+            "nodeExternalMiB": 2.69,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1080.75,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 327.9,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 131.3,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.141
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 340.9,
+              "committedHeapMiB": 528,
+              "metaspaceUsedMiB": 131.3,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.141
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12066.1,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        }
+      ],
+      "paperTpsBefore": {
+        "tps1m": 20.2,
+        "msptAvg5s": 6,
+        "msptMin5s": 0.9,
+        "msptMax5s": 20.5
+      },
+      "paperTpsAfter": {
+        "tps1m": 20,
+        "msptAvg5s": 0.4,
+        "msptMin5s": 0.2,
+        "msptMax5s": 0.6
+      },
+      "finalStorageBytes": {
+        "fileJournalBytes": 2001063,
+        "bridgeLedgerBytes": 1947782,
+        "ownershipLedgerBytes": 617347,
+        "causalSeqBytes": 154
+      },
+      "paperRestartMs": 8600.77
+    },
+    "scale256": {
+      "worldName": "bench11_s256_world",
+      "llmProvider": "BenchmarkFixedDesignLlmPort (test-only)",
+      "warmup": {
+        "buildExecMs": 13103.047
+      },
+      "buildSummary": {
+        "runs": 5,
+        "passed": 5,
+        "failed": 0,
+        "plannedBlocksPerRun": 256,
+        "confirmedAppliedTotal": 1280,
+        "execMs": {
+          "count": 5,
+          "min": 12927.174,
+          "max": 25747.446,
+          "sum": 82925.199,
+          "mean": 16585.04,
+          "median": 14771.676,
+          "p95": 23907.8,
+          "p99": 25379.517,
+          "stdDevSample": 5338.091,
+          "stdDevPopulation": 4774.534,
+          "outlierCount": 1
+        },
+        "perBlockMs": {
+          "count": 1280,
+          "min": 28.525,
+          "max": 242.268,
+          "sum": 82072.261,
+          "mean": 64.119,
+          "median": 50.573,
+          "p95": 103.088,
+          "p99": 142.003,
+          "stdDevSample": 24.705,
+          "stdDevPopulation": 24.695,
+          "outlierCount": 7
+        },
+        "throughputBlocksPerSec": 15.44,
+        "maxBudgetOccupancyPct": 21.46,
+        "minBudgetRemainingMs": 94252.55,
+        "maxSingleCallMs": 176.943,
+        "within120sBudgetAllRuns": true,
+        "within10sCallBudgetAllCalls": true,
+        "tickDeltaStats": {
+          "count": 1275,
+          "min": 1,
+          "max": 4,
+          "sum": 1637,
+          "mean": 1.284,
+          "median": 1,
+          "p95": 2,
+          "p99": 3,
+          "stdDevSample": 0.491,
+          "stdDevPopulation": 0.491,
+          "outlierCount": 4
+        },
+        "pctOpsAt1Tick": 73.2
+      },
+      "perBlockBreakdownMs": {
+        "writeIntentMs": 8.241,
+        "serializeDispatchMs": 0.089,
+        "applyRpcMs": 47.293,
+        "queueWaitMs": 32.599,
+        "mainThreadMs": 0.186,
+        "setTypeMs": 0.138,
+        "serverLedgerIpcMs": 14.239,
+        "writeResultMs": 8.411
+      },
+      "buildDetailedStats": {
+        "writeIntentMs": {
+          "count": 1280,
+          "min": 3.937,
+          "max": 43.379,
+          "sum": 10548.179,
+          "mean": 8.241,
+          "median": 5.084,
+          "p95": 17.289,
+          "p99": 29.2,
+          "stdDevSample": 5.887,
+          "stdDevPopulation": 5.885,
+          "outlierCount": 13
+        },
+        "writeResultMs": {
+          "count": 1280,
+          "min": 4.106,
+          "max": 53.691,
+          "sum": 10765.736,
+          "mean": 8.411,
+          "median": 5.305,
+          "p95": 17.273,
+          "p99": 33.467,
+          "stdDevSample": 6.081,
+          "stdDevPopulation": 6.078,
+          "outlierCount": 16
+        },
+        "queueWaitMs": {
+          "count": 1280,
+          "min": 1.909,
+          "max": 50.342,
+          "sum": 41727.219,
+          "mean": 32.599,
+          "median": 31.406,
+          "p95": 43.006,
+          "p99": 45.22,
+          "stdDevSample": 5.359,
+          "stdDevPopulation": 5.356,
+          "outlierCount": 3
+        },
+        "mainThreadMs": {
+          "count": 1280,
+          "min": 0.111,
+          "max": 3.048,
+          "sum": 238.058,
+          "mean": 0.186,
+          "median": 0.16,
+          "p95": 0.279,
+          "p99": 0.507,
+          "stdDevSample": 0.115,
+          "stdDevPopulation": 0.115,
+          "outlierCount": 35
+        },
+        "setTypeMs": {
+          "count": 1280,
+          "min": 0.081,
+          "max": 2.989,
+          "sum": 177.223,
+          "mean": 0.138,
+          "median": 0.114,
+          "p95": 0.226,
+          "p99": 0.405,
+          "stdDevSample": 0.1,
+          "stdDevPopulation": 0.1,
+          "outlierCount": 37
+        },
+        "serverLedgerIpcMs": {
+          "count": 1280,
+          "min": 7.024,
+          "max": 134.985,
+          "sum": 18225.426,
+          "mean": 14.239,
+          "median": 9.054,
+          "p95": 29.049,
+          "p99": 50.921,
+          "stdDevSample": 10.237,
+          "stdDevPopulation": 10.233,
+          "outlierCount": 14
+        },
+        "prepareTotalMs": {
+          "count": 5,
+          "min": 52.71,
+          "max": 135.976,
+          "sum": 390.996,
+          "mean": 78.199,
+          "median": 64.456,
+          "p95": 124.351,
+          "p99": 133.651,
+          "stdDevSample": 33.571,
+          "stdDevPopulation": 30.027,
+          "outlierCount": 1
+        },
+        "prepareInitialReadMs": {
+          "count": 5,
+          "min": 7.841,
+          "max": 33.836,
+          "sum": 101.369,
+          "mean": 20.274,
+          "median": 20.366,
+          "p95": 33.05,
+          "p99": 33.679,
+          "stdDevSample": 11.716,
+          "stdDevPopulation": 10.479,
+          "outlierCount": 0
+        },
+        "prepareVerifyOwnershipTotalMs": {
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "sum": 0,
+          "mean": 0,
+          "median": 0,
+          "p95": 0,
+          "p99": 0,
+          "stdDevSample": 0,
+          "stdDevPopulation": 0,
+          "outlierCount": 0
+        },
+        "approveMs": {
+          "count": 5,
+          "min": 8.787,
+          "max": 20.42,
+          "sum": 62.117,
+          "mean": 12.423,
+          "median": 10.651,
+          "p95": 18.812,
+          "p99": 20.098,
+          "stdDevSample": 4.658,
+          "stdDevPopulation": 4.166,
+          "outlierCount": 1
+        },
+        "startCommitAndRevalMs": {
+          "count": 5,
+          "min": 64.122,
+          "max": 76.721,
+          "sum": 351.933,
+          "mean": 70.387,
+          "median": 71.739,
+          "p95": 75.766,
+          "p99": 76.53,
+          "stdDevSample": 4.809,
+          "stdDevPopulation": 4.301,
+          "outlierCount": 0
+        },
+        "revalReadMs": {
+          "count": 5,
+          "min": 33.36,
+          "max": 50.572,
+          "sum": 221.614,
+          "mean": 44.323,
+          "median": 46.744,
+          "p95": 50.435,
+          "p99": 50.545,
+          "stdDevSample": 7.19,
+          "stdDevPopulation": 6.431,
+          "outlierCount": 0
+        },
+        "sequentialLoopMs": {
+          "count": 5,
+          "min": 12797.07,
+          "max": 25554.549,
+          "sum": 82168.101,
+          "mean": 16433.62,
+          "median": 14644.919,
+          "p95": 23717.664,
+          "p99": 25187.172,
+          "stdDevSample": 5310.651,
+          "stdDevPopulation": 4749.991,
+          "outlierCount": 1
+        },
+        "finalReobserveMs": {
+          "count": 5,
+          "min": 22.829,
+          "max": 56.84,
+          "sum": 199.588,
+          "mean": 39.918,
+          "median": 32.908,
+          "p95": 56.688,
+          "p99": 56.81,
+          "stdDevSample": 15.569,
+          "stdDevPopulation": 13.925,
+          "outlierCount": 0
+        },
+        "evalReadAndComputeMs": {
+          "count": 5,
+          "min": 26.3,
+          "max": 59.77,
+          "sum": 215.496,
+          "mean": 43.099,
+          "median": 35.519,
+          "p95": 59.55,
+          "p99": 59.726,
+          "stdDevSample": 15.181,
+          "stdDevPopulation": 13.578,
+          "outlierCount": 0
+        },
+        "finalCommitAndReplyMs": {
+          "count": 5,
+          "min": 12.797,
+          "max": 38.621,
+          "sum": 123.133,
+          "mean": 24.627,
+          "median": 18.618,
+          "p95": 38.486,
+          "p99": 38.594,
+          "stdDevSample": 12.641,
+          "stdDevPopulation": 11.306,
+          "outlierCount": 0
+        }
+      },
+      "storagePerRunBytes": {
+        "fileJournalBytes": 508637,
+        "bridgeLedgerBytes": 506371,
+        "ownershipLedgerBytes": 197534,
+        "totalBytesPerBlock": 4736.5
+      },
+      "buildRuns": [
+        {
+          "taskId": "task-098b6c9e-525",
+          "executionId": "exec-098b6c9e-532",
+          "status": "COMPLETED",
+          "confirmedApplied": 256,
+          "timingsMs": {
+            "prepareRegisterMs": 10.289,
+            "prepareTotalMs": 64.456,
+            "prepareInitialReadMs": 20.366,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 10.651,
+            "execTotalMs": 14771.676,
+            "startCommitAndRevalMs": 71.739,
+            "revalReadMs": 49.888,
+            "sequentialLoopMs": 14644.919,
+            "finalReobserveMs": 30.93,
+            "evalReadAndComputeMs": 35.237,
+            "finalCommitAndReplyMs": 12.797
+          },
+          "maxSingleCallMs": 176.943,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 506590,
+            "bridgeLedgerBytes": 504921,
+            "ownershipLedgerBytes": 196800
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 143.1,
+            "nodeHeapUsedMiB": 30.36,
+            "nodeHeapDeltaMiB": 8.58,
+            "nodeHeapTotalMiB": 88.82,
+            "nodeExternalMiB": 2.39,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1075.46,
+            "paperThreads": 72,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 354.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 387.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12024.8,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-098b6c9e-1049",
+          "executionId": "exec-098b6c9e-1056",
+          "status": "COMPLETED",
+          "confirmedApplied": 256,
+          "timingsMs": {
+            "prepareRegisterMs": 10.341,
+            "prepareTotalMs": 77.852,
+            "prepareInitialReadMs": 33.836,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 8.787,
+            "execTotalMs": 12929.686,
+            "startCommitAndRevalMs": 71.945,
+            "revalReadMs": 50.572,
+            "sequentialLoopMs": 12797.07,
+            "finalReobserveMs": 22.829,
+            "evalReadAndComputeMs": 26.3,
+            "finalCommitAndReplyMs": 18.618
+          },
+          "maxSingleCallMs": 50.572,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 509149,
+            "bridgeLedgerBytes": 506432,
+            "ownershipLedgerBytes": 197312
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 145.91,
+            "nodeHeapUsedMiB": 33.14,
+            "nodeHeapDeltaMiB": 2.44,
+            "nodeHeapTotalMiB": 91.07,
+            "nodeExternalMiB": 3.03,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1078.89,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 387.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 421.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12012.5,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-098b6c9e-1573",
+          "executionId": "exec-098b6c9e-1580",
+          "status": "COMPLETED",
+          "confirmedApplied": 256,
+          "timingsMs": {
+            "prepareRegisterMs": 10.389,
+            "prepareTotalMs": 52.71,
+            "prepareInitialReadMs": 7.841,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 9.877,
+            "execTotalMs": 12927.174,
+            "startCommitAndRevalMs": 67.406,
+            "revalReadMs": 46.744,
+            "sequentialLoopMs": 12801.438,
+            "finalReobserveMs": 32.908,
+            "evalReadAndComputeMs": 35.519,
+            "finalCommitAndReplyMs": 15.149
+          },
+          "maxSingleCallMs": 46.744,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 509149,
+            "bridgeLedgerBytes": 506616,
+            "ownershipLedgerBytes": 197398
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 151.12,
+            "nodeHeapUsedMiB": 36.75,
+            "nodeHeapDeltaMiB": 3.26,
+            "nodeHeapTotalMiB": 91.07,
+            "nodeExternalMiB": 3.11,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1079.54,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 421.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 453.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 12009.5,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-098b6c9e-2097",
+          "executionId": "exec-098b6c9e-2104",
+          "status": "COMPLETED",
+          "confirmedApplied": 256,
+          "timingsMs": {
+            "prepareRegisterMs": 12.035,
+            "prepareTotalMs": 60.002,
+            "prepareInitialReadMs": 9.421,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 12.382,
+            "execTotalMs": 16549.217,
+            "startCommitAndRevalMs": 64.122,
+            "revalReadMs": 41.05,
+            "sequentialLoopMs": 16370.125,
+            "finalReobserveMs": 56.081,
+            "evalReadAndComputeMs": 58.67,
+            "finalCommitAndReplyMs": 38.621
+          },
+          "maxSingleCallMs": 72.039,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 509149,
+            "bridgeLedgerBytes": 506944,
+            "ownershipLedgerBytes": 198080
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 151.59,
+            "nodeHeapUsedMiB": 38.91,
+            "nodeHeapDeltaMiB": 1.82,
+            "nodeHeapTotalMiB": 91.07,
+            "nodeExternalMiB": 3.07,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1091.89,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 453.14,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.19,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.116,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.131
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 343.9,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.85,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.12,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.139
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11993.8,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-098b6c9e-2621",
+          "executionId": "exec-098b6c9e-2628",
+          "status": "COMPLETED",
+          "confirmedApplied": 256,
+          "timingsMs": {
+            "prepareRegisterMs": 30.197,
+            "prepareTotalMs": 135.976,
+            "prepareInitialReadMs": 29.905,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 20.42,
+            "execTotalMs": 25747.446,
+            "startCommitAndRevalMs": 76.721,
+            "revalReadMs": 33.36,
+            "sequentialLoopMs": 25554.549,
+            "finalReobserveMs": 56.84,
+            "evalReadAndComputeMs": 59.77,
+            "finalCommitAndReplyMs": 37.948
+          },
+          "maxSingleCallMs": 79.544,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 509149,
+            "bridgeLedgerBytes": 506944,
+            "ownershipLedgerBytes": 198080
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 152.55,
+            "nodeHeapUsedMiB": 21.2,
+            "nodeHeapDeltaMiB": -18.05,
+            "nodeHeapTotalMiB": 155.07,
+            "nodeExternalMiB": 2.3,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1092.18,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 343.9,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.85,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.12,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.139
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 383.9,
+              "committedHeapMiB": 532,
+              "metaspaceUsedMiB": 130.85,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.12,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.139
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11988.5,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        }
+      ],
+      "paperTpsBefore": {
+        "tps1m": 20,
+        "msptAvg5s": 6.4,
+        "msptMin5s": 0.9,
+        "msptMax5s": 22.3
+      },
+      "paperTpsAfter": {
+        "tps1m": 20,
+        "msptAvg5s": 0.3,
+        "msptMin5s": 0.2,
+        "msptMax5s": 0.6
+      },
+      "finalStorageBytes": {
+        "fileJournalBytes": 3044438,
+        "bridgeLedgerBytes": 3033940,
+        "ownershipLedgerBytes": 1182870,
+        "causalSeqBytes": 155
+      },
+      "paperRestartMs": 8585.43
+    },
+    "scale512": {
+      "worldName": "bench11_s512_world",
+      "llmProvider": "BenchmarkFixedDesignLlmPort (test-only)",
+      "warmup": {
+        "buildExecMs": 31389.342
+      },
+      "buildSummary": {
+        "runs": 5,
+        "passed": 5,
+        "failed": 0,
+        "plannedBlocksPerRun": 512,
+        "confirmedAppliedTotal": 2560,
+        "execMs": {
+          "count": 5,
+          "min": 25721.251,
+          "max": 52131.099,
+          "sum": 212040.896,
+          "mean": 42408.179,
+          "median": 50893.92,
+          "p95": 51933.386,
+          "p99": 52091.556,
+          "stdDevSample": 12514.72,
+          "stdDevPopulation": 11193.506,
+          "outlierCount": 0
+        },
+        "perBlockMs": {
+          "count": 2560,
+          "min": 24.646,
+          "max": 213.218,
+          "sum": 210879.433,
+          "mean": 82.375,
+          "median": 97.395,
+          "p95": 106.327,
+          "p99": 113.663,
+          "stdDevSample": 25.388,
+          "stdDevPopulation": 25.383,
+          "outlierCount": 8
+        },
+        "throughputBlocksPerSec": 12.07,
+        "maxBudgetOccupancyPct": 43.44,
+        "minBudgetRemainingMs": 67868.9,
+        "maxSingleCallMs": 119.984,
+        "within120sBudgetAllRuns": true,
+        "within10sCallBudgetAllCalls": true,
+        "tickDeltaStats": {
+          "count": 2555,
+          "min": 1,
+          "max": 4,
+          "sum": 4214,
+          "mean": 1.649,
+          "median": 2,
+          "p95": 2,
+          "p99": 2,
+          "stdDevSample": 0.503,
+          "stdDevPopulation": 0.503,
+          "outlierCount": 8
+        },
+        "pctOpsAt1Tick": 36
+      },
+      "perBlockBreakdownMs": {
+        "writeIntentMs": 12.081,
+        "serializeDispatchMs": 0.099,
+        "applyRpcMs": 57.878,
+        "queueWaitMs": 36.915,
+        "mainThreadMs": 0.143,
+        "setTypeMs": 0.103,
+        "serverLedgerIpcMs": 20.555,
+        "writeResultMs": 12.221
+      },
+      "buildDetailedStats": {
+        "writeIntentMs": {
+          "count": 2560,
+          "min": 3.943,
+          "max": 55.643,
+          "sum": 30926.326,
+          "mean": 12.081,
+          "median": 14.656,
+          "p95": 17.82,
+          "p99": 25.154,
+          "stdDevSample": 5.915,
+          "stdDevPopulation": 5.914,
+          "outlierCount": 15
+        },
+        "writeResultMs": {
+          "count": 2560,
+          "min": 4.031,
+          "max": 53.449,
+          "sum": 31286.606,
+          "mean": 12.221,
+          "median": 14.78,
+          "p95": 18.066,
+          "p99": 25.687,
+          "stdDevSample": 5.907,
+          "stdDevPopulation": 5.906,
+          "outlierCount": 14
+        },
+        "queueWaitMs": {
+          "count": 2560,
+          "min": 0.048,
+          "max": 53.027,
+          "sum": 94502.947,
+          "mean": 36.915,
+          "median": 37.825,
+          "p95": 46.645,
+          "p99": 48.759,
+          "stdDevSample": 7.239,
+          "stdDevPopulation": 7.237,
+          "outlierCount": 0
+        },
+        "mainThreadMs": {
+          "count": 2560,
+          "min": 0.107,
+          "max": 1.251,
+          "sum": 366.932,
+          "mean": 0.143,
+          "median": 0.133,
+          "p95": 0.191,
+          "p99": 0.267,
+          "stdDevSample": 0.05,
+          "stdDevPopulation": 0.05,
+          "outlierCount": 89
+        },
+        "setTypeMs": {
+          "count": 2560,
+          "min": 0.076,
+          "max": 0.809,
+          "sum": 263.005,
+          "mean": 0.103,
+          "median": 0.096,
+          "p95": 0.143,
+          "p99": 0.186,
+          "stdDevSample": 0.031,
+          "stdDevPopulation": 0.031,
+          "outlierCount": 120
+        },
+        "serverLedgerIpcMs": {
+          "count": 2560,
+          "min": 7.323,
+          "max": 82.378,
+          "sum": 52621.25,
+          "mean": 20.555,
+          "median": 24.841,
+          "p95": 30.504,
+          "p99": 37.739,
+          "stdDevSample": 9.554,
+          "stdDevPopulation": 9.552,
+          "outlierCount": 14
+        },
+        "prepareTotalMs": {
+          "count": 5,
+          "min": 115.882,
+          "max": 224.362,
+          "sum": 856.476,
+          "mean": 171.295,
+          "median": 180.493,
+          "p95": 217.018,
+          "p99": 222.893,
+          "stdDevSample": 41.16,
+          "stdDevPopulation": 36.815,
+          "outlierCount": 0
+        },
+        "prepareInitialReadMs": {
+          "count": 5,
+          "min": 12.849,
+          "max": 62.783,
+          "sum": 180.012,
+          "mean": 36.002,
+          "median": 34.441,
+          "p95": 60.759,
+          "p99": 62.378,
+          "stdDevSample": 21.702,
+          "stdDevPopulation": 19.411,
+          "outlierCount": 0
+        },
+        "prepareVerifyOwnershipTotalMs": {
+          "count": 5,
+          "min": 0,
+          "max": 0,
+          "sum": 0,
+          "mean": 0,
+          "median": 0,
+          "p95": 0,
+          "p99": 0,
+          "stdDevSample": 0,
+          "stdDevPopulation": 0,
+          "outlierCount": 0
+        },
+        "approveMs": {
+          "count": 5,
+          "min": 14.522,
+          "max": 30.441,
+          "sum": 113.093,
+          "mean": 22.619,
+          "median": 24.416,
+          "p95": 29.881,
+          "p99": 30.329,
+          "stdDevSample": 7.037,
+          "stdDevPopulation": 6.294,
+          "outlierCount": 0
+        },
+        "startCommitAndRevalMs": {
+          "count": 5,
+          "min": 64.182,
+          "max": 118.195,
+          "sum": 410.089,
+          "mean": 82.018,
+          "median": 78.627,
+          "p95": 110.411,
+          "p99": 116.638,
+          "stdDevSample": 21.184,
+          "stdDevPopulation": 18.947,
+          "outlierCount": 1
+        },
+        "revalReadMs": {
+          "count": 5,
+          "min": 24.604,
+          "max": 55.236,
+          "sum": 170.365,
+          "mean": 34.073,
+          "median": 31.237,
+          "p95": 50.963,
+          "p99": 54.381,
+          "stdDevSample": 12.456,
+          "stdDevPopulation": 11.141,
+          "outlierCount": 1
+        },
+        "sequentialLoopMs": {
+          "count": 5,
+          "min": 25590.652,
+          "max": 51935.765,
+          "sum": 211089.564,
+          "mean": 42217.913,
+          "median": 50698.706,
+          "p95": 51728.637,
+          "p99": 51894.339,
+          "stdDevSample": 12483.422,
+          "stdDevPopulation": 11165.512,
+          "outlierCount": 0
+        },
+        "finalReobserveMs": {
+          "count": 5,
+          "min": 29.652,
+          "max": 55.244,
+          "sum": 242.825,
+          "mean": 48.565,
+          "median": 52.708,
+          "p95": 55.074,
+          "p99": 55.21,
+          "stdDevSample": 10.707,
+          "stdDevPopulation": 9.577,
+          "outlierCount": 0
+        },
+        "evalReadAndComputeMs": {
+          "count": 5,
+          "min": 34.805,
+          "max": 59.624,
+          "sum": 266.931,
+          "mean": 53.386,
+          "median": 57.289,
+          "p95": 59.493,
+          "p99": 59.598,
+          "stdDevSample": 10.473,
+          "stdDevPopulation": 9.367,
+          "outlierCount": 0
+        },
+        "finalCommitAndReplyMs": {
+          "count": 5,
+          "min": 16.791,
+          "max": 45.398,
+          "sum": 180.617,
+          "mean": 36.123,
+          "median": 38.085,
+          "p95": 44.8,
+          "p99": 45.278,
+          "stdDevSample": 11.252,
+          "stdDevPopulation": 10.064,
+          "outlierCount": 0
+        }
+      },
+      "storagePerRunBytes": {
+        "fileJournalBytes": 1011019,
+        "bridgeLedgerBytes": 1014686,
+        "ownershipLedgerBytes": 396186,
+        "totalBytesPerBlock": 4730.3
+      },
+      "buildRuns": [
+        {
+          "taskId": "task-8819f101-1037",
+          "executionId": "exec-8819f101-1044",
+          "status": "COMPLETED",
+          "confirmedApplied": 512,
+          "timingsMs": {
+            "prepareRegisterMs": 10.758,
+            "prepareTotalMs": 148.098,
+            "prepareInitialReadMs": 52.662,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 14.522,
+            "execTotalMs": 25721.251,
+            "startCommitAndRevalMs": 69.809,
+            "revalReadMs": 33.872,
+            "sequentialLoopMs": 25590.652,
+            "finalReobserveMs": 29.652,
+            "evalReadAndComputeMs": 34.805,
+            "finalCommitAndReplyMs": 16.791
+          },
+          "maxSingleCallMs": 45.188,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 1011019,
+            "bridgeLedgerBytes": 1014047,
+            "ownershipLedgerBytes": 395024
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 217.63,
+            "nodeHeapUsedMiB": 65.73,
+            "nodeHeapDeltaMiB": 8.63,
+            "nodeHeapTotalMiB": 157.07,
+            "nodeExternalMiB": 5.12,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1051.35,
+            "paperThreads": 69,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 417.24,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 129.47,
+              "youngGcCount": 17,
+              "youngGcTimeSec": 0.112,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.126
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 325.06,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 130.84,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.118,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.136
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11953.9,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-8819f101-2073",
+          "executionId": "exec-8819f101-2080",
+          "status": "COMPLETED",
+          "confirmedApplied": 512,
+          "timingsMs": {
+            "prepareRegisterMs": 10.648,
+            "prepareTotalMs": 115.882,
+            "prepareInitialReadMs": 17.277,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 16.071,
+            "execTotalMs": 32152.091,
+            "startCommitAndRevalMs": 64.182,
+            "revalReadMs": 31.237,
+            "sequentialLoopMs": 31964.317,
+            "finalReobserveMs": 54.393,
+            "evalReadAndComputeMs": 58.969,
+            "finalCommitAndReplyMs": 42.408
+          },
+          "maxSingleCallMs": 80.585,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 1011019,
+            "bridgeLedgerBytes": 1014844,
+            "ownershipLedgerBytes": 396480
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 222.25,
+            "nodeHeapUsedMiB": 23.96,
+            "nodeHeapDeltaMiB": -42.36,
+            "nodeHeapTotalMiB": 157.07,
+            "nodeExternalMiB": 2.32,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1069.89,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 325.06,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 130.84,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.118,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.136
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 402.06,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 130.84,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.118,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.136
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11922.8,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-8819f101-3109",
+          "executionId": "exec-8819f101-3116",
+          "status": "COMPLETED",
+          "confirmedApplied": 512,
+          "timingsMs": {
+            "prepareRegisterMs": 33.355,
+            "prepareTotalMs": 180.493,
+            "prepareInitialReadMs": 12.849,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 27.643,
+            "execTotalMs": 51142.535,
+            "startCommitAndRevalMs": 118.195,
+            "revalReadMs": 55.236,
+            "sequentialLoopMs": 50900.124,
+            "finalReobserveMs": 50.828,
+            "evalReadAndComputeMs": 56.244,
+            "finalCommitAndReplyMs": 45.398
+          },
+          "maxSingleCallMs": 81.992,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 1011019,
+            "bridgeLedgerBytes": 1014848,
+            "ownershipLedgerBytes": 396464
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 222.29,
+            "nodeHeapUsedMiB": 25.01,
+            "nodeHeapDeltaMiB": 0.49,
+            "nodeHeapTotalMiB": 156.82,
+            "nodeExternalMiB": 2.31,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1082.07,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 402.06,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 130.84,
+              "youngGcCount": 18,
+              "youngGcTimeSec": 0.118,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.136
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 349.39,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 131.19,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.14
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11915.5,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-8819f101-4145",
+          "executionId": "exec-8819f101-4152",
+          "status": "COMPLETED",
+          "confirmedApplied": 512,
+          "timingsMs": {
+            "prepareRegisterMs": 32.969,
+            "prepareTotalMs": 224.362,
+            "prepareInitialReadMs": 62.783,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 30.441,
+            "execTotalMs": 52131.099,
+            "startCommitAndRevalMs": 79.276,
+            "revalReadMs": 24.604,
+            "sequentialLoopMs": 51935.765,
+            "finalReobserveMs": 52.708,
+            "evalReadAndComputeMs": 57.289,
+            "finalCommitAndReplyMs": 37.935
+          },
+          "maxSingleCallMs": 119.984,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 1011019,
+            "bridgeLedgerBytes": 1014848,
+            "ownershipLedgerBytes": 396480
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 223.63,
+            "nodeHeapUsedMiB": 58.64,
+            "nodeHeapDeltaMiB": 33.05,
+            "nodeHeapTotalMiB": 158.07,
+            "nodeExternalMiB": 3.63,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1083.06,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 349.39,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 131.19,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.14
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 428.39,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 131.19,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.14
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11911.3,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        },
+        {
+          "taskId": "task-8819f101-5181",
+          "executionId": "exec-8819f101-5188",
+          "status": "COMPLETED",
+          "confirmedApplied": 512,
+          "timingsMs": {
+            "prepareRegisterMs": 29.442,
+            "prepareTotalMs": 187.641,
+            "prepareInitialReadMs": 34.441,
+            "prepareVerifyOwnershipCount": 0,
+            "prepareVerifyOwnershipTotalMs": 0,
+            "approveMs": 24.416,
+            "execTotalMs": 50893.92,
+            "startCommitAndRevalMs": 78.627,
+            "revalReadMs": 25.416,
+            "sequentialLoopMs": 50698.706,
+            "finalReobserveMs": 55.244,
+            "evalReadAndComputeMs": 59.624,
+            "finalCommitAndReplyMs": 38.085
+          },
+          "maxSingleCallMs": 81.778,
+          "storageDeltaBytes": {
+            "fileJournalBytes": 1011019,
+            "bridgeLedgerBytes": 1014844,
+            "ownershipLedgerBytes": 396480
+          },
+          "memorySnapshot": {
+            "nodeRssMiB": 228.54,
+            "nodeHeapUsedMiB": 72.29,
+            "nodeHeapDeltaMiB": 13.08,
+            "nodeHeapTotalMiB": 160.57,
+            "nodeExternalMiB": 4.93,
+            "nodeOpenFds": 35,
+            "paperRssMiB": 1085.96,
+            "paperThreads": 67,
+            "paperOpenFds": 150,
+            "jvmBefore": {
+              "usedHeapMiB": 428.39,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 131.19,
+              "youngGcCount": 19,
+              "youngGcTimeSec": 0.122,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.14
+            },
+            "jvmAfter": {
+              "usedHeapMiB": 299.72,
+              "committedHeapMiB": 531,
+              "metaspaceUsedMiB": 131.32,
+              "youngGcCount": 20,
+              "youngGcTimeSec": 0.127,
+              "fullGcCount": 0,
+              "fullGcTimeSec": 0,
+              "totalGcTimeSec": 0.145
+            },
+            "hostMem": {
+              "memTotalMiB": 15863.9,
+              "memAvailableMiB": 11907.4,
+              "swapTotalMiB": 4096,
+              "swapFreeMiB": 4096
+            }
+          }
+        }
+      ],
+      "paperTpsBefore": {
+        "tps1m": 20,
+        "msptAvg5s": 7.2,
+        "msptMin5s": 1.1,
+        "msptMax5s": 18.6
+      },
+      "paperTpsAfter": {
+        "tps1m": 20,
+        "msptAvg5s": 0.2,
+        "msptMin5s": 0.1,
+        "msptMax5s": 0.4
+      },
+      "finalStorageBytes": {
+        "fileJournalBytes": 6050574,
+        "bridgeLedgerBytes": 6078858,
+        "ownershipLedgerBytes": 2371952,
+        "causalSeqBytes": 155
+      },
+      "paperRestartMs": 8397.58
+    }
+  },
+  "observation": {
+    "limitBytes": 262144,
+    "cases": [
+      {
+        "label": "1 cell (air, 1 chunk)",
+        "cells": 1,
+        "chunks": 1,
+        "distinctBlocks": 1,
+        "solidCount": 0,
+        "respBytes": 925,
+        "cellsJsonBytes": 61,
+        "pctOf256KiB": 0.35,
+        "scanMs": 0.085,
+        "rpcRttMs": 33.459,
+        "totalClientWithVerifyMs": 33.902,
+        "clientParseHashVerifyMs": 0.443
+      },
+      {
+        "label": "100 cells (house mixed, 1 chunk)",
+        "cells": 100,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 6994,
+        "cellsJsonBytes": 6136,
+        "pctOf256KiB": 2.67,
+        "scanMs": 0.069,
+        "rpcRttMs": 51.124,
+        "totalClientWithVerifyMs": 51.666,
+        "clientParseHashVerifyMs": 0.542
+      },
+      {
+        "label": "256 cells (8x4x8, 1 chunk)",
+        "cells": 256,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 15887,
+        "cellsJsonBytes": 15028,
+        "pctOf256KiB": 6.06,
+        "scanMs": 0.161,
+        "rpcRttMs": 59.031,
+        "totalClientWithVerifyMs": 60.059,
+        "clientParseHashVerifyMs": 1.028
+      },
+      {
+        "label": "512 cells (8x8x8, 1 chunk)",
+        "cells": 512,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 30479,
+        "cellsJsonBytes": 29620,
+        "pctOf256KiB": 11.63,
+        "scanMs": 0.33,
+        "rpcRttMs": 41.281,
+        "totalClientWithVerifyMs": 43.266,
+        "clientParseHashVerifyMs": 1.985
+      },
+      {
+        "label": "1024 cells (16x4x16, 1 chunk)",
+        "cells": 1024,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 40,
+        "respBytes": 60666,
+        "cellsJsonBytes": 59804,
+        "pctOf256KiB": 23.14,
+        "scanMs": 0.518,
+        "rpcRttMs": 47.019,
+        "totalClientWithVerifyMs": 49.909,
+        "clientParseHashVerifyMs": 2.89
+      },
+      {
+        "label": "2048 cells (16x8x16, 1 chunk)",
+        "cells": 2048,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 120595,
+        "cellsJsonBytes": 119732,
+        "pctOf256KiB": 46,
+        "scanMs": 1.336,
+        "rpcRttMs": 50.816,
+        "totalClientWithVerifyMs": 56.32,
+        "clientParseHashVerifyMs": 5.504
+      },
+      {
+        "label": "4096 cells (same chunk, air-heavy)",
+        "cells": 4096,
+        "chunks": 1,
+        "distinctBlocks": 1,
+        "solidCount": 0,
+        "respBytes": 241505,
+        "cellsJsonBytes": 240641,
+        "pctOf256KiB": 92.13,
+        "scanMs": 2.237,
+        "rpcRttMs": 52.807,
+        "totalClientWithVerifyMs": 62.622,
+        "clientParseHashVerifyMs": 9.815
+      },
+      {
+        "label": "4096 cells (same chunk, superflat+house)",
+        "cells": 4096,
+        "chunks": 1,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 239380,
+        "cellsJsonBytes": 238516,
+        "pctOf256KiB": 91.32,
+        "scanMs": 1.642,
+        "rpcRttMs": 27.485,
+        "totalClientWithVerifyMs": 45.217,
+        "clientParseHashVerifyMs": 17.732
+      },
+      {
+        "label": "4096 cells (2 chunks crossing)",
+        "cells": 4096,
+        "chunks": 2,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 239381,
+        "cellsJsonBytes": 238516,
+        "pctOf256KiB": 91.32,
+        "scanMs": 1.319,
+        "rpcRttMs": 33.738,
+        "totalClientWithVerifyMs": 45.465,
+        "clientParseHashVerifyMs": 11.727
+      },
+      {
+        "label": "4096 cells (4 chunks crossing)",
+        "cells": 4096,
+        "chunks": 4,
+        "distinctBlocks": 3,
+        "solidCount": 80,
+        "respBytes": 240404,
+        "cellsJsonBytes": 239540,
+        "pctOf256KiB": 91.71,
+        "scanMs": 1.279,
+        "rpcRttMs": 36.924,
+        "totalClientWithVerifyMs": 47.181,
+        "clientParseHashVerifyMs": 10.257
+      },
+      {
+        "label": "4096 cells (negative coords, 4 chunks)",
+        "cells": 4096,
+        "chunks": 4,
+        "distinctBlocks": 1,
+        "solidCount": 0,
+        "respBytes": 251749,
+        "cellsJsonBytes": 250881,
+        "pctOf256KiB": 96.03,
+        "scanMs": 1.269,
+        "rpcRttMs": 39.285,
+        "totalClientWithVerifyMs": 47.972,
+        "clientParseHashVerifyMs": 8.687
+      }
+    ],
+    "largeCoordLongBlockAnalyticalBytes4096": 316092,
+    "exceeds256KiBAtLargeCoordsOrLongBlocks": true
+  },
+  "syntheticStorage": [
+    {
+      "recordCount": 10000,
+      "fileSizeMiB": 5.67,
+      "bytesPerRecord": 594.6,
+      "generationMs": 5747.22,
+      "coldReplayMs": 176.47,
+      "heapDeltaMiB": 5.66,
+      "mode": "SYNTHETIC_MEASURED"
+    },
+    {
+      "recordCount": 50000,
+      "fileSizeMiB": 28.53,
+      "bytesPerRecord": 598.2,
+      "generationMs": 31529.32,
+      "coldReplayMs": 1709.18,
+      "heapDeltaMiB": 42.53,
+      "mode": "SYNTHETIC_MEASURED"
+    },
+    {
+      "recordCount": 100000,
+      "fileSizeMiB": 57.1,
+      "bytesPerRecord": 598.2,
+      "coldReplayMs": 3418,
+      "heapDeltaMiB": 85.1,
+      "mode": "ANALYTICAL_PROJECTION_FROM_50K"
+    },
+    {
+      "recordCount": 1000000,
+      "fileSizeMiB": 570.6,
+      "bytesPerRecord": 598.2,
+      "coldReplayMs": 34184,
+      "heapDeltaMiB": 850.6,
+      "mode": "ANALYTICAL_PROJECTION_FROM_50K"
+    }
+  ],
+  "verdict": "PASS"
+}

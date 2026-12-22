@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="260" viewBox="0 0 820 260" style="font-family:system-ui,sans-serif;background:#ffffff">
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#0f172a">Durable Storage Growth per Single Run (FileJournal + BridgeLedger + OwnershipLedger)</text>
+  
+  <text x="150" y="84" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">80 blk (per run)</text>
+  <rect x="160" y="66" width="31.7" height="26" fill="#2563eb"/>
+  <rect x="191.7" y="66" width="30.1" height="26" fill="#d97706"/>
+  <rect x="221.8" y="66" width="11.7" height="26" fill="#16a34a"/>
+  <text x="241.5" y="84" font-size="12" fill="#0f172a">377.2 KiB total</text>
+  <text x="150" y="134" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">256 blk (per run)</text>
+  <rect x="160" y="116" width="96.8" height="26" fill="#2563eb"/>
+  <rect x="256.8" y="116" width="96.4" height="26" fill="#d97706"/>
+  <rect x="353.1" y="116" width="37.6" height="26" fill="#16a34a"/>
+  <text x="398.7" y="134" font-size="12" fill="#0f172a">1184.1 KiB total</text>
+  <text x="150" y="184" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">512 blk (per run)</text>
+  <rect x="160" y="166" width="192.4" height="26" fill="#2563eb"/>
+  <rect x="352.4" y="166" width="193.1" height="26" fill="#d97706"/>
+  <rect x="545.5" y="166" width="75.4" height="26" fill="#16a34a"/>
+  <text x="628.9" y="184" font-size="12" fill="#0f172a">2365.1 KiB total</text>
+  <rect x="24" y="224" width="12" height="12" fill="#2563eb"/><text x="42" y="234" font-size="11" fill="#334155">Local FileJournal (world.journal)</text>
+  <rect x="260" y="224" width="12" height="12" fill="#d97706"/><text x="278" y="234" font-size="11" fill="#334155">Server BridgeLedger</text>
+  <rect x="440" y="224" width="12" height="12" fill="#16a34a"/><text x="458" y="234" font-size="11" fill="#334155">Server OwnershipLedger</text>
+</svg>

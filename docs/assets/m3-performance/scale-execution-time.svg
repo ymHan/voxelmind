@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="360" viewBox="0 0 820 360" style="font-family:system-ui,sans-serif;background:#ffffff">
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#0f172a">VoxelMind M3 11/12 — Measured Execution Time &amp; Throughput (5 Runs Each, Real Paper 1.21.11)</text>
+  <text x="20" y="45" font-size="11" fill="#475569">Bars = mean execution duration; whiskers = min..max across 5 measured runs (policy execution budget = 120.0s)</text>
+  
+  <line x1="175.0" y1="48" x2="175.0" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="175.0" y="338" text-anchor="middle" font-size="11" fill="#64748b">0s</text>
+  <line x1="218.8" y1="48" x2="218.8" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="218.8" y="338" text-anchor="middle" font-size="11" fill="#64748b">5s</text>
+  <line x1="262.6" y1="48" x2="262.6" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="262.6" y="338" text-anchor="middle" font-size="11" fill="#64748b">10s</text>
+  <line x1="306.4" y1="48" x2="306.4" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="306.4" y="338" text-anchor="middle" font-size="11" fill="#64748b">15s</text>
+  <line x1="350.1" y1="48" x2="350.1" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="350.1" y="338" text-anchor="middle" font-size="11" fill="#64748b">20s</text>
+  <line x1="393.9" y1="48" x2="393.9" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="393.9" y="338" text-anchor="middle" font-size="11" fill="#64748b">25s</text>
+  <line x1="437.7" y1="48" x2="437.7" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="437.7" y="338" text-anchor="middle" font-size="11" fill="#64748b">30s</text>
+  <line x1="481.5" y1="48" x2="481.5" y2="318" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+  <text x="481.5" y="338" text-anchor="middle" font-size="11" fill="#64748b">35s</text>
+  
+  <text x="163" y="78" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">80 blk (Ref House)</text>
+  <rect x="175" y="60" width="35.8" height="28" rx="4" fill="#2563eb" opacity="0.88"/>
+  <line x1="210.7" y1="74" x2="211.0" y2="74" stroke="#0f172a" stroke-width="2"/>
+  <line x1="210.7" y1="67" x2="210.7" y2="81" stroke="#0f172a" stroke-width="2"/>
+  <line x1="211.0" y1="67" x2="211.0" y2="81" stroke="#0f172a" stroke-width="2"/>
+  <text x="218.8" y="78" font-size="12" fill="#0f172a">4.09s (19.58 blk/s)</text>
+  <text x="163" y="142" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">80 blk (Recovery)</text>
+  <rect x="175" y="124" width="35.8" height="28" rx="4" fill="#0284c7" opacity="0.88"/>
+  <line x1="210.7" y1="138" x2="210.8" y2="138" stroke="#0f172a" stroke-width="2"/>
+  <line x1="210.7" y1="131" x2="210.7" y2="145" stroke="#0f172a" stroke-width="2"/>
+  <line x1="210.8" y1="131" x2="210.8" y2="145" stroke="#0f172a" stroke-width="2"/>
+  <text x="218.8" y="142" font-size="12" fill="#0f172a">4.08s (19.59 blk/s)</text>
+  <text x="163" y="206" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">256 blk (Fixed)</text>
+  <rect x="175" y="188" width="145.2" height="28" rx="4" fill="#2563eb" opacity="0.88"/>
+  <line x1="288.2" y1="202" x2="400.5" y2="202" stroke="#0f172a" stroke-width="2"/>
+  <line x1="288.2" y1="195" x2="288.2" y2="209" stroke="#0f172a" stroke-width="2"/>
+  <line x1="400.5" y1="195" x2="400.5" y2="209" stroke="#0f172a" stroke-width="2"/>
+  <text x="328.2" y="206" font-size="12" fill="#0f172a">16.59s (15.44 blk/s)</text>
+  <text x="163" y="270" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">512 blk (Policy Max)</text>
+  <rect x="175" y="252" width="371.4" height="28" rx="4" fill="#d97706" opacity="0.88"/>
+  <line x1="400.2" y1="266" x2="631.5" y2="266" stroke="#0f172a" stroke-width="2"/>
+  <line x1="400.2" y1="259" x2="400.2" y2="273" stroke="#0f172a" stroke-width="2"/>
+  <line x1="631.5" y1="259" x2="631.5" y2="273" stroke="#0f172a" stroke-width="2"/>
+  <text x="554.4" y="270" font-size="12" fill="#0f172a">42.41s (12.07 blk/s)</text>
+</svg>

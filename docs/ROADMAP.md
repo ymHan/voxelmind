@@ -1,6 +1,6 @@
 # VoxelMind 개발 로드맵
 
-- 상태: M0·M1·M2 완료 확인 / M3 01~09단계 완료 (`PASS`, `ADR-0009~0011` 채택) · 10단계(취소·장애·재시작·복구 `AT-04/05/10`) 진입 가능 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-22
+- 상태: M0·M1·M2 완료 확인 / M3 01~11단계 완료 (`PASS`, `ADR-0009~0011` 채택) · 12단계(M3 전체 통합 검증·완료 판정) 진입 가능 — 일정 미확정 / 버전: 0.1.0 / 작성일: 2026-11-19 / 갱신일: 2026-12-22
 - 기준: [요구사항](REQUIREMENTS.md), [아키텍처](ARCHITECTURE.md), [M1 검증 보고서](M1_VERIFICATION.md), [M2 최종 검증 보고서](M2_VERIFICATION.md), [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md)
 
 날짜나 진행률 대신 의존성과 완료 증거로 다음 단계 진입을 판단한다.
@@ -153,6 +153,13 @@
   - 상세 검증 증거·사전/사후 Snapshot·재시작 영속 보존·`AT-01~03` 세부 판정표·단계별 성능 기준선·대규모 건축 확장성 검토는 [M3_REFERENCE_HOUSE_VERIFICATION.md](M3_REFERENCE_HOUSE_VERIFICATION.md), 재현 절차 및 안전 관찰 복제본 가이드는 [M3_REFERENCE_HOUSE_DEMO.md](M3_REFERENCE_HOUSE_DEMO.md)에 기록했다.
   - 전용 격리 Paper `1.21.11` Build `133` 서버(`.local-mc-test/build-09/`, `127.0.0.1:25573`, `build09_world`)에서 기존 VoxelMind CLI·로컬 작업 서비스(`--profile minecraft`, `llmMode=simulation`) 제품 경로와 명시적 사용자 승인을 거쳐 5×4×5 기준 집 **80블록(`stone` 25 + `oak_planks` 55, `y=3` 무지지 지붕 포함)·명시 공기 20셀·전체 100셀 `COMPLETED`**(`task-f6a65a55-8`, 실행 `4,236 ms` / CLI `4,348 ms`, `19.32 blocks/sec`, 승인 전 쓰기 `0회`, 인접 548셀 변경 `0건`, 중복/자동 재발행 `0회`) 및 **Paper·로컬 서비스 정상 재시작 후 100/100셀 동일 `snapshotHash` 영속 보존**(`causalSeq` `87→89`)을 실증했다.
   - 신규 Vitest 스위트(`apps/cli/test/minecraft-reference-house-at01-03.test.ts` 8건)와 실서버 통합 스위트(`tests/minecraft-reference-house-readonly.integration.mjs`, `tests/minecraft-reference-house-at01-extra.integration.mjs`)로 `AT-01`(사전 일치 블록·출입구 변조·최종 읽기 실패 7종), `AT-02`(16종 입력·정책 위반, 쓰기 `0회`), `AT-03`(14종 승인·가상 단조 시계 만료·재검증·멱등 재요청), 청크 경계 교차 4청크 기준 집 건축 및 인접 구역 비간섭, 기존 Java 48건·TS 11패키지 무캐시 2회 연속 회귀 통과를 확인했다. 종합 장애·복구(`AT-04/05/10`)와 정식 성능 벤치마크·M3 최종 감사는 M3 10~12단계 대상이다.
+- **M3 10/12 실제 Minecraft 장애·취소·재시작·격리 및 제한된 복구 통합 검증 완료 (2026-12-22, `PASS` — 11단계 `GO`)**:
+  - 상세 검증 증거·`AT-04/05/10` 세부 판정표·성능 참고 기준선·대규모 건축 확장성 검토는 [M3_FAULT_RECOVERY_VERIFICATION.md](M3_FAULT_RECOVERY_VERIFICATION.md), 전체 크래시 지점별 결과 및 재현 절차는 [M3_CRASH_MATRIX.md](M3_CRASH_MATRIX.md)에 기록했다.
+  - 기존 09단계 데모 원본(`.local-mc-test/build-09/`)을 SHA-256 100% 무변경 보존한 상태에서 전용 격리 환경(`.local-mc-test/fault-10/`, 포트 `25576~25586`)을 구축하고, 실 Paper 80블록 건축(`4,316 ms`) → 별도 RECOVERY 승인 → 80블록 엄격 역순 복구(`4,227 ms`, 외곽 548셀 무변경, 소유권 80건 발급·소비, 재시작 영속 보존), 전 구간 취소 및 4청크 교차 부분 건축·분할 복구, 로컬 서비스 `SIGKILL` 8지점, Paper JVM `SIGKILL` 4지점(`bridge-ledger.log` fsync vs 비동기 `.mca` 불일치 실증 포함), 양측 동시 `SIGKILL`(서비스 선기동 `WORLD_UNAVAILABLE` Fail-Closed), 테스트 UDS 프록시 응답 드롭 `UNKNOWN`→재시작 격리→`reconcile` 원자 해제→구 세션 재전송 `FORBIDDEN`, 동일 `BlockId` 외부 편집 보호(실 Paper 전역 보호 + Vitest 개별 좌표 `OWNERSHIP_UNPROVEN`/`WORLD_CONFLICT` 제외) 및 원장 I/O·손상 장애를 검증했다.
+  - 신규 Vitest 5건(`apps/cli/test/minecraft-fault-recovery-at04-05-10.test.ts`), 실 Paper 통합 스위트 4종 + 결정적 크래시 워커, Java 48건 및 루트 TS 11패키지 91파일 424건 무캐시 2회 연속 통과를 확인했다. 정식 성능 벤치마크 및 M3 최종 감사는 M3 11~12단계 대상이다.
+- **M3 11/12 실제 Minecraft 성능 벤치마크, 병목 분석 및 지원 규모 확정 완료 (2026-12-22, `PASS` — 12단계 `GO`)**:
+  - 상세 실측 결과·21단계 분해·TPS/MSPT·메모리/GC·256 KiB 분석·M6~M12 장기 추정·재현 명령은 [M3_PERFORMANCE_BENCHMARK.md](M3_PERFORMANCE_BENCHMARK.md), 계층별 지원 한도 판정은 [M3_SUPPORTED_LIMITS.md](M3_SUPPORTED_LIMITS.md), 시각화 SVG·JSON·CSV는 `docs/assets/m3-performance/`에 기록했다.
+  - 기존 `.local-mc-test/build-09/` 및 `.local-mc-test/fault-10/`을 SHA-256 100% 보존한 상태에서 전용 격리 환경(`.local-mc-test/benchmark-11/`, 포트 `25590~25593`)과 명시적 승인 후 실 Paper 벤치마크(`tests/minecraft-performance-benchmark.integration.mjs`)를 단독 실행해 **80블록 기준 집 5/5회(`4.08~4.11 s`, `19.58 blk/s`, 100% 1틱/블록, 예산 `3.43%`) + 80블록 역순 복구 5/5회(`4.08~4.09 s`, `19.59 blk/s`; 단 `prepareRecovery` 80회 `verifyOwnership` `4.06 s`)**, **256블록 5/5회(`12.93~25.75 s`, `15.44 blk/s`, 예산 `21.46%`)**, **512블록 5/5회(`25.72~52.13 s`, `12.07 blk/s`, 예산 `43.44%`, 최대 단일 호출 `119.98 ms`)**, **1~4,096셀 관찰 11종(음수 4,096셀 `251,749 B` = 256 KiB의 `96.03%`)**, **합성 `FileJournal` 냉간 재생(10k `176 ms`, 50k `1.71 s`)**을 실측하고, 신규 Vitest 4건(`apps/cli/test/minecraft-benchmark-metrics.test.ts`, `AT-08` 10초 타임아웃 및 `>256 KiB` 거절 포함) 및 Java 48건·루트 TS 11패키지 92파일 428건 무캐시 2회 연속 통과를 확인했다. M3 전체 최종 통합 감사는 M3 12단계 대상이다.
 
 ### M4 — 실제 LLM 연동
 

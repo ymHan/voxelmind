@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="456" viewBox="0 0 820 456" style="font-family:system-ui,sans-serif;background:#ffffff">
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#0f172a">Observation UTF-8 Response Frame Size vs 256 KiB Bridge Protocol Limit</text>
+  <line x1="688.6" y1="44" x2="688.6" y2="434" stroke="#dc2626" stroke-width="2" stroke-dasharray="5,4"/>
+  <text x="682.6" y="448" text-anchor="end" font-size="11" fill="#dc2626" font-weight="700">256 KiB Limit (262,144 B)</text>
+  
+  <text x="250" y="71" text-anchor="end" font-size="11" fill="#1e293b">1 cell (air, 1 chunk)</text>
+  <rect x="260" y="58" width="1.5" height="18" rx="3" fill="#0284c7"/>
+  <text x="267.5" y="71" font-size="11" fill="#0f172a">0.9 KiB (0.4%)</text>
+  <text x="250" y="103" text-anchor="end" font-size="11" fill="#1e293b">100 cells (house mixed, 1 chunk)</text>
+  <rect x="260" y="90" width="11.4" height="18" rx="3" fill="#0284c7"/>
+  <text x="277.4" y="103" font-size="11" fill="#0f172a">6.8 KiB (2.7%)</text>
+  <text x="250" y="135" text-anchor="end" font-size="11" fill="#1e293b">256 cells (8x4x8, 1 chunk)</text>
+  <rect x="260" y="122" width="26.0" height="18" rx="3" fill="#0284c7"/>
+  <text x="292.0" y="135" font-size="11" fill="#0f172a">15.5 KiB (6.1%)</text>
+  <text x="250" y="167" text-anchor="end" font-size="11" fill="#1e293b">512 cells (8x8x8, 1 chunk)</text>
+  <rect x="260" y="154" width="49.8" height="18" rx="3" fill="#0284c7"/>
+  <text x="315.8" y="167" font-size="11" fill="#0f172a">29.8 KiB (11.6%)</text>
+  <text x="250" y="199" text-anchor="end" font-size="11" fill="#1e293b">1024 cells (16x4x16, 1 chunk)</text>
+  <rect x="260" y="186" width="99.2" height="18" rx="3" fill="#0284c7"/>
+  <text x="365.2" y="199" font-size="11" fill="#0f172a">59.2 KiB (23.1%)</text>
+  <text x="250" y="231" text-anchor="end" font-size="11" fill="#1e293b">2048 cells (16x8x16, 1 chunk)</text>
+  <rect x="260" y="218" width="197.2" height="18" rx="3" fill="#0284c7"/>
+  <text x="463.2" y="231" font-size="11" fill="#0f172a">117.8 KiB (46.0%)</text>
+  <text x="250" y="263" text-anchor="end" font-size="11" fill="#1e293b">4096 cells (same chunk, air-heavy)</text>
+  <rect x="260" y="250" width="394.8" height="18" rx="3" fill="#d97706"/>
+  <text x="660.8" y="263" font-size="11" fill="#0f172a">235.8 KiB (92.1%)</text>
+  <text x="250" y="295" text-anchor="end" font-size="11" fill="#1e293b">4096 cells (same chunk, superflat+house)</text>
+  <rect x="260" y="282" width="391.4" height="18" rx="3" fill="#d97706"/>
+  <text x="657.4" y="295" font-size="11" fill="#0f172a">233.8 KiB (91.3%)</text>
+  <text x="250" y="327" text-anchor="end" font-size="11" fill="#1e293b">4096 cells (2 chunks crossing)</text>
+  <rect x="260" y="314" width="391.4" height="18" rx="3" fill="#d97706"/>
+  <text x="657.4" y="327" font-size="11" fill="#0f172a">233.8 KiB (91.3%)</text>
+  <text x="250" y="359" text-anchor="end" font-size="11" fill="#1e293b">4096 cells (4 chunks crossing)</text>
+  <rect x="260" y="346" width="393.0" height="18" rx="3" fill="#d97706"/>
+  <text x="659.0" y="359" font-size="11" fill="#0f172a">234.8 KiB (91.7%)</text>
+  <text x="250" y="391" text-anchor="end" font-size="11" fill="#1e293b">4096 cells (negative coords, 4 chunks)</text>
+  <rect x="260" y="378" width="411.6" height="18" rx="3" fill="#d97706"/>
+  <text x="677.6" y="391" font-size="11" fill="#0f172a">245.8 KiB (96.0%)</text>
+</svg>

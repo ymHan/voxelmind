@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="310" viewBox="0 0 820 310" style="font-family:system-ui,sans-serif;background:#ffffff">
+  <text x="20" y="28" font-size="16" font-weight="700" fill="#0f172a">Per-Block Mean Latency Breakdown (Measured Real Paper + FileJournal)</text>
+  <text x="20" y="46" font-size="11" fill="#475569">Demonstrates Paper 20 TPS (50ms/tick) queue wait dominance vs sub-millisecond main-thread setBlockData</text>
+  
+  <text x="150" y="89" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">80 blk (n=400)</text>
+  <rect x="160.0" y="70" width="27.5" height="28" fill="#0284c7"/><rect x="187.5" y="70" width="189.3" height="28" fill="#dc2626"/><rect x="376.9" y="70" width="1.4" height="28" fill="#16a34a"/><rect x="378.3" y="70" width="50.1" height="28" fill="#d97706"/><rect x="428.4" y="70" width="28.5" height="28" fill="#7c3aed"/>
+  <text x="464.8" y="89" font-size="12" fill="#0f172a" font-weight="600">49.5 ms/blk</text>
+  <text x="150" y="145" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">256 blk (n=1,280)</text>
+  <rect x="160.0" y="126" width="49.4" height="28" fill="#0284c7"/><rect x="209.4" y="126" width="195.5" height="28" fill="#dc2626"/><rect x="404.9" y="126" width="1.1" height="28" fill="#16a34a"/><rect x="406.1" y="126" width="85.4" height="28" fill="#d97706"/><rect x="491.5" y="126" width="50.4" height="28" fill="#7c3aed"/>
+  <text x="549.9" y="145" font-size="12" fill="#0f172a" font-weight="600">63.7 ms/blk</text>
+  <text x="150" y="201" text-anchor="end" font-size="13" fill="#1e293b" font-weight="600">512 blk (n=2,560)</text>
+  <rect x="160.0" y="182" width="72.5" height="28" fill="#0284c7"/><rect x="232.5" y="182" width="221.4" height="28" fill="#dc2626"/><rect x="453.9" y="182" width="0.9" height="28" fill="#16a34a"/><rect x="454.7" y="182" width="123.3" height="28" fill="#d97706"/><rect x="578.0" y="182" width="73.3" height="28" fill="#7c3aed"/>
+  <text x="659.3" y="201" font-size="12" fill="#0f172a" font-weight="600">81.9 ms/blk</text>
+  <rect x="24" y="235" width="12" height="12" rx="2" fill="#0284c7"/><text x="42" y="245" font-size="11" fill="#334155">Local FileJournal WRITE_INTENT</text><rect x="414" y="235" width="12" height="12" rx="2" fill="#dc2626"/><text x="432" y="245" font-size="11" fill="#334155">Paper Tick Queue Wait (20 TPS)</text><rect x="24" y="255" width="12" height="12" rx="2" fill="#16a34a"/><text x="42" y="265" font-size="11" fill="#334155">Paper Main Thread (Read+Val+Set)</text><rect x="414" y="255" width="12" height="12" rx="2" fill="#d97706"/><text x="432" y="265" font-size="11" fill="#334155">Server BridgeLedger fsync + UDS</text><rect x="24" y="275" width="12" height="12" rx="2" fill="#7c3aed"/><text x="42" y="285" font-size="11" fill="#334155">Local FileJournal WRITE_RESULT</text>
+</svg>

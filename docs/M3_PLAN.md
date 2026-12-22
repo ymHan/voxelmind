@@ -1,6 +1,6 @@
 # VoxelMind M3 단계별 구현 계획 (실제 Minecraft 서버 연동)
 
-- 상태: **M3 01~09단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 10단계(취소·장애·재시작·복구 `AT-04/05/10`) 진입 가능 (`GO`)**
+- 상태: **M3 01~11단계 완료 (`PASS`) · `ADR-0009~0011` 채택 완료 · 12단계(M3 전체 통합 검증·완료 판정) 진입 가능 (`GO`)**
 - 작성일: 2026-12-21 / 갱신일: 2026-12-22
 - 기준선 커밋(HEAD): `ba82947` (`M2 12/12 PASS`, 10개 패키지 · 83개 테스트 파일 · 385건 통과)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [M3_TECHNICAL_REVIEW.md](M3_TECHNICAL_REVIEW.md)
@@ -35,9 +35,9 @@ flowchart LR
   S06 --> S07["07. Minecraft WorldPort 어댑터 (완료)"]
   S07 --> S08["08. 작업 서비스·CLI 통합 (완료)"]
   S08 --> S09["09. 실제 기준 집 건축 (AT-01) (완료)"]
-  S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10) (다음)"]
-  S10 --> S11["11. 실제 성능 측정·지원 규모 확정"]
-  S11 --> S12["12. M3 전체 통합 검증 (PASS/GO)"]
+  S09 --> S10["10. 취소·장애·재시작·복구 (AT-04/05/10) (완료)"]
+  S10 --> S11["11. 실제 성능 측정·지원 규모 확정 (완료)"]
+  S11 --> S12["12. M3 전체 통합 검증 (PASS/GO) (다음)"]
 ```
 
 ---
@@ -263,6 +263,7 @@ flowchart LR
 - **완료 조건**: 자동 재발행 0회, 부당한 격리 해제 0건, 동일 값 외부 편집 파괴 0건, 모든 시나리오 실측 로그 확보.
 - **관련 AT/NFR**: `FR-08`, `FR-10`, `FR-12`, `AT-04`, `AT-05`, `AT-10`, `NFR-04`, `NFR-05`, `NFR-08`.
 - **다음 단계 진입 조건 (Go/No-Go)**: `AT-04`, `AT-05`, `AT-10` 전 항목 실제 Paper 서버 PASS (단 1건이라도 안전 계약 위반 시 NO-GO).
+- **완료 판정 (2026-12-22): `PASS` (11단계 진입 `GO`).** 상세 실증 증거·`AT-04/05/10` 판정표·성능 참고 기준선·확장성 검토는 [M3_FAULT_RECOVERY_VERIFICATION.md](M3_FAULT_RECOVERY_VERIFICATION.md), 전체 크래시 지점별 매트릭스 및 재현 절차는 [M3_CRASH_MATRIX.md](M3_CRASH_MATRIX.md)에 기록했다. 기존 `.local-mc-test/build-09/` 원본을 SHA-256 100% 보존한 상태에서 전용 격리 환경(`.local-mc-test/fault-10/`, 포트 `25576~25586`)으로 정상 80블록 건축(`4,316 ms`)·별도 승인 80블록 엄격 역순 복구(`4,227 ms`)·정상 재시작 영속 보존, 전 구간 취소 및 4청크 교차 부분 건축·분할 복구, 로컬 서비스 `SIGKILL` 8지점, Paper JVM `SIGKILL` 4지점(`bridge-ledger.log` fsync vs `.mca` 간극 실증), 양측 동시 `SIGKILL`, 테스트 UDS 프록시 응답 드롭 `UNKNOWN`→영속 격리→`reconcile` 원자 해제→구 세션 재전송 `FORBIDDEN`, 실 Paper 동일 `BlockId` 외부 편집 보호 및 비정상 `SIGKILL` 소유권 무효화, 신규 Vitest 5건(`apps/cli/test/minecraft-fault-recovery-at04-05-10.test.ts`, 음성 격리·개별 좌표 제외·툼스톤·원장 I/O/손상) 및 Java 48건·TS 11패키지 91파일 424건 무캐시 2회 연속 회귀 통과를 확인했다.
 
 ---
 
@@ -284,6 +285,7 @@ flowchart LR
 - **완료 조건**: 10개 구간 중앙값/평균/p95/최댓값 표와 실제 지원 규모 권고안 문서화 완료.
 - **관련 AT/NFR**: `NFR-01`, `NFR-02`, `AT-08`.
 - **다음 단계 진입 조건**: 80블록 기준 집 5/5회 예산 준수 통과 및 지원 규모 확정.
+- **완료 판정 (2026-12-22): `PASS` (12단계 진입 `GO`).** 상세 실측 분석·21단계 분해·병목 순위·M6~M12 이론 추정은 [M3_PERFORMANCE_BENCHMARK.md](M3_PERFORMANCE_BENCHMARK.md), 계층별 지원 한도 판정은 [M3_SUPPORTED_LIMITS.md](M3_SUPPORTED_LIMITS.md), 시각화 SVG·JSON·CSV는 `docs/assets/m3-performance/`에 기록했다. `.local-mc-test/build-09/` 및 `.local-mc-test/fault-10/`을 SHA-256 100% 보존한 상태에서 전용 격리 환경(`.local-mc-test/benchmark-11/`, `25590~25593`)에서 **80블록 기준 집 5/5회(`4.08~4.11 s`, `19.58 blk/s`, 예산 `3.43%`) + 80블록 복구 5/5회(`4.08~4.09 s`)**, **256블록 5/5회(`12.93~25.75 s`, 예산 `21.46%`)**, **512블록 5/5회(`25.72~52.13 s`, 예산 `43.44%`, 최대 단일 호출 `119.98 ms`)**, **관찰 1~4,096셀 11종(음수 4,096셀 `251,749 B` = `96.03%`)**, **합성 `FileJournal` 냉간 재생(10k/50k)** 및 신규 Vitest 4건(`AT-08` 10초 타임아웃·`>256 KiB` 초과 거절 포함)과 Java 48건·루트 TS 11패키지 92파일 428건 무캐시 2회 연속 통과를 확인했다. 현행 제품 `SimulationLlmAdapter` 생성 한도(80블록), 실행 엔진 권장 상한(256블록), 정책 상한 조건부 검증(512블록)을 분리 확정했다.
 
 ---
 

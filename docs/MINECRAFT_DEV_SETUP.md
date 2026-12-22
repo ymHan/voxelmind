@@ -236,6 +236,7 @@ rm -rf .local-mc-test/server/world
 1. `.local-mc-test/`는 저장소 루트 내부의 격리 경로이며 Windows `%APPDATA%\.minecraft\saves` 또는 Linux `~/.minecraft`를 절대 참조하지 않습니다.
 2. Windows 방화벽 변경, WSL 포트 포워딩, `0.0.0.0` 바인딩, RCON 활성화를 수행하지 않습니다.
 3. `.local-mc-test/`, `*.jar`(공식 `gradle-wrapper.jar` 예외), `eula.txt`, `server.properties`, `*.mca`, `bridge.token`, `bridge.secret`, `write-approval.token`, `server-identity.json`, `minecraft-config.local.json`, `*.mc-config.json`은 모두 `.gitignore`로 차단됩니다.
+4. M3 09단계의 최초 기준 집 실증 월드(`.local-mc-test/build-09/`)는 보존 대상이며, M3 10단계의 장애·취소·`SIGKILL`·복구 실증은 `.local-mc-test/fault-10/`(포트 `25576~25586`), M3 11단계의 성능 벤치마크는 `.local-mc-test/benchmark-11/`(포트 `25590~25593`) 격리 디렉터리에서만 수행합니다.
 
 ---
 
