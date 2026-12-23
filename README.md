@@ -52,7 +52,7 @@ flowchart LR
 
 ## 2. 현재 개발 상태
 
-현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **M4(실제 LLM API 연동, `Q-02` 확정 조건부) 진입 가능 (`GO`)** 판정을 받았습니다.
+현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **M4 04/12 오프라인 토큰·비용 예산**를 완료했습니다. M4 05단계 진입이 가능합니다.
 
 | 마일스톤   | 상태                | 핵심 내용                                                                                                                                                                           | 상세 문서                                                                                                               |
 | ---------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -60,7 +60,7 @@ flowchart LR
 | **M1**     | 완료 (`PASS`)       | 공통 계약(`shared`), 관찰·계획 컴파일·정책 검증 엔진                                                                                                                                | [M1 검증 보고서](docs/M1_VERIFICATION.md)                                                                               |
 | **M2**     | 완료 (`PASS`)       | 로컬 작업 서비스(`agent-core`), 영속 파일 저널, OS `flock` 잠금, CLI 시뮬레이션 프로파일(`AT-01~11`)                                                                                | [M2 최종 검증](docs/M2_VERIFICATION.md) · [M2 CLI 데모](docs/M2_CLI_DEMO.md)                                            |
 | **M3**     | 완료 (`PASS`)       | 실제 Minecraft Paper `1.21.11` Build `133` + `VoxelMindBridge` v0.1.0 연동, 기준 집 80블록 건축·재시작 보존·역순 복구(`AT-01~05`, `AT-10`), 80/256/512블록 성능 실측·지원 한도 확정 | [M3 최종 검증](docs/M3_VERIFICATION.md) · [M3 CLI 데모](docs/M3_CLI_DEMO.md) · [지원 한도](docs/M3_SUPPORTED_LIMITS.md) |
-| **M4**     | 예정 (`GO`, 조건부) | 실제 LLM API 연결 및 자유 자연어 설계·비용 예산 검증 (`Q-02` 결정 선행 필요)                                                                                                        | [요구사항](docs/REQUIREMENTS.md)                                                                                        |
+| **M4**     | 04/12 완료 (`PASS`) | `Q-02` 확정과 `ADR-0012~0016` 채택 후 설정·동의 검사, 오프라인 토큰 계산과 영속 비용 원장을 구현했습니다. 실제 LLM API는 아직 연결하지 않았습니다.                                  | [M4 기술 조사](docs/M4_TECHNICAL_REVIEW.md) · [Q-02 결정서](docs/M4_Q02_DECISIONS.md) · [M4 계획](docs/M4_PLAN.md)      |
 | **M5**     | 예정                | MCP(Model Context Protocol) 서버 연결 및 호스트 신뢰 승인 경계                                                                                                                      | [개발 로드맵](docs/ROADMAP.md)                                                                                          |
 | **M6~M12** | 계획                | 재사용 부재·분할 시공·도면/사진 설계·실존 건축 조사·3D 미리보기·경복궁 규모 실증                                                                                                    | [대규모 건축 로드맵](docs/ROADMAP.md#large-builds)                                                                      |
 
@@ -506,22 +506,23 @@ flowchart TB
   MC -->|"0600 UDS · mc-bridge-v1"| BR["VoxelMindBridge v0.1.0<br/>(Paper 1.21.11 메인 스레드 · 원장/소유권)"]
 ```
 
-### 구현된 워크스페이스 패키지 (TypeScript 11개 + Java 브리지 1개)
+### 구현된 워크스페이스 패키지 (TypeScript 12개 + Java 브리지 1개)
 
-| 패키지 / 모듈                  | 경로                                  | 역할                                                                                                                                           |
-| ------------------------------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@voxelmind/shared`            | `packages/shared`                     | 오류·`Result`, 데이터·포트·상태 전이 계약, 런타임 검증, 정식 `Snapshot`·`BuildPlan` SHA-256 및 `operationId`, `WorldLockPort`·IPC 계약         |
-| `@voxelmind/test-support`      | `packages/test-support`               | 테스트 전용(`private`, 제품 런타임 의존 `0건`) 모의 세계·모델·메모리 저널, 결정론 시계, 포트 적합성 스위트, 기준 집 fixture                    |
-| `@voxelmind/world-engine`      | `packages/world-engine`               | `WorldPort` 기반 읽기 전용 세계 관찰(`observeWorld`), 스냅샷 무결성 검증, 결정론적 차이 계산(`diffSnapshots`)                                  |
-| `@voxelmind/voxel-engine`      | `packages/voxel-engine`               | 순수 결정론적 `BUILD` 계획 컴파일러(`compileBuildPlan`), 비파괴 규칙, `(y, x, z)` 정렬, 전체 `target`과 `operations` 분리                      |
-| `@voxelmind/build-engine`      | `packages/build-engine`               | 정책 검증·재검증, 순차 실행 엔진(`SingleUseWritePermit`·동기 `WriteDispatch`), 전체 목표 최종 평가, 사후 대조·격리 해제, 제한된 역순 복구 엔진 |
-| `@voxelmind/design-engine`     | `packages/design-engine`              | 무손실 `ModelWorldState` 압축(`default-exceptions-v1`), `NFR-03` 모델 호출·토큰 예산 추적, `LlmPort` 기반 설계 생성                            |
-| `@voxelmind/journal-store`     | `packages/journal-store`              | append-only 프레이밍 파일 저널(`FileJournal`), 손상 A~H·`STORE_UNCERTAIN` 격리, `recoverWorldOnRestart`                                        |
-| `@voxelmind/world-lock`        | `packages/world-lock`                 | Node-API v8 Linux 직접 `flock(2)` 커널 잠금 어댑터(`LinuxFlockWorldLockPort`), `O_CLOEXEC`/`O_NOFOLLOW`                                        |
-| `@voxelmind/agent-core`        | `packages/agent-core`                 | 신뢰된 `WorldRegistry`, `AgentCoreService` 준비·승인·만료·원자적 시작·실행·취소·정책 직렬화·사후 대조·복구·감사 로그                           |
-| `@voxelmind/minecraft-adapter` | `packages/minecraft-adapter`          | 실제 Paper `1.21.11` (`mc-bridge-v1`) 로컬 UDS NDJSON `WorldPort` 어댑터, `mcobs-v2`/`mccls-v2` HMAC 검증기                                    |
-| `@voxelmind/cli`               | `apps/cli`                            | 실행형 CLI(`pnpm voxelmind`), 별도 로컬 작업 서비스(`--profile simulation\|minecraft`), `0600` 설정 로더, UDS IPC                              |
-| `VoxelMindBridge`              | `integrations/minecraft-paper-plugin` | 독립 Java 21 / Gradle `8.14.3` Paper 플러그인 (단일 틱 관찰, 조건부 쓰기, `BridgeLedger`/`OwnershipLedger`, 세션 펜싱, 단독 편집 보호)         |
+| 패키지 / 모듈                  | 경로                                                       | 역할                                                                                                                                           |
+| ------------------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@voxelmind/shared`            | `packages/shared`                                          | 오류·`Result`, 데이터·포트·상태 전이 계약, 런타임 검증, 정식 `Snapshot`·`BuildPlan` SHA-256 및 `operationId`, `WorldLockPort`·IPC 계약         |
+| `@voxelmind/test-support`      | `packages/test-support`                                    | 테스트 전용(`private`, 제품 런타임 의존 `0건`) 모의 세계·모델·메모리 저널, 결정론 시계, 포트 적합성 스위트, 기준 집 fixture                    |
+| `@voxelmind/world-engine`      | `packages/world-engine`                                    | `WorldPort` 기반 읽기 전용 세계 관찰(`observeWorld`), 스냅샷 무결성 검증, 결정론적 차이 계산(`diffSnapshots`)                                  |
+| `@voxelmind/voxel-engine`      | `packages/voxel-engine`                                    | 순수 결정론적 `BUILD` 계획 컴파일러(`compileBuildPlan`), 비파괴 규칙, `(y, x, z)` 정렬, 전체 `target`과 `operations` 분리                      |
+| `@voxelmind/build-engine`      | `packages/build-engine`                                    | 정책 검증·재검증, 순차 실행 엔진(`SingleUseWritePermit`·동기 `WriteDispatch`), 전체 목표 최종 평가, 사후 대조·격리 해제, 제한된 역순 복구 엔진 |
+| `@voxelmind/design-engine`     | `packages/design-engine`                                   | 무손실 `ModelWorldState` 압축(`default-exceptions-v1`), `NFR-03` 모델 호출·토큰 예산 추적, `LlmPort` 기반 설계 생성                            |
+| `@voxelmind/journal-store`     | `packages/journal-store`                                   | append-only 프레이밍 파일 저널(`FileJournal`), 손상 A~H·`STORE_UNCERTAIN` 격리, `recoverWorldOnRestart`                                        |
+| `@voxelmind/world-lock`        | `packages/world-lock`                                      | Node-API v8 Linux 직접 `flock(2)` 커널 잠금 어댑터(`LinuxFlockWorldLockPort`), `O_CLOEXEC`/`O_NOFOLLOW`                                        |
+| `@voxelmind/agent-core`        | `packages/agent-core`                                      | 신뢰된 `WorldRegistry`, `AgentCoreService` 준비·승인·만료·원자적 시작·실행·취소·정책 직렬화·사후 대조·복구·감사 로그                           |
+| `@voxelmind/llm-provider`      | [`packages/llm-provider`](packages/llm-provider/README.md) | 공급자 설정, 비밀정보·동의 검사, 모델 수명주기, 토큰·비용 원장                                                                                 |
+| `@voxelmind/minecraft-adapter` | `packages/minecraft-adapter`                               | 실제 Paper `1.21.11` (`mc-bridge-v1`) 로컬 UDS NDJSON `WorldPort` 어댑터, `mcobs-v2`/`mccls-v2` HMAC 검증기                                    |
+| `@voxelmind/cli`               | `apps/cli`                                                 | 실행형 CLI(`pnpm voxelmind`), 별도 로컬 작업 서비스(`--profile simulation\|minecraft`), `0600` 설정 로더, UDS IPC                              |
+| `VoxelMindBridge`              | `integrations/minecraft-paper-plugin`                      | 독립 Java 21 / Gradle `8.14.3` Paper 플러그인 (단일 틱 관찰, 조건부 쓰기, `BridgeLedger`/`OwnershipLedger`, 세션 펜싱, 단독 편집 보호)         |
 
 ---
 
@@ -532,7 +533,7 @@ flowchart TB
 ### 1단계 첫 제품 완성 경로 (M0~M5)
 
 - **M0~M3 (완료)**: 개발 기준선(M0) → 순수 계약·계획 엔진(M1) → 모의 환경 전체 흐름·영속 저널·CLI(M2) → 실제 Minecraft Paper `1.21.11` 연동·장애/복구·성능 확정(M3).
-- **M4 (다음 예정 — 실제 LLM 연동)**: `Q-02`(공급자·모델·금액 한도·전송 동의)를 확정한 뒤 `LlmPort`에 실제 AI 모델을 연결해 자유로운 자연어 설계와 목표 충족률·토큰/비용 예산을 검증합니다.
+- **M4 (진행 중 — 실제 LLM 연동)**: 확정한 `Q-02` 정책에 따라 `LlmPort`에 실제 AI 모델을 연결해 자유로운 자연어 설계와 목표 충족률·토큰/비용 예산을 검증합니다.
 - **M5 (예정 — MCP 연동)**: CLI와 동일한 로컬 작업 서비스에 MCP를 연결하고, 호스트의 신뢰 가능한 사용자 확인 경계를 검증해 첫 제품을 완성합니다.
 
 ### 2단계 대규모 건축 자동화 경로 (M6~M12 — 경복궁 규모 목표)
@@ -557,7 +558,7 @@ flowchart TB
 # 의존성 설치
 pnpm install --frozen-lockfile
 
-# 저장소 루트 전체 검증 (TypeScript 11개 패키지 · 92개 테스트 파일 · 428건)
+# 저장소 루트 전체 검증 (TypeScript 12개 패키지 · 96개 테스트 파일 · 466건)
 pnpm build
 pnpm typecheck
 pnpm lint
@@ -593,8 +594,13 @@ cd integrations/minecraft-paper-plugin
   - [M3 성능 벤치마크 보고서](docs/M3_PERFORMANCE_BENCHMARK.md)
   - [M3 장애·취소·재시작·복구 검증 보고서](docs/M3_FAULT_RECOVERY_VERIFICATION.md)
   - [M3 기준 집 검증 보고서](docs/M3_REFERENCE_HOUSE_VERIFICATION.md)
+- **M4 기술 조사 및 설계 문서 (04단계 완료 · `Q-02` 확정)**
+  - [오프라인 토큰 및 비용 검증](docs/M4_OFFLINE_BUDGET.md)
+  - [M4 기술 조사 및 아키텍처 설계서](docs/M4_TECHNICAL_REVIEW.md) · [M4 12단계 구현 계획](docs/M4_PLAN.md)
+  - [AI 공급자·모델 비교 및 로컬 실행 가능성](docs/M4_PROVIDER_COMPARISON.md) · [API 비용 및 토큰 예산 분석](docs/M4_COST_ANALYSIS.md)
+  - [Q-02 최종 의사결정서](docs/M4_Q02_DECISIONS.md) · [자연어 건축 평가 계획 (24종)](docs/M4_EVALUATION_PLAN.md)
 - **제품 설계 및 아키텍처 기준 문서**
   - [프로젝트 비전](docs/VISION.md) · [제품 요구사항](docs/REQUIREMENTS.md) · [개발 로드맵](docs/ROADMAP.md)
   - [시스템 아키텍처](docs/ARCHITECTURE.md) · [실행 계약](docs/INTERFACES.md) · [보안 정책](docs/SECURITY.md)
-  - [아키텍처 결정 기록 (ADR-0001~0011)](docs/adr/README.md)
+  - [아키텍처 결정 기록 (ADR-0001~0011 채택 · 0012~0016 제안)](docs/adr/README.md)
   - [M1 검증 보고서](docs/M1_VERIFICATION.md) · [M2 최종 검증 보고서](docs/M2_VERIFICATION.md) · [M2 CLI 데모](docs/M2_CLI_DEMO.md)

@@ -29,6 +29,8 @@ logs/
 !integrations/minecraft-paper-plugin/gradle/wrapper/gradle-wrapper.jar
 eula.txt
 server.properties
+openai.key
+consent.json
 bridge.token
 bridge.secret
 write-approval.token

@@ -292,6 +292,15 @@ importers:
         specifier: workspace:*
         version: link:../test-support
 
+  packages/llm-provider:
+    dependencies:
+      '@voxelmind/shared':
+        specifier: workspace:*
+        version: link:../shared
+      gpt-tokenizer:
+        specifier: 4.1.2
+        version: 4.1.2
+
   packages/minecraft-adapter:
     dependencies:
       '@voxelmind/shared':
@@ -1041,6 +1050,9 @@ packages:
   globals@17.14.0:
     resolution: {integrity: sha512-UtdkTVyAJePQv0J2M9Xe4L0ruNSDV314XiIJsADI2Zf40bcdAonE/D/OhAU8AT99oij9mhLByb+NvA3QWZYgCg==}
     engines: {node: '>=18'}
+
+  gpt-tokenizer@4.1.2:
+    resolution: {integrity: sha512-5GwcLcZd6IqCdrGTTPcoKqbJk8cCWHHsoTHR/uQGZKT29CFcnJEg69qisGbKesQpzxRq9yQO4lBgsaZ8SawcGQ==}
 
   hashery@1.5.1:
     resolution: {integrity: sha512-iZyKG96/JwPz1N55vj2Ie2vXbhu440zfUfJvSwEqEbeLluk7NnapfGqa7LH0mOsnDxTF85Mx8/dyR6HfqcbmbQ==}
@@ -2037,6 +2049,8 @@ snapshots:
       is-glob: 4.0.3
 
   globals@17.14.0: {}
+
+  gpt-tokenizer@4.1.2: {}
 
   hashery@1.5.1:
     dependencies:

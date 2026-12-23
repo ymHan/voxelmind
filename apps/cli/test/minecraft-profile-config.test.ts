@@ -238,9 +238,16 @@ describe("M3 08 Minecraft CLI Config Security, Profile Flags & Secret Redaction"
     if (!halfRes.ok) expect(halfRes.error.code).toBe("INVALID_INPUT");
   });
 
-  it("enforces CLI profile/config flags, rejects bridge secret CLI flags, redacts mc*-v2 tokens, and verifies 0 test-support runtime deps across all 10 production packages", async () => {
+  it("enforces CLI profile/config flags, rejects bridge secret CLI flags, redacts mc*-v2 tokens, and verifies 0 test-support runtime deps across all 11 production packages", async () => {
     // Reject forbidden bridge secret CLI flags
-    for (const flag of ["--bridge-token", "--bridge-secret", "--write-approval-token"]) {
+    for (const flag of [
+      "--api-key",
+      "--openai-api-key=synthetic",
+      "--llm-api-key",
+      "--bridge-token",
+      "--bridge-secret",
+      "--write-approval-token",
+    ]) {
       const cap = createCaptureIo();
       const code = await runCli(
         ["service", "start", "--profile", "minecraft", flag, "deadbeef", "--json"],
@@ -287,7 +294,7 @@ describe("M3 08 Minecraft CLI Config Security, Profile Flags & Secret Redaction"
     expect(cleaned).not.toContain("mcobs-v2-");
     expect(cleaned).not.toContain(fakeSecret);
 
-    // Production dependency audit across all 10 production packages including minecraft-adapter & cli
+    // Production dependency audit across all 11 production packages including minecraft-adapter & cli
     const prodRoots = [
       "packages/shared",
       "packages/world-lock",
@@ -298,6 +305,7 @@ describe("M3 08 Minecraft CLI Config Security, Profile Flags & Secret Redaction"
       "packages/journal-store",
       "packages/agent-core",
       "packages/minecraft-adapter",
+      "packages/llm-provider",
       "apps/cli",
     ];
     for (const rel of prodRoots) {

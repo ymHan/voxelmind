@@ -404,3 +404,5 @@ export {
   type ServiceLifecycleState,
   type WorldRuntimeState,
 } from "./ipc.js";
+export { createCredentialRedactor } from "./redaction.js";
+export * from "./model-budget.js";
