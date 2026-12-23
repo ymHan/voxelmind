@@ -4,7 +4,7 @@
 - 작성일 / 실증일: 2026-12-22
 - 기준선 커밋(HEAD): `0adb423` (`M3 08 Minecraft 어댑터와 로컬 작업 서비스 통합 및 CLI 프로필 추가`)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [M3_PLAN.md](M3_PLAN.md), [M3_REFERENCE_HOUSE_DEMO.md](M3_REFERENCE_HOUSE_DEMO.md), [M3_CLI_INTEGRATION_VERIFICATION.md](M3_CLI_INTEGRATION_VERIFICATION.md), [REQUIREMENTS.md](REQUIREMENTS.md), [INTERFACES.md](INTERFACES.md), [SECURITY.md](SECURITY.md)
-- 관련 채택 ADR: [ADR-0001](adr/0001-module-boundaries-and-package-ownership.md) ~ [ADR-0011](adr/0011-minecraft-bridge-protocol.md)
+- 관련 채택 ADR: [ADR-0001](adr/0001-monorepo-typescript.md) ~ [ADR-0011](adr/0011-minecraft-bridge-protocol.md)
 
 > **실제 서버 실증과 모의 장애 주입의 엄격 구분**
 > 본 보고서는 실제 격리 Paper `1.21.11` Build `133` 서버에서 검증한 결과와, 모의 브리지·가상 단조 시계 기반 장애 주입 테스트(`apps/cli/test/minecraft-reference-house-at01-03.test.ts`)에서 검증한 결과를 모든 표와 본문에서 명확히 분리하여 기록한다. 모든 실제 인증 토큰, 내부 `approvalId`, `mcown-v2` 소유권 증거 원문은 기록에서 제외했다.

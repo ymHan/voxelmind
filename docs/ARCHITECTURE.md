@@ -1,6 +1,6 @@
 # VoxelMind 시스템 아키텍처
 
-- 상태: 제안 — 구현 전 / 버전: 0.1.0 / 작성일: 2026-11-19
+- 상태: 초기 구조와 M4 05-B 확장 제안 (§7) / 버전: 0.1.0 / 작성일: 2026-11-19
 - 기준: [비전](VISION.md), [요구사항](REQUIREMENTS.md), [인터페이스](INTERFACES.md)
 
 ## 1. 구조
@@ -187,3 +187,13 @@ TaskView는 고정 TaskPhase, 계획·확인·미확인 변경 수, 최근 오�
 [로드맵](ROADMAP.md)으로 관리한다.
 
 > **M3 실제 Minecraft 연동 설계 채택 메모 (2026-12-21 — `ADR-0009~0011` 채택, M3 03단계 PoC 통과 / 제품 어댑터 구현 전)**: [M3 기술 조사 및 설계서](M3_TECHNICAL_REVIEW.md), [M3 12단계 구현 계획](M3_PLAN.md), [M3 브리지 PoC 보고서](M3_BRIDGE_POC.md), 채택된 [ADR-0009](adr/0009-minecraft-platform-and-adapter.md)(`Q-01`)·[ADR-0010](adr/0010-minecraft-write-safety-and-ownership.md)(`Q-03`)·[ADR-0011](adr/0011-minecraft-bridge-protocol.md)에 따라, 실제 Minecraft 연동은 기존 로컬 작업 서비스와 핵심 엔진을 무변경 보존한 채 `packages/minecraft-adapter`(`WorldPort` 구현, M3 07단계)와 독립 Gradle Java 모듈 `integrations/minecraft-paper-plugin/`(Paper `1.21.11` 브리지 플러그인) 사이의 인증된 로컬 `AF_UNIX` NDJSON IPC 분리형 구조로 확정되었다. 제품 원장·종결 펜싱·소유권·CLI 통합은 M3 04~12단계에서 수행한다.
+
+## 7. 개인 모드와 다중 사용자 모드의 경계 (M4 05-B 제안)
+
+현재는 로컬 작업 서비스가 정규 세계를 단독 소유한다. M4 05까지의 오프라인 설계·비용 검증과 기존 실행 계약을 유지한다. [멀티플레이 설계](MULTIPLAYER_ARCHITECTURE.md)는 다음 책임 분리를 제안한다.
+
+- **진입점** 개인 CLI는 OS 주체를 유지한다. MCP와 게임 플러그인은 신뢰된 세션에서 주체를 얻어 동일한 작업 서비스로 요청한다. 화면은 승인 근거를 보여 주며 직접 쓰기를 발행하지 않는다.
+- **서비스** 작업 주체, 부지 권한과 버전, 프로젝트 참여, 동의와 예산을 결합한다. [공급자 어댑터](M4_PLAN.md#provider-schema)에는 요청별 취소 신호와 허용된 상대 설계 정보만 보낸다.
+- **실행과 관찰** 세계 잠금 안에서 직렬 실행을 유지한다. 영역 병행은 독립성 검증과 계약 변경 이후에만 허용한다. 관람 복제본은 읽기 전용이며 원본의 실행 판정에 참여하지 않는다.
+
+[도입 순서](MULTIPLAYER_ROADMAP.md)와 [ADR-0017~0021](adr/README.md)은 검토 대상이다. 기존 공개 인터페이스와 제품 패키지 의존성에는 변경이 없다.

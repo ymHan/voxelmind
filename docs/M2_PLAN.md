@@ -138,7 +138,7 @@ sequenceDiagram
   Svc->>Disk: E1은 REVALIDATING 미완료, WRITE_INTENT 0건 확인
   Svc->>Disk: INTERRUPTED 영속 기록 (세계 격리 없음)
   Svc->>World: 별도 읽기 대조(reconciliation) 수행 (쓰기 0회)
-  Note over Svc: 자동 재실행 금지; 동일 승인은 이미 소비되어 재사용 불가
+  Note over Svc: 자동 재실행 금지. 동일 승인은 이미 소비되어 재사용 불가
 ```
 
 ---
