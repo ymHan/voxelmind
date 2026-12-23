@@ -300,6 +300,9 @@ importers:
       gpt-tokenizer:
         specifier: 4.1.2
         version: 4.1.2
+      openai:
+        specifier: 7.80.0
+        version: 7.80.0
     devDependencies:
       '@voxelmind/build-engine':
         specifier: workspace:*
@@ -307,6 +310,9 @@ importers:
       '@voxelmind/design-engine':
         specifier: workspace:*
         version: link:../design-engine
+      '@voxelmind/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@voxelmind/voxel-engine':
         specifier: workspace:*
         version: link:../voxel-engine
@@ -1218,6 +1224,33 @@ packages:
   obug@3.0.0:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
+
+  openai@7.80.0:
+    resolution: {integrity: sha512-rC8hHxlGzmoMkXXA9W+2yGTvUev4tc4BxdFJA5y7Lv0PSP3r/4Smdok/acY2qD9W4kGMjteNaQzBIDHxLBkuUg==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
+      '@smithy/hash-node': '>=4.3.0 <5'
+      '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: '>=9.15.1 <12'
+      undici: '>=5 <9'
+      ws: ^8.21.0
+      zod: ^3.25 || ^4.0
+    peerDependenciesMeta:
+      '@aws-sdk/credential-provider-node':
+        optional: true
+      '@smithy/hash-node':
+        optional: true
+      '@smithy/signature-v4':
+        optional: true
+      google-auth-library:
+        optional: true
+      undici:
+        optional: true
+      ws:
+        optional: true
+      zod:
+        optional: true
 
   optionator@0.9.4:
     resolution: {integrity: sha512-6IpQ7mKUxRcZNLIObR0hz7lxsapSSIYNZJwXPGeF0mTVqGKFIXj1DQcMoT22S3ROcLyY/rz0PWaWZ9ayWmad9g==}
@@ -2177,6 +2210,8 @@ snapshots:
   natural-compare@1.4.0: {}
 
   obug@3.0.0: {}
+
+  openai@7.80.0: {}
 
   optionator@0.9.4:
     dependencies:

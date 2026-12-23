@@ -1,3 +1,4 @@
+import { MAX_CALL_MS } from "./tokenizer.js";
 import { errFrom, ok, type Result } from "@voxelmind/shared";
 import type { BudgetLedger, OfflineRequest } from "./ledger.js";
 import type { CacheUsage } from "./cost.js";
@@ -23,7 +24,7 @@ export async function runOfflineCall(
   }
   const issued = ledger.issue(id);
   if (!issued.ok) return issued;
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(MAX_CALL_MS)]);
   let stop: () => void = () => {};
   let response: SimulatedResponse | undefined;
   try {

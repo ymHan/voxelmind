@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "@voxelmind/shared": "workspace:*",
-    "gpt-tokenizer": "4.1.2"
+    "gpt-tokenizer": "4.1.2",
+    "openai": "7.80.0"
   },
   "scripts": {
     "build": "tsc",
@@ -23,6 +24,7 @@
   "devDependencies": {
     "@voxelmind/build-engine": "workspace:*",
     "@voxelmind/design-engine": "workspace:*",
+    "@voxelmind/test-support": "workspace:*",
     "@voxelmind/voxel-engine": "workspace:*",
     "ajv": "6.15.0"
   }

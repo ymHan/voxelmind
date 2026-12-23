@@ -23,3 +23,7 @@ export { measureOffline, offlineProfile, createOfflineEstimator } from "./tokeni
 export type { Rates } from "./registry.js";
 export { runOfflineCall } from "./offline-call.js";
 export * from "./wire-schema/index.js";
+export { createOfflineOpenAIAdapter, type OpenAISimulation } from "./providers/openai/adapter.js";
+export type { OpenAIDetailedResult } from "./providers/openai/response.js";
+export { openAIRequest } from "./providers/openai/request.js";
+export { openAISchema } from "./providers/openai/schema.js";

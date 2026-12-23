@@ -10,6 +10,7 @@ import {
 } from "@voxelmind/shared";
 import { registeredModel } from "./registry.js";
 
+export const MAX_CALL_MS = 10_000;
 export const offlineProfile = Object.freeze({
   model: registeredModel.model,
   encoding: "o200k_base",

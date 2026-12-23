@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { measureWire } from "./measure-wire.mjs";
-const compare = process.argv.includes("--wire");
+const openai = process.argv.includes("--openai");
+const compare = openai || process.argv.includes("--wire");
 import { measureOffline, costMicroUsd, reservationCost } from "@voxelmind/llm-provider";
 
 // 평가용 고정 JSON이다. 송신 스키마나 건축 설계로 해석하지 않는다.
@@ -98,7 +99,7 @@ function row(id, goal, size, exceptions, items, margin, retryAllowed = true) {
     reserve,
   ];
   return compare
-    ? measureWire({ id, goal, size, exceptions, items, margin, retryAllowed, previous })
+    ? measureWire({ openai, id, goal, size, exceptions, items, margin, retryAllowed, previous })
     : previous;
 }
 const rows = [];
@@ -173,7 +174,12 @@ rows.push(
     500,
   ),
 );
-if (compare) {
+if (openai) {
+  console.log(
+    "사례 | 05 B | 06 B | 05 BPE | 06 BPE | 중복 제거 B | 최대 출력 | 06 예약 | 예약 μUSD | 8천 | 재시도 | 검사",
+  );
+  console.log("--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---");
+} else if (compare) {
   console.log(
     "사례 | 04 B | 05 B | 04 BPE | 05 BPE | 출력 | 출력 예약 | 04 합 | 05 합 | 증감 | 8천 | 재시도 | 입력 검사",
   );

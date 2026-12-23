@@ -1,5 +1,7 @@
 import {
   serializeDesignRequest,
+  openAIRequest,
+  reservationCost,
   parseWireResponse,
   expandDesignResponse,
   measureOffline,
@@ -11,7 +13,17 @@ function unwrap(result) {
   return result.value;
 }
 
-export function measureWire({ id, goal, size, exceptions, items, margin, retryAllowed, previous }) {
+export function measureWire({
+  openai,
+  id,
+  goal,
+  size,
+  exceptions,
+  items,
+  margin,
+  retryAllowed,
+  previous,
+}) {
   const region = { min: vec([0, 0, 0]), max: vec(size.map((n) => n - 1)) };
   const worldId = "synthetic-evaluation";
   const allowedBlocks = ["minecraft:stone", "minecraft:oak_planks"];
@@ -70,6 +82,34 @@ export function measureWire({ id, goal, size, exceptions, items, margin, retryAl
   const visible = unwrap(measureOffline(raw)).tokens;
   const max = visible + margin,
     total = bytes + max;
+  if (openai) {
+    const { body } = unwrap(
+      openAIRequest(serialized.ok ? input : { ...input, goal: "평가" }, policy, max),
+    );
+    // 로컬 거절 두 행은 합성 목표 길이만 비교한다. SDK와 전송 경로를 호출하지 않는다.
+    const fields = { ...JSON.parse(body.input), goal };
+    const withInput = (value) => JSON.stringify({ ...body, input: JSON.stringify(value) });
+    const final = unwrap(measureOffline(withInput(fields)));
+    const duplicate = Buffer.byteLength(
+      withInput({ ...fields, outputJsonSchema: body.text.format.schema }),
+    );
+    const reserved = final.bytes + max;
+    const cost = unwrap(reservationCost({ inputTokens: final.bytes, outputTokens: max }, "12h"));
+    return [
+      id,
+      bytes,
+      final.bytes,
+      tokens,
+      final.tokens,
+      duplicate - final.bytes,
+      max,
+      reserved,
+      cost,
+      reserved <= 8000 ? "가능" : "초과",
+      serialized.ok && retryAllowed && reserved * 2 <= 8000 ? "가능" : "차단",
+      serialized.ok ? "통과" : "로컬 거절",
+    ];
+  }
   return [
     id,
     previous[2],
