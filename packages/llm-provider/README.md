@@ -1,6 +1,6 @@
 # VoxelMind 공급자 설정과 전송 전 검사
 
-M4 03~04단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0015](../../docs/adr/0015-external-data-consent-and-api-key-management.md), [ADR-0016](../../docs/adr/0016-model-selection-version-pinning-and-provider-switching.md)의 오프라인 검사만 제공한다. 설정과 동의 파일은 읽기 전용이다. 네트워크 요청은 보내지 않는다.
+M4 03~05단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0013](../../docs/adr/0013-structured-design-output-and-validation.md), [ADR-0015](../../docs/adr/0015-external-data-consent-and-api-key-management.md), [ADR-0016](../../docs/adr/0016-model-selection-version-pinning-and-provider-switching.md)의 오프라인 검사만 제공한다. 설정과 동의 파일은 읽기 전용이다. 네트워크 요청은 보내지 않는다.
 
 ## 서비스 설정
 
@@ -34,3 +34,20 @@ M4 03~04단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0015](../
 - `budget-ledger.json` 버전 1은 0600 임시 파일 동기화, 원자 교체, 디렉터리 동기화 후 재확인한다. 읽기·저장 실패 시 해당 핸들을 닫는다. 체크섬은 손상 탐지용이며 동일 사용자에 의한 정상 파일의 과거 버전 복원까지 탐지하지 못한다. 전체 스냅샷 32 MiB 한도에 도달하면 차단한다. 미완료 임시 파일은 복원 대상으로 사용하지 않는다.
 - 일·월은 UTC 예약일에 귀속하며 이전 날짜에 예약한 미발행분은 다음 날 발행하지 않는다. 경계 후 정산도 예약일에 반영한다. 평가 비용은 한 기록에서 해당 일·월과 무기한 평가 누계에 함께 반영한다. 시각이 마지막 영속 변경 시각보다 이르면 신규 예약·발행을 중단하고 기존 정산과 반환만 허용한다.
 - 재시작 때 남은 예약·발행분은 발행 표시 시각을 보존하며 최대액으로 보수 정산한다. 취소·통신 장애 등으로 사용량이 불명확하면 `usageUncertain`으로 해당 작업을 계속 차단한다. 예약 초과 시 관측된 사용량과 금액을 보존하고 전체 신규 예약·발행을 중단한다. 초과 토큰만 확인되고 캐시 정보가 불명확하면 관측 토큰의 최고 입력 단가 추정액과 예약액 중 큰 값을 사용한다.
+
+## M4 05 구조화 설계
+
+`serializeDesignRequest(input, policy)`는 고정 지시, 검사한 목표, `regionSize`, `relativeCompressedBlocks`, `allowedBlocks`, `outputJsonSchema`만 JSON으로 만든다. 압축 예외는 상대 `[x,y,z,block]`을 y·x·z 순으로 정렬한다. 세계 ID, 원점, 예산, 인증 정보, 요청 객체의 다른 필드는 복사하지 않는다. 허용한 고체와 목표 상태 표시용 공기를 구분한다. 정책의 세계 ID와 영역, 기존 민감정보 규칙, 이메일·식별자 표기·영역 밖 좌표도 검사한다. 자유 문장에 숨긴 개인정보와 절대 좌표의 의미를 모두 판별할 수는 없다. 실제 송신 경로와 연결하지 않았다.
+
+`designWireSchema()`는 매번 독립된 스키마를 반환한다. `parseWireResponse(raw)`는 UTF-8 바이트 또는 문자열을 받아 256 KiB 이하에서만 파싱한다. 중복 키, 정수 이외 숫자 표기, 알 수 없는 속성을 거절한다. `OK`에는 빈 `reason`, 비어 있지 않은 `summary`와 명령 배열이 필요하다. `NEEDS_INPUT`과 `UNSUPPORTED`는 비어 있지 않은 `reason`과 빈 배열을 요구한다. `summary`는 모든 상태에 필요한 문자열이다.
+
+`expandDesignResponse(raw, worldState, policy)`는 원문을 다시 검증하고 `OK`만 기존 `Design`으로 변환한다. 세 박스의 `from`과 `to`는 양 끝을 포함하고 `set_cell`은 `position` 하나를 사용한다. 각 좌표는 상대 정수 `{x,y,z}`다. 모든 명령은 `op`, `block`을 포함한다.
+
+| 명령         | 적용되는 좌표                                                            |
+| ------------ | ------------------------------------------------------------------------ |
+| `fill_box`   | 박스 안의 모든 셀                                                        |
+| `hollow_box` | x·y·z 중 한 축이라도 끝점인 셀. 어느 축이든 길이 1이면 전체              |
+| `walls_box`  | x 또는 z가 끝점인 셀. x나 z 길이 1이면 전체, 높이만 1이면 한 층의 테두리 |
+| `set_cell`   | 지정 셀 한 개                                                            |
+
+모서리는 명령당 한 번만 쓴다. 내부 생략은 미지정이며 앞 명령의 결과를 유지한다. 빈 내부와 출입구를 목표에 포함하려면 `minecraft:air`를 명시한다. 마지막 명령이 이기며 확정된 목표로 비파괴·변경 수를 검사한다. [상한 근거와 검증 보고서](../../docs/M4_WIRE_VERIFICATION.md)에 15개 안전 조건과 측정 결과를 기록했다.

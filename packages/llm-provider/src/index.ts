@@ -22,3 +22,4 @@ export {
 export { measureOffline, offlineProfile, createOfflineEstimator } from "./tokenizer.js";
 export type { Rates } from "./registry.js";
 export { runOfflineCall } from "./offline-call.js";
+export * from "./wire-schema/index.js";

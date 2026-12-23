@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { measureWire } from "./measure-wire.mjs";
+const compare = process.argv.includes("--wire");
 import { measureOffline, costMicroUsd, reservationCost } from "@voxelmind/llm-provider";
 
 // 평가용 고정 JSON이다. 송신 스키마나 건축 설계로 해석하지 않는다.
@@ -82,7 +84,7 @@ function row(id, goal, size, exceptions, items, margin, retryAllowed = true) {
   const total = bytes + max;
   const estimate = value(costMicroUsd({ inputTokens: tokens, outputTokens: visible }));
   const reserve = value(reservationCost({ inputTokens: bytes, outputTokens: max }, "12h"));
-  return [
+  const previous = [
     id,
     tokens,
     bytes,
@@ -95,6 +97,9 @@ function row(id, goal, size, exceptions, items, margin, retryAllowed = true) {
     estimate,
     reserve,
   ];
+  return compare
+    ? measureWire({ id, goal, size, exceptions, items, margin, retryAllowed, previous })
+    : previous;
 }
 const rows = [];
 const plan = fs.readFileSync(
@@ -168,20 +173,29 @@ rows.push(
     500,
   ),
 );
-console.log(
-  [
-    "사례",
-    "입력 BPE",
-    "입력 B",
-    "고정 출력",
-    "최대 출력",
-    "BPE 합",
-    "예약 합",
-    "8천",
-    "재시도",
-    "예상 μUSD",
-    "예약 μUSD",
-  ].join(" | "),
-);
-console.log("--- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---:");
+if (compare) {
+  console.log(
+    "사례 | 04 B | 05 B | 04 BPE | 05 BPE | 출력 | 출력 예약 | 04 합 | 05 합 | 증감 | 8천 | 재시도 | 입력 검사",
+  );
+  console.log(
+    "--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---",
+  );
+} else {
+  console.log(
+    [
+      "사례",
+      "입력 BPE",
+      "입력 B",
+      "고정 출력",
+      "최대 출력",
+      "BPE 합",
+      "예약 합",
+      "8천",
+      "재시도",
+      "예상 μUSD",
+      "예약 μUSD",
+    ].join(" | "),
+  );
+  console.log("--- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---:");
+}
 for (const fields of rows) console.log(fields.join(" | "));

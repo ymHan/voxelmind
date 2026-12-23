@@ -52,7 +52,7 @@ flowchart LR
 
 ## 2. 현재 개발 상태
 
-현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **M4 04/12 오프라인 토큰·비용 예산**를 완료했습니다. M4 05단계 진입이 가능합니다.
+현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **M4 05/12 구조화 설계 및 확장기**를 완료했습니다. M4 06단계 진입이 가능합니다.
 
 | 마일스톤   | 상태                | 핵심 내용                                                                                                                                                                           | 상세 문서                                                                                                               |
 | ---------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -60,7 +60,7 @@ flowchart LR
 | **M1**     | 완료 (`PASS`)       | 공통 계약(`shared`), 관찰·계획 컴파일·정책 검증 엔진                                                                                                                                | [M1 검증 보고서](docs/M1_VERIFICATION.md)                                                                               |
 | **M2**     | 완료 (`PASS`)       | 로컬 작업 서비스(`agent-core`), 영속 파일 저널, OS `flock` 잠금, CLI 시뮬레이션 프로파일(`AT-01~11`)                                                                                | [M2 최종 검증](docs/M2_VERIFICATION.md) · [M2 CLI 데모](docs/M2_CLI_DEMO.md)                                            |
 | **M3**     | 완료 (`PASS`)       | 실제 Minecraft Paper `1.21.11` Build `133` + `VoxelMindBridge` v0.1.0 연동, 기준 집 80블록 건축·재시작 보존·역순 복구(`AT-01~05`, `AT-10`), 80/256/512블록 성능 실측·지원 한도 확정 | [M3 최종 검증](docs/M3_VERIFICATION.md) · [M3 CLI 데모](docs/M3_CLI_DEMO.md) · [지원 한도](docs/M3_SUPPORTED_LIMITS.md) |
-| **M4**     | 04/12 완료 (`PASS`) | `Q-02` 확정과 `ADR-0012~0016` 채택 후 설정·동의 검사, 오프라인 토큰 계산과 영속 비용 원장을 구현했습니다. 실제 LLM API는 아직 연결하지 않았습니다.                                  | [M4 기술 조사](docs/M4_TECHNICAL_REVIEW.md) · [Q-02 결정서](docs/M4_Q02_DECISIONS.md) · [M4 계획](docs/M4_PLAN.md)      |
+| **M4**     | 05/12 완료 (`PASS`) | `Q-02` 확정과 `ADR-0012~0016` 채택 후 설정·동의 검사, 토큰·비용 원장, 상대 좌표 직렬화와 구조화 설계 확장기를 구현했습니다. 실제 LLM API는 아직 연결하지 않았습니다.                | [M4 기술 조사](docs/M4_TECHNICAL_REVIEW.md) · [Q-02 결정서](docs/M4_Q02_DECISIONS.md) · [M4 계획](docs/M4_PLAN.md)      |
 | **M5**     | 예정                | MCP(Model Context Protocol) 서버 연결 및 호스트 신뢰 승인 경계                                                                                                                      | [개발 로드맵](docs/ROADMAP.md)                                                                                          |
 | **M6~M12** | 계획                | 재사용 부재·분할 시공·도면/사진 설계·실존 건축 조사·3D 미리보기·경복궁 규모 실증                                                                                                    | [대규모 건축 로드맵](docs/ROADMAP.md#large-builds)                                                                      |
 
@@ -558,7 +558,7 @@ flowchart TB
 # 의존성 설치
 pnpm install --frozen-lockfile
 
-# 저장소 루트 전체 검증 (TypeScript 12개 패키지 · 96개 테스트 파일 · 466건)
+# 저장소 루트 전체 검증 (TypeScript 12개 패키지 · 98개 테스트 파일 · 485건)
 pnpm build
 pnpm typecheck
 pnpm lint
@@ -594,7 +594,8 @@ cd integrations/minecraft-paper-plugin
   - [M3 성능 벤치마크 보고서](docs/M3_PERFORMANCE_BENCHMARK.md)
   - [M3 장애·취소·재시작·복구 검증 보고서](docs/M3_FAULT_RECOVERY_VERIFICATION.md)
   - [M3 기준 집 검증 보고서](docs/M3_REFERENCE_HOUSE_VERIFICATION.md)
-- **M4 기술 조사 및 설계 문서 (04단계 완료 · `Q-02` 확정)**
+- **M4 기술 조사 및 설계 문서 (05단계 완료 · `Q-02` 확정)**
+  - [구조화 설계와 상대 좌표 검증](docs/M4_WIRE_VERIFICATION.md)
   - [오프라인 토큰 및 비용 검증](docs/M4_OFFLINE_BUDGET.md)
   - [M4 기술 조사 및 아키텍처 설계서](docs/M4_TECHNICAL_REVIEW.md) · [M4 12단계 구현 계획](docs/M4_PLAN.md)
   - [AI 공급자·모델 비교 및 로컬 실행 가능성](docs/M4_PROVIDER_COMPARISON.md) · [API 비용 및 토큰 예산 분석](docs/M4_COST_ANALYSIS.md)
