@@ -2,8 +2,8 @@
 
 이 문서는 Linux/WSL 터미널에서 VoxelMind 로컬 작업 서비스와 CLI를 직접 실행해 **시뮬레이션 기준 집 건축·미리보기·명시적 승인·실행·취소·제한된 복구·사후 대조**를 수행하는 방법을 설명합니다.
 
-> **실행 프로파일 안내 (M3 09/12 기준)**
-> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**과 **실제 Minecraft Paper 브리지 프로파일(`--profile minecraft --config <0600 설정파일>`)**을 모두 지원합니다. 두 프로파일 모두 설계 모델은 로컬 모의 모델(`llmMode: "simulation"`)을 사용하며 실제 LLM API 연동(M4), MCP 서버(M5)는 후속 단계입니다. 실제 Paper 서버 5×4×5 기준 집 80블록 자동 건축 데모와 안전 관찰 복제본 절차는 [M3 기준 집 데모 가이드](M3_REFERENCE_HOUSE_DEMO.md) 및 [M3 기준 집 검증 보고서](M3_REFERENCE_HOUSE_VERIFICATION.md)를, 3터미널 통합 검증은 [M3 CLI 통합 검증 보고서](M3_CLI_INTEGRATION_VERIFICATION.md)를 참고하세요.
+> **실행 프로파일 안내 (M4 09/12 기준)**
+> 현재 CLI는 **로컬 결정론 시뮬레이션 프로파일(`--profile simulation`)**과 **실제 Minecraft Paper 브리지 프로파일(`--profile minecraft --config <0600 설정파일>`)**을 모두 지원합니다. 두 세계 모두 기본 설계 모델은 로컬 모의 모델(`llmMode: "simulation"`)입니다. OpenAI는 설정과 동의 및 원장 조회만 지원합니다. 외부 전송과 원격 토큰 계수는 차단됩니다. 실제 Paper 서버 5×4×5 기준 집 80블록 자동 건축 데모와 안전 관찰 복제본 절차는 [M3 기준 집 데모 가이드](M3_REFERENCE_HOUSE_DEMO.md) 및 [M3 기준 집 검증 보고서](M3_REFERENCE_HOUSE_VERIFICATION.md)를, 3터미널 통합 검증은 [M3 CLI 통합 검증 보고서](M3_CLI_INTEGRATION_VERIFICATION.md)를 참고하세요.
 
 ---
 
@@ -26,6 +26,45 @@ pnpm build
 pnpm voxelmind --version
 pnpm voxelmind --help
 ```
+
+---
+
+### 세계와 모델 선택
+
+세계는 `--profile`로, AI는 `--llm-profile`로 고릅니다. 시작할 때 생략하면 각각 `simulation`입니다. 이미 실행 중인 서비스에 명령을 보낼 때는 지정한 값이 일치해야 합니다. 서비스 변경은 종료 후 다시 시작해야 합니다. 같은 옵션이나 별칭을 중복 지정할 수 없습니다.
+
+| 세계       | AI         | 동작                                                                     |
+| ---------- | ---------- | ------------------------------------------------------------------------ |
+| simulation | simulation | 키 없이 기존 기준 집·표식 설계와 로컬 실행                               |
+| minecraft  | simulation | 기존 `--config`와 Paper 브리지 계약 유지                                 |
+| simulation | openai     | 설정·키 형식·동의 검증 후 상태와 원장 조회. 제품 `prepare`는 `FORBIDDEN` |
+| minecraft  | openai     | 두 설정과 동의 검사 후 브리지 접속 전에 중단                             |
+
+### 개인 설정과 동의
+
+기본 경로는 `~/.config/voxelmind`입니다. `XDG_CONFIG_HOME`이 있으면 그 아래 `voxelmind`를 사용합니다. 로컬 Linux 파일시스템에서 현재 사용자가 소유한 `0700` 디렉터리와 `0600` 일반 파일을 사용하세요. 링크와 drvfs·9p는 거부합니다. CLI는 공급자 설정이나 비밀 파일을 생성하거나 덮어쓰지 않습니다.
+
+- `provider.json`은 `{"provider":"openai","model":"gpt-6-luna"}`만 받습니다. 주소, 키, 예산, 대체 모델을 넣을 수 없습니다.
+- 서비스는 `openai.key`를 우선 검사하며 파일이 없을 때만 서비스 환경의 `VOXELMIND_OPENAI_API_KEY`를 확인합니다. **이번 단계에서 실제 키를 준비할 필요가 없습니다.** 키를 옵션이나 목표에 넣으면 셸 기록에 남을 수 있습니다.
+- `consent.json`은 외부 전송 동의입니다. 동의만으로 건축·복구·실제 API 평가를 실행할 수 없습니다.
+
+다음은 각 명령의 용도입니다. 동의는 필요할 때만 별도로 진행하세요.
+
+| 명령                                                            | 의미                                                                                 |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `pnpm voxelmind llm consent status --json`                      | 현재 공급자·모델, 항목, 존재·유효 여부, 동의 시각, 재동의 필요 여부와 전송 차단 확인 |
+| `pnpm voxelmind llm consent grant`                              | 터미널에서 목적·항목·원격 계수·비용을 확인하고 `동의`를 정확히 입력하면 새 기록 저장 |
+| `pnpm voxelmind llm consent revoke`                             | 동의만 철회. 이미 발행한 시도의 정산과 기존 기록은 유지                              |
+| `pnpm voxelmind service status --json`                          | 인증된 서비스의 세계와 `status.llmProvider` 확인                                     |
+| `pnpm voxelmind llm budget` / `pnpm voxelmind llm usage --json` | 같은 서비스의 모델·잔여 금액·누적 사용량 확인                                        |
+
+빈 입력, 취소, EOF, 파이프, `--yes`로는 동의할 수 없습니다. JSON 모드에서는 안내와 질문을 표준 오류로 보냅니다. 모델이나 항목이 바뀌면 기존 동의를 확인해 철회한 다음 새 내용을 검토하세요. 부적절한 권한이나 링크가 발견되면 먼저 개인 파일과 소유권을 점검하세요. 동의 관리는 로컬 설정에서 동작하므로 서비스와 같은 사용자와 설정 경로를 사용해야 합니다.
+
+`service start --profile simulation --llm-profile openai`는 합성 설정을 갖춘 격리 환경에서 검증했습니다. 무동의 시작은 거부됩니다. `providerVerified=false`와 `externalRequests=false`는 설정과 동의가 유효해도 유지됩니다. 서비스 실행 상태는 공급자 연결 성공을 뜻하지 않습니다. 모의 전송은 [테스트 조립부](M4_CLI_INTEGRATION.md)에서만 주입합니다.
+
+### 비용 읽기
+
+`budget/budget-ledger.json`은 설정 디렉터리 아래에 있으며 서비스만 엽니다. 요청 $0.01, 작업 $0.02, UTC 일간 $0.50, 월간 $5.00, 평가 누적 $1.00이 상한입니다. 작업당 최대 8,000토큰, 호출 2회에 재시도 1회가 포함됩니다. JSON 금액은 정수 μUSD입니다. 잔액에는 예약이 이미 반영되어 있습니다. 전체 기간의 예약 중·확정·불명 보수 정산·초과 정산 금액을 따로 표시합니다. 불명 건수에는 캐시 내역이 불명인 초과도 포함될 수 있습니다. 원장을 확인할 수 없으면 `budget: null`로 표시하고 새 호출을 막습니다. 원장 디렉터리를 삭제하거나 변경해 한도를 재설정하지 마세요.
 
 ---
 

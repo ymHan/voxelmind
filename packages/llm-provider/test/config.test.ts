@@ -66,6 +66,7 @@ it("필수 필드, 자료형, 중복 키와 미지 설정을 검사하고 환경
     { ...selection, provider: 1 },
     { ...selection, model: [selection.model] },
     '{"model":"x","model":"gpt-6-luna","provider":"openai"}',
+    { ...selection, clock: 0 },
     { ...selection, endpoint: "https://invalid.test" },
     { ...selection, apiKey: key },
     { ...selection, maxRetries: 2 },
@@ -188,6 +189,7 @@ it("유효한 동의도 요청의 정책, 모델, 엔드포인트 변경이나 �
     for (const change of [
       { model: "latest" },
       { provider: "other" },
+      { clock: 0 },
       { endpoint: "https://invalid.test" },
       { policy: {} },
       { goal: key },

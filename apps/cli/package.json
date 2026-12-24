@@ -23,6 +23,7 @@
   "dependencies": {
     "@voxelmind/agent-core": "workspace:*",
     "@voxelmind/journal-store": "workspace:*",
+    "@voxelmind/llm-provider": "workspace:*",
     "@voxelmind/minecraft-adapter": "workspace:*",
     "@voxelmind/shared": "workspace:*",
     "@voxelmind/world-lock": "workspace:*"

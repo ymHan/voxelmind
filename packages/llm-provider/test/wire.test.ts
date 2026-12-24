@@ -289,3 +289,41 @@ it("스키마 반환 객체 변조는 후속 요청과 명령 검증에 영향�
   expect(schema({ ...valid, primitives: [set(zero, "minecraft:lava")] })).toBe(false);
   expect(expand(set(zero, "minecraft:lava")).ok).toBe(false);
 });
+
+it("추가 질문은 로컬 어휘로만 구성하고 불분명하거나 민감한 내용은 일반 문구로 대체한다", () => {
+  const ask = (reason: string) =>
+    expandDesignResponse(
+      JSON.stringify({ status: "NEEDS_INPUT", summary: "", primitives: [], reason }),
+      state,
+      policy,
+    );
+  for (const [reason, topic] of [
+    ["크기를 알려 주세요.", "가로, 세로, 높이"],
+    ["재료를 알려 주세요.", "돌 또는 참나무 판자"],
+    ["위치를 알려 주세요.", "배치 위치"],
+    ["어떤 건물을 지을까요?", "건축물의 종류와 형태"],
+  ] as const) {
+    const result = ask(reason);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "NEEDS_INPUT", message: expect.stringContaining(topic) },
+    });
+    expect(JSON.stringify(result)).not.toContain(reason);
+  }
+  for (const reason of [
+    "private",
+    "어떻게 할까요?",
+    "크기와 승인 정보를 알려 주세요.",
+    "재료 sk-synthetic-only",
+    "위치\u001b[2J",
+    "크기\u202e",
+    "재료와 비밀번호",
+    "위치 /tmp/private",
+  ]) {
+    expect(ask(reason)).toMatchObject({
+      ok: false,
+      error: { code: "NEEDS_INPUT", message: "추가 설계 정보가 필요합니다." },
+    });
+  }
+  expect(ask("크기 /execute")).toMatchObject({ ok: false, error: { code: "INVALID_INPUT" } });
+});

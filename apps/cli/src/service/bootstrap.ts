@@ -36,6 +36,8 @@ import {
   type IpcServiceStatusResult,
   type IpcTaskReconcileResult,
   type LlmPort,
+  type LlmAttemptFactory,
+  type LlmProviderStatus,
   type ObservationProvenanceVerifier,
   type Result,
   type ServiceLifecycleState,
@@ -59,6 +61,13 @@ import {
   writeSessionTokenFileAtomic,
 } from "./session.js";
 
+export type ServiceModel = Readonly<{
+  port: LlmAttemptFactory | undefined;
+  authorize(goal: string): Result<void>;
+  status(): LlmProviderStatus;
+  close(): void;
+}>;
+
 export type LocalTaskServiceOptions = Readonly<{
   dataDir: string;
   runtimeDir: string;
@@ -67,7 +76,8 @@ export type LocalTaskServiceOptions = Readonly<{
   worldLockOptions?: LinuxFlockWorldLockOptions;
   worldPort?: WorldPort;
   worldPortResolver?: WorldPortResolver;
-  llmPort?: LlmPort;
+  llmPort?: LlmPort | LlmAttemptFactory;
+  openModel?: () => Result<ServiceModel>;
   policyProvider?: PolicyResolver;
   userConfirmationVerifier?: UserConfirmationVerifier;
   clock?: MonotonicWallClock;
@@ -127,6 +137,7 @@ export class LocalTaskServiceHost {
   private runtimePaths: RuntimePaths | undefined;
   private serviceLock: ServiceEndpointLockHandle | undefined;
   private agentCore: AgentCoreService | undefined;
+  private model: ServiceModel | undefined;
   private ipcServer: UdsIpcServer | undefined;
   private ownsTokenFile = false;
   private shutdownPromise: Promise<Result<true>> | undefined;
@@ -220,6 +231,15 @@ export class LocalTaskServiceHost {
     this.serviceLock = svcLockRes.value;
     this.runtimePaths = runtimePaths;
 
+    if (this.options.openModel) {
+      const opened = this.options.openModel();
+      if (!opened.ok) {
+        await this.cleanupAfterStartFailure();
+        return opened;
+      }
+      this.model = opened.value;
+    }
+    const llmPort = this.model ? this.model.port : this.options.llmPort;
     const storageIo = this.options.storageIo ?? createNodeStorageIo();
     const worldLockPort = new LinuxFlockWorldLockPort(this.options.worldLockOptions);
 
@@ -284,7 +304,7 @@ export class LocalTaskServiceHost {
       ...(this.options.worldPortResolver !== undefined
         ? { worldPortResolver: this.options.worldPortResolver }
         : {}),
-      ...(this.options.llmPort !== undefined ? { llmPort: this.options.llmPort } : {}),
+      ...(llmPort !== undefined ? { llmPort } : {}),
       ...(this.options.policyProvider !== undefined
         ? { policyProvider: this.options.policyProvider }
         : {}),
@@ -381,13 +401,16 @@ export class LocalTaskServiceHost {
           if (!baseRes.ok) {
             return baseRes;
           }
-          if (this.options.enrichServiceStatus !== undefined) {
-            return await this.options.enrichServiceStatus(baseRes.value);
-          }
-          return baseRes;
+          const enriched = (await this.options.enrichServiceStatus?.(baseRes.value)) ?? baseRes;
+          if (!this.model || !enriched.ok) return enriched;
+          return ok({ ...enriched.value, llmProvider: this.model.status() });
         },
         getWorldStatus: (worldId) => core.getWorldStatus(worldId),
-        prepareTask: (request, requestId, signal) => core.prepare(request, requestId, signal),
+        prepareTask: async (request, requestId, signal) => {
+          const verified = this.model?.authorize(request.goal);
+          if (verified && !verified.ok) return verified;
+          return core.prepare(request, requestId, signal);
+        },
         prepareRecoveryTask: (taskId, requestId, signal) =>
           core.prepareRecovery(taskId, requestId, signal),
         getTask: (taskId) => core.get(taskId),
@@ -537,6 +560,8 @@ export class LocalTaskServiceHost {
         }
       }
 
+      this.model?.close();
+      this.model = undefined;
       if (this.serviceLock !== undefined) {
         const svcRel = this.serviceLock.release();
         this.serviceLock = undefined;
@@ -571,6 +596,8 @@ export class LocalTaskServiceHost {
       await this.agentCore.shutdown();
       this.agentCore = undefined;
     }
+    this.model?.close();
+    this.model = undefined;
     if (this.serviceLock !== undefined) {
       this.serviceLock.release();
       this.serviceLock = undefined;

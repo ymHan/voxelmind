@@ -37,13 +37,14 @@ export type GenerateDesignFailure = Readonly<{
   ok: false;
   error: DomainError;
   /**
-   * Whether the call was actually dispatched to LlmPort (consumes 1 call slot when true).
+   * Legacy ports count invocation. Metered ports can prove a failure preceded dispatch.
    */
   callDispatched: boolean;
   /**
    * Confirmed token usage if reported and valid; undefined means unknown (never assumed 0).
    */
   usage?: TokenUsage;
+  usageUncertain?: boolean;
 }>;
 
 export type GenerateDesignResult = GenerateDesignSuccess | GenerateDesignFailure;
@@ -235,20 +236,20 @@ export async function generateDesign(input: GenerateDesignInput): Promise<Genera
       confirmedUsage = validUsage.value;
     }
 
-    if (signal.aborted && llmRes.error.code !== "CANCELLED") {
-      return {
-        ok: false,
-        error: errFrom("CANCELLED", "Design generation cancelled while awaiting provider response")
-          .error,
-        callDispatched: true,
-        ...(confirmedUsage !== undefined ? { usage: confirmedUsage } : {}),
-      };
-    }
-
+    const notSent =
+      llmRes.callDispatched === false &&
+      llmRes.usageUncertain === false &&
+      confirmedUsage?.inputTokens === 0 &&
+      confirmedUsage.outputTokens === 0;
     return {
       ok: false,
-      error: { ...llmRes.error },
-      callDispatched: true,
+      error:
+        signal.aborted && llmRes.error.code !== "CANCELLED"
+          ? errFrom("CANCELLED", "Design generation cancelled while awaiting provider response")
+              .error
+          : { ...llmRes.error },
+      callDispatched: !notSent,
+      ...(llmRes.usageUncertain !== undefined ? { usageUncertain: llmRes.usageUncertain } : {}),
       ...(confirmedUsage !== undefined ? { usage: confirmedUsage } : {}),
     };
   }

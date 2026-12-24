@@ -25,6 +25,7 @@ import {
   type Policy,
   type Result,
 } from "@voxelmind/shared";
+import { simulationStatus } from "../llm/status.js";
 import { LocalTaskServiceHost } from "../service/bootstrap.js";
 import { resolveRuntimeDir, resolveRuntimePaths } from "../service/runtime-paths.js";
 import { writeSessionTokenFileAtomic } from "../service/session.js";
@@ -384,6 +385,7 @@ export function createMinecraftServiceHost(
         ...baseStatus,
         profile: "minecraft" as const,
         llmMode: "simulation" as const,
+        llmProvider: simulationStatus,
         minecraftBridge,
       });
     },

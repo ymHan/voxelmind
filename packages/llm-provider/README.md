@@ -1,6 +1,6 @@
 # VoxelMind 공급자 설정과 전송 전 검사
 
-M4 03~05단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0013](../../docs/adr/0013-structured-design-output-and-validation.md), [ADR-0015](../../docs/adr/0015-external-data-consent-and-api-key-management.md), [ADR-0016](../../docs/adr/0016-model-selection-version-pinning-and-provider-switching.md)의 오프라인 검사만 제공한다. 설정과 동의 파일은 읽기 전용이다. 네트워크 요청은 보내지 않는다.
+M4 03~05단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0013](../../docs/adr/0013-structured-design-output-and-validation.md), [ADR-0015](../../docs/adr/0015-external-data-consent-and-api-key-management.md), [ADR-0016](../../docs/adr/0016-model-selection-version-pinning-and-provider-switching.md)의 오프라인 검사만 제공한다. 09단계에서 동의 파일의 생성과 철회를 추가했다. 공급자 설정과 키는 읽기 전용이다. 네트워크 요청은 보내지 않는다.
 
 ## 서비스 설정
 
@@ -22,7 +22,7 @@ M4 03~05단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0013](../
 
 단가표 `2026-12-23.1`은 Q-02 §2의 Short 구간을 사용한다. 백만 토큰당 정수 μUSD로 입력 100,000, 출력 500,000, 캐시 읽기 10,000, 30분 쓰기 125,000, 12시간 쓰기 250,000이다. 예를 들어 30분 쓰기는 토큰당 0.125 μUSD다. 비용 계산기는 항목별 토큰 수와 단가의 곱을 정수로 합한 뒤 1,000,000으로 나누어 μUSD 단위로 올림한다.
 
-종료일과 가격 변경일은 UTC 기준이다. 종료 예정 및 가격 변경 예정은 경고하고 종료일 또는 미반영 가격 변경일에 도달하면 차단한다. 응답의 모델 ID는 `validateResponseModel`로 정확히 대조한다. 불일치 시 `unexpectedModelRouting` 오류로 응답을 폐기하고 재시도하지 않는다. 이미 발생한 전송이나 과금은 되돌릴 수 없다. 모의 어댑터는 확인된 사용량과 불명 상태를 반환한다. 서비스 정산과 감사 영속화 통합은 후속 단계 범위다.
+종료일과 가격 변경일은 UTC 기준이다. 종료 예정 및 가격 변경 예정은 경고하고 종료일 또는 미반영 가격 변경일에 도달하면 차단한다. 응답의 모델 ID는 `validateResponseModel`로 정확히 대조한다. 불일치 시 `unexpectedModelRouting` 오류로 응답을 폐기하고 재시도하지 않는다. 이미 발생한 전송이나 과금은 되돌릴 수 없다. 모의 어댑터는 확인된 사용량과 불명 상태를 반환한다. 08단계에서 서비스 정산과 작업 감사를 연결했다.
 
 ## M4 04 오프라인 예산
 
@@ -59,6 +59,44 @@ M4 03~05단계에서는 [Q-02](../../docs/M4_Q02_DECISIONS.md)와 [ADR-0013](../
 1. `openAIRequest`는 측정용 본문과 직렬화 문자열을 반환한다. 이 함수만으로 동의나 예산이 확인되지는 않는다. `estimateReservation`은 같은 문자열의 UTF-8 바이트 수와 최대 출력을 더해 남은 예산을 검사한다. `providerVerified`는 계속 `false`다.
 2. `generateDesignDetailed`는 동의 확인 후 신뢰된 호출자의 `issue(serialized, maxOutputTokens)`를 실행한다. 호출자는 시도별로 요청 ID를 따로 붙여 원장에 예약하고 발행 표시를 남긴다. 요청 본문을 시도 ID로 쓰지 않는다. SDK가 만든 바이트와 동의를 다시 확인한 후에만 `respond(serialized, signal)`에서 합성 HTTP 상태와 JSON을 받는다. SDK와 요청의 자동 재시도는 모두 0회다.
 3. 성공 시 `value.usage`, 실패 시 `usage`와 바깥의 `cache` 및 `usageUncertain`을 읽는다. 캐시 내역 누락에 대비해 원장의 `cacheMode`는 `12h`로 예약한다. 발행 표시가 있는 시도만 호출자가 한 번 정산한다. 사용량 불명 또는 모델 불일치로 캐시 근거가 없으면 확인한 합계는 보존하고 원장의 불명 처리에 맡긴다. 확실한 미전송만 0으로 표시한다.
-4. `generateDesign`은 기존 `LlmPort`의 일반 호출 경로다. 비용 처리가 필요한 서비스는 상세 경로를 사용한다. 이 패키지는 작업 재시도와 최종 정산을 수행하지 않는다.
+4. `generateDesign`은 기존 `LlmPort`의 일반 호출 경로다. 단독 어댑터의 호출자가 정산을 담당한다. 서비스에서는 아래 08단계 팩터리가 정산을 맡는다.
 
 실제 모델의 인코딩·포장 비용과 strict 수락 여부는 미검증이다. 모의 시험 통과로 실제 호출이나 원격 계수를 허용하지 않는다.
+
+## M4 07 오류와 재시도
+
+공식 SDK 예외만 HTTP 상태로 분류한다. 401·403은 `FORBIDDEN`, 408·504와 SDK 시간 초과는 `TIMEOUT`, 사용자 중단은 `CANCELLED`다. 429·500·502·503과 시간 초과는 재시도 후보다. 일반 연결 단절, 나머지 HTTP 오류와 알 수 없는 예외는 재시도하지 않는다. 오류 메시지는 고정 문구로 반환한다. [상태별 표와 장애 주입 결과](../../docs/M4_ERROR_VERIFICATION.md)
+
+- 호출마다 첫 중단 사유를 보존하고 타이머와 취소 리스너를 정리한다. 발행 후 사용량을 확인하지 못하면 `usage`를 생략한다. 이미 확인한 합계는 실패·취소에서도 보존한다. 캐시 근거가 불완전하거나 다른 모델로 라우팅된 경우에는 합계와 `usageUncertain=true`가 함께 올 수 있다.
+- 호출자는 미발행이 확실한 예약만 반환한다. 발행 표시 후에는 상세 결과로 한 번 정산한다. 캐시를 `12h`로 예약하고 캐시 근거가 없으면 원장은 확인된 합계와 `cache: null`을 함께 저장한다. 불명 상태는 예약 최대액을 반영하고 해당 작업을 차단한다. 초과가 확인되면 관측값을 기록하고 전체 신규 예약과 발행을 중단한다.
+- 재시도는 `agent-core`의 `shouldRetryModelError`와 사용량 확정, 다음 시도의 권한·동의·토큰·비용 검사를 모두 통과해야 한다. 공급자 패키지는 테스트에서만 이 공개 함수를 사용한다. SDK 및 개별 요청의 자동 재시도는 0회다.
+
+## M4 08 작업 서비스 통합
+
+신뢰된 조립 계층에서 `createOfflineOpenAIProvider({ config, ledger, maxOutputTokens, respond })`의 반환값을 `AgentCoreServiceConfig.llmPort`에 지정한다. 모델·주소·전송 함수는 작업 입력으로 받지 않는다. 모의 전송 함수와 합성 설정을 사용하며 `providerVerified=false`다. [서비스 조립 예시](test/service-fixtures.ts)
+
+조립 계층은 서비스 시작 전에 원장을 열고 준비 작업을 종료한 뒤 닫는다. 각 시도는 독립 ID로 평가 예산에 예약한다. 발행 직전 서비스 검증과 동의 검사를 통과하면 발행 표시를 남기고 모의 전송한다. 미발행 예약은 해제하고 발행한 시도는 결과 반환 전에 한 번 정산한다. 서비스는 상세 결과와 감사 내역을 읽어 작업 토큰을 집계한다. 원장 저장 실패 시 계획 채택과 후속 발행을 차단한다. [서비스 통합 검증](../../docs/M4_SERVICE_INTEGRATION.md)
+
+## M4 09 CLI와 원장 조회
+
+[CLI 통합 검증](../../docs/M4_CLI_INTEGRATION.md)과 [사용법](../../docs/CLI.md)을 참고한다. `checkSelection`과 `inspectConsent`는 키 없이 설정과 동의 상태만 검사한다. `beginConsent`가 반환한 저장 함수는 명시적 확인 후에만 호출한다. 설정이나 디렉터리 교체, 기존 동의 덮어쓰기를 거절한다. `revokeConsent`는 유효한 모델 설정이 없어도 안전한 동의 파일만 제거한다. 발행 표시 후 전송 직전에도 철회를 검사한다.
+
+서비스가 설정 디렉터리의 `budget` 하위 경로를 단독 소유한다. `BudgetLedger.summary()`는 같은 핸들에서 UTC 일·월, 평가 누적 잔액과 전체 기간의 예약·정산 내역, 관측 토큰 합계만 반환한다. 오류 시 잔액은 미확인이다. 조회는 원장을 열거나 복원하거나 시계를 갱신하지 않는다. 제품에는 `respond`가 주입되지 않으며 실제 공급자 검증은 미완료다.
+
+## M4 10-B1 오프라인 회귀와 평가
+
+- `openBudgetLedger(directory, mode)`의 기본 벽시계는 호출마다 `Date.now()`를 조회한다. 테스트 조립부는 선택적 세 번째 인자 `{ clock }`으로 UTC 밀리초 콜백을 전달한다. 별도의 옵션 타입은 패키지 진입점에 공개하지 않는다. 사용자 설정·CLI·요청에서는 주입할 수 없다. [시험 시계](test/ledger-fixtures.ts)는 서비스 제한 시간에 영향을 주지 않는다.
+- 원장은 1970~9999년의 정수 밀리초만 허용한다. 역행하면 예약과 발행을 차단하며 저장된 최고 시각을 낮추지 않는다. 시각 오류 시 저장소를 초기화하지 않는다. 사용량 불명·예약일 정산과 재시작 규칙을 유지한다.
+- `NEEDS_INPUT`의 구체적인 질문은 제한된 한국어 어휘에서 로컬 문구로 변환한다. 불명확한 입력은 기존 일반 문구로 처리한다. 원시 응답·자격 증명·제어 문자를 전달하지 않는다.
+- 파일 저널·원장 동기화 경합을 줄이기 위해 패키지 기본 테스트는 CLI와 동일하게 최대 4개 워커를 병렬 실행한다. 실제 파일 저널을 사용하는 4개 건축 통합 시험의 제한만 15초다. 제품의 공급자 호출 제한은 10초로 유지한다.
+- 루트에서 `pnpm --filter @voxelmind/llm-provider eval:dry`를 실행하면 전용 4파일 102건에 보고서 저장 검사가 포함된다. 일반 실행은 저장 검사 한 건만 조건부 제외한다. [모의 결과](../../docs/M4_EVALUATION_DRY_RUN.md)와 [기존 기준 및 Proposed](../../docs/M4_EVALUATION_CONTRACT_REVIEW.md)를 참고한다. 실제 공급자 발행과 원격 계수는 차단 상태다.
+
+## M4 10-B2 계수·생성 모의 검증
+
+`inspectLiveReadiness()`는 개인 설정을 읽지 않고 제품의 NO-GO 사유를 항목별로 반환한다. `openAIRequestPair`는 허용 필드 투영과 두 직렬화 해시를 제공한다. 내부 모의 시험은 SDK의 계수와 기존 생성 어댑터를 같은 원장에 연결한다. v1 원장은 첫 계수 예약에서 v2로 바뀐다. [권한·비용·복원 계약](../../docs/M4_LIVE_CALL_SAFETY.md)과 실제 API의 미확인 항목을 구분한다.
+
+저장소 빌드 후 `pnpm --filter @voxelmind/llm-provider exec vitest run test/counted.test.ts test/counted-ledger.test.ts`로 격리된 시험을 실행한다. 실제 실행 명령은 없다.
+
+## M4 10-B3 오프라인 승인 시험
+
+[승인원](../../docs/M4_APPROVAL_AUTHORITY.md)은 비공개 시험 조립부에서만 사용한다. `inspectLiveReadiness()`의 configuration과 publicEvidence는 내부 설정과 [공식 관측](../../docs/M4_PROVIDER_EVIDENCE.md)을 구분한다. blockers와 decision은 키 없이 확인할 수 있다. 실제 실행 명령은 없다. 빌드 후 `pnpm --filter @voxelmind/llm-provider exec vitest run test/authority.test.ts test/approval-storage.test.ts`로 복원과 권한을 검증한다.

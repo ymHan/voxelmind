@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import readline from "node:readline";
 import { buildVerifiedPlanPreview } from "@voxelmind/agent-core";
 import {
+  containsProviderKey,
+  createCredentialRedactor,
   errFrom,
   isSha256Hex,
   ok,
@@ -29,6 +31,8 @@ import {
   formatServiceStatus,
   formatTaskView,
 } from "./formatters/text.js";
+import { formatModel } from "./llm/status.js";
+import type { ServiceModel } from "./service/bootstrap.js";
 import { createMinecraftServiceHost } from "./minecraft/profile.js";
 import { resolveRuntimeDir } from "./service/runtime-paths.js";
 import {
@@ -46,6 +50,7 @@ export interface CliIo {
   stderr(text: string): void;
   promptLine(prompt: string, useStderr?: boolean): Promise<string | null>;
   readonly isInteractiveStdin: boolean;
+  isInteractiveOutput?(stderr: boolean): boolean;
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 
@@ -65,6 +70,7 @@ export function createNodeCliIo(): CliIo {
           terminal: Boolean(process.stdin.isTTY),
         });
         let answered = false;
+        rl.once("SIGINT", () => rl.close());
         rl.question(prompt, (answer) => {
           answered = true;
           rl.close();
@@ -78,6 +84,7 @@ export function createNodeCliIo(): CliIo {
       });
     },
     isInteractiveStdin: Boolean(process.stdin.isTTY),
+    isInteractiveOutput: (stderr) => Boolean((stderr ? process.stderr : process.stdout).isTTY),
     env: process.env,
   };
 }
@@ -108,6 +115,7 @@ interface ParsedArgs {
 
 const VALUE_FLAGS = new Set([
   "--profile",
+  "--llm-profile",
   "--config",
   "--data-dir",
   "--runtime-dir",
@@ -134,6 +142,18 @@ const BOOLEAN_FLAGS = new Set([
 ]);
 
 function parseCliArgs(argv: readonly string[]): Result<ParsedArgs> {
+  // -- 구분자와 값 안에 숨긴 키도 사용법 출력이나 IPC 연결 전에 차단한다.
+  if (
+    argv.some(
+      (arg, index) =>
+        /^--[\w-]*(?:api[-_]?key|token|secret|password|credential|authorization)(?:$|[=-])/i.test(
+          arg,
+        ) ||
+        (containsProviderKey(arg) &&
+          ((argv[index - 1] !== "--goal" && !arg.startsWith("--goal=")) || argv.includes("--"))),
+    )
+  )
+    return errFrom("FORBIDDEN", "CLI에서 비밀정보를 전달할 수 없습니다.");
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
 
@@ -163,6 +183,7 @@ function parseCliArgs(argv: readonly string[]): Result<ParsedArgs> {
         );
       }
 
+      if (flags.has(flagName)) return errFrom("INVALID_INPUT", "옵션이 중복되었습니다.");
       if (BOOLEAN_FLAGS.has(flagName)) {
         if (inlineVal !== undefined) {
           return errFrom("INVALID_INPUT", `Boolean flag "${flagName}" does not take a value`);
@@ -175,7 +196,7 @@ function parseCliArgs(argv: readonly string[]): Result<ParsedArgs> {
         let val = inlineVal;
         if (val === undefined) {
           const next = argv[i + 1];
-          if (next === undefined) {
+          if (next === undefined || next.startsWith("--")) {
             return errFrom("INVALID_INPUT", `Option "${flagName}" requires a value`);
           }
           val = next;
@@ -185,12 +206,20 @@ function parseCliArgs(argv: readonly string[]): Result<ParsedArgs> {
         continue;
       }
 
-      return errFrom("INVALID_INPUT", `Unknown CLI option "${flagName}"`);
+      return errFrom("INVALID_INPUT", "알 수 없는 CLI 옵션입니다.");
     }
 
     positionals.push(token);
   }
 
+  for (const [a, b] of [
+    ["--world", "--world-id"],
+    ["--approval", "--approval-id"],
+    ["-h", "--help"],
+    ["-V", "--version"],
+  ] as const)
+    if (flags.has(a) && flags.has(b))
+      return errFrom("INVALID_INPUT", "같은 옵션의 별칭을 중복 지정했습니다.");
   return ok({ positionals, flags });
 }
 
@@ -271,6 +300,10 @@ function getMainHelpText(): string {
     "사용법:",
     "  voxelmind <명령> [옵션]",
     "",
+    "모델 명령:",
+    "  llm consent status|grant|revoke (외부 전송 동의, 건축 승인과 별개)",
+    "  llm budget | llm usage (실행 중인 서비스의 비용과 사용량)",
+    "  --llm-profile simulation|openai (기본 simulation, 실제 외부 전송 차단)",
     "서비스 명령:",
     "  service start [--profile simulation] [--data-dir <경로>] [--runtime-dir <경로>] [--world-id <ID>]",
     "  service start --profile minecraft --config <설정파일> [--data-dir <경로>] [--runtime-dir <경로>]",
@@ -299,7 +332,7 @@ function getCommandHelpText(command: string): string {
     case "service":
       return [
         "사용법: voxelmind service <start|status|stop> [옵션]",
-        "  start   포그라운드 로컬 작업 서비스 시작",
+        "  start   포그라운드 로컬 작업 서비스 시작 [--llm-profile simulation|openai]",
         "          --profile simulation [--data-dir <경로>] [--runtime-dir <경로>] [--world-id <ID>]",
         "          --profile minecraft --config <0600 설정파일> [--data-dir <경로>] [--runtime-dir <경로>]",
         "  status  실행 중인 로컬 서비스·프로파일·Minecraft 브리지 및 세계 상태 조회",
@@ -347,7 +380,7 @@ function emitError(io: CliIo, error: DomainError, jsonMode: boolean): CliExitCod
   return code;
 }
 
-async function withConnectedClient<T>(
+async function connectAndRun<T>(
   runtimeDir: string,
   timeoutMs: number,
   fn: (client: LocalServiceIpcClient) => Promise<Result<T>>,
@@ -402,6 +435,51 @@ export async function runCli(
     return CLI_EXIT_CODES.OK;
   }
 
+  const world = getStringFlag(flags, "--profile");
+  const model = getStringFlag(flags, "--llm-profile");
+  const subcommand = positionals[1];
+  const starting = command === "service" && subcommand === "start";
+  if (
+    (model !== undefined && model !== "openai" && model !== "simulation") ||
+    (world !== undefined && world !== "simulation" && world !== "minecraft")
+  )
+    return emitError(
+      io,
+      errFrom("UNSUPPORTED", "지원하지 않는 세계 또는 AI 프로필입니다.").error,
+      jsonMode,
+    );
+  const invalid = () =>
+    emitError(io, errFrom("INVALID_INPUT", "명령과 옵션 조합을 확인하세요.").error, jsonMode);
+  if (flags.has("--config") && (!starting || world !== "minecraft")) return invalid();
+  if (command === "llm" || command === "service") {
+    const allowed = new Set([
+      "--profile",
+      "--llm-profile",
+      "--runtime-dir",
+      "--timeout-ms",
+      "--json",
+    ]);
+    if (starting)
+      for (const flag of ["--world", "--world-id", "--config", "--data-dir"]) allowed.add(flag);
+    if ([...flags.keys()].some((key) => !allowed.has(key))) return invalid();
+  }
+  if (command === "llm") {
+    if (subcommand === "consent") {
+      const action = positionals[2];
+      if (
+        !action ||
+        !["status", "grant", "revoke"].includes(action) ||
+        positionals.length !== 3 ||
+        [...flags.keys()].some((k) => k !== "--json")
+      )
+        return invalid();
+      const { consentCommand } = await import("./llm/consent.js");
+      const result = await consentCommand(action, io, jsonMode);
+      return result.ok ? CLI_EXIT_CODES.OK : emitError(io, result.error, jsonMode);
+    }
+    if (subcommand !== "budget" && subcommand !== "usage") return invalid();
+  }
+  if ((command === "service" || command === "llm") && positionals.length > 2) return invalid();
   const timeoutFlag = getStringFlag(flags, "--timeout-ms");
   let requestTimeoutMs = 130_000;
   if (timeoutFlag !== undefined) {
@@ -421,6 +499,34 @@ export async function runCli(
     return emitError(io, rtRes.error, jsonMode);
   }
   const runtimeDir = rtRes.value;
+  function withConnectedClient<T>(fn: (client: LocalServiceIpcClient) => Promise<Result<T>>) {
+    return connectAndRun<T>(runtimeDir, requestTimeoutMs, async (client) => {
+      if (world || model) {
+        const status = await client.getServiceStatus();
+        if (!status.ok) return status;
+        const current = status.value.llmProvider?.llmProfile ?? status.value.llmMode;
+        if ((world && world !== status.value.profile) || (model && model !== current))
+          return errFrom(
+            "FORBIDDEN",
+            "실행 중인 서비스의 세계 또는 AI 프로필과 일치하지 않습니다.",
+          );
+      }
+      return fn(client);
+    });
+  }
+  if (command === "llm") {
+    const result = await withConnectedClient((c) => c.getServiceStatus());
+    if (!result.ok) return emitError(io, result.error, jsonMode);
+    const llmProvider = result.value.llmProvider;
+    if (!llmProvider)
+      return emitError(
+        io,
+        errFrom("UNSUPPORTED", "모델 상태를 제공하지 않는 서비스입니다.").error,
+        jsonMode,
+      );
+    io.stdout(jsonMode ? JSON.stringify({ ok: true, llmProvider }) : formatModel(llmProvider));
+    return CLI_EXIT_CODES.OK;
+  }
 
   // ---------------------------------------------------------------------------
   // service <start|status|stop>
@@ -444,15 +550,29 @@ export async function runCli(
       const explicitDataDir = getStringFlag(flags, "--data-dir");
       const explicitRuntimeDir = getStringFlag(flags, "--runtime-dir");
 
-      if (profile !== "simulation" && profile !== "minecraft") {
-        return emitError(
-          io,
-          errFrom(
-            "UNSUPPORTED",
-            `Unsupported profile "${sanitizeTerminalText(profile)}": expected "simulation" or "minecraft"`,
-          ).error,
-          jsonMode,
-        );
+      let openModel: (() => Result<ServiceModel>) | undefined;
+      if (model === "openai") {
+        const { providerDirectory, openServiceModel, validateOpenAI, checkOpenAI } =
+          await import("./llm/profile.js");
+        const location = providerDirectory(io.env);
+        if (!location.ok) return emitError(io, location.error, jsonMode);
+        if (profile === "minecraft") {
+          if (!configPath?.trim() || flags.has("--world") || flags.has("--world-id"))
+            return invalid();
+          const loaded = validateOpenAI(location.value, io.env);
+          if (!loaded.ok) return emitError(io, loaded.error, jsonMode);
+          const { loadMinecraftCliConfig } = await import("./minecraft/config.js");
+          const mc = loadMinecraftCliConfig(configPath.trim());
+          if (!mc.ok) return emitError(io, mc.error, jsonMode);
+          return emitError(
+            io,
+            errFrom("FORBIDDEN", "실증 전에는 Minecraft와 OpenAI를 함께 시작할 수 없습니다.").error,
+            jsonMode,
+          );
+        }
+        const checked = checkOpenAI(location.value);
+        if (!checked.ok) return emitError(io, checked.error, jsonMode);
+        openModel = () => openServiceModel(location.value, io.env);
       }
 
       let resolveStopped!: () => void;
@@ -561,19 +681,11 @@ export async function runCli(
         return CLI_EXIT_CODES.OK;
       }
 
-      if (configPath !== undefined) {
-        return emitError(
-          io,
-          errFrom("INVALID_INPUT", 'Option "--config" is only valid with "--profile minecraft"')
-            .error,
-          jsonMode,
-        );
-      }
-
       const dataDir = resolveDefaultDataDir(explicitDataDir, io.env);
       const worldId = getStringFlag(flags, "--world-id", "--world") ?? DEFAULT_SIMULATION_WORLD_ID;
 
       const bundleRes = createSimulationServiceHost({
+        ...(openModel ? { openModel } : {}),
         dataDir,
         runtimeDir,
         worldId,
@@ -596,7 +708,9 @@ export async function runCli(
             ok: true,
             event: "SERVICE_STARTED",
             profile: "simulation",
-            llmMode: "simulation",
+            ...(openModel
+              ? { llmProfile: "openai", externalRequests: false, providerVerified: false }
+              : { llmMode: "simulation" }),
             worldId: bundle.worldId,
             dataDir: bundle.dataDir,
             runtimeDir: bundle.runtimeDir,
@@ -608,7 +722,9 @@ export async function runCli(
         io.stdout(
           [
             "[VoxelMind 로컬 작업 서비스 시작 완료]",
-            "프로파일: simulation (경량 로컬 시뮬레이션 — 실제 Minecraft 서버 및 외부 LLM 미연동)",
+            openModel
+              ? "세계 simulation · AI openai (실증 전, 외부 요청 및 prepare 차단)"
+              : "프로파일: simulation (경량 로컬 시뮬레이션 — 실제 Minecraft 서버 및 외부 LLM 미연동)",
             `대상 세계: ${bundle.worldId}`,
             `데이터 디렉터리: ${bundle.dataDir}`,
             `런타임 디렉터리: ${bundle.runtimeDir}`,
@@ -635,9 +751,7 @@ export async function runCli(
     }
 
     if (sub === "status") {
-      const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) =>
-        c.getServiceStatus(),
-      );
+      const res = await withConnectedClient((c) => c.getServiceStatus());
       if (!res.ok) {
         return emitError(io, res.error, jsonMode);
       }
@@ -650,7 +764,7 @@ export async function runCli(
     }
 
     if (sub === "stop") {
-      const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) => c.stopService());
+      const res = await withConnectedClient((c) => c.stopService());
       if (!res.ok) {
         return emitError(io, res.error, jsonMode);
       }
@@ -673,7 +787,18 @@ export async function runCli(
   // prepare
   // ---------------------------------------------------------------------------
   if (command === "prepare") {
-    const goal = getStringFlag(flags, "--goal");
+    const rawGoal = getStringFlag(flags, "--goal");
+    const sensitive = rawGoal !== undefined && containsProviderKey(rawGoal);
+    // 기존 로컬 설계 목표에 섞인 키는 IPC 전 마스킹한다. 외부 모델에는 요청 자체를 거부한다.
+    const goal = sensitive
+      ? createCredentialRedactor().redactText(rawGoal.normalize("NFKC"))
+      : rawGoal;
+    if (sensitive && (model === "openai" || goal?.trim() === "[REDACTED]"))
+      return emitError(
+        io,
+        errFrom("FORBIDDEN", "목표에 공급자 키를 입력할 수 없습니다.").error,
+        jsonMode,
+      );
     if (goal === undefined || goal.trim().length === 0) {
       return emitError(
         io,
@@ -693,12 +818,20 @@ export async function runCli(
     }
     const requestId = getStringFlag(flags, "--request-id") ?? `req-build-${randomUUID()}`;
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, async (c) => {
+    const res = await withConnectedClient(async (c) => {
       let resolvedWorldId = explicitWorldId ?? DEFAULT_SIMULATION_WORLD_ID;
       let isMinecraftProfile = resolvedWorldId.startsWith("mc-paper:");
-      if (explicitWorldId === undefined) {
+      if (explicitWorldId === undefined || sensitive) {
         const statusRes = await c.getServiceStatus();
         if (
+          sensitive &&
+          (!statusRes.ok ||
+            statusRes.value.llmMode !== "simulation" ||
+            statusRes.value.profile !== "simulation")
+        )
+          return errFrom("FORBIDDEN", "목표에 공급자 키를 입력할 수 없습니다.");
+        if (
+          explicitWorldId === undefined &&
           statusRes.ok &&
           statusRes.value.profile === "minecraft" &&
           statusRes.value.worlds.length === 1 &&
@@ -757,9 +890,7 @@ export async function runCli(
     if (taskId === undefined || taskId.trim().length === 0) {
       return emitError(io, errFrom("INVALID_INPUT", "Missing required <taskId>").error, jsonMode);
     }
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) =>
-      c.getTask(taskId.trim()),
-    );
+    const res = await withConnectedClient((c) => c.getTask(taskId.trim()));
     if (!res.ok) {
       return emitError(io, res.error, jsonMode);
     }
@@ -805,7 +936,7 @@ export async function runCli(
       }
     }
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, async (client) => {
+    const res = await withConnectedClient(async (client) => {
       const viewRes = await client.getTask(taskId.trim());
       if (!viewRes.ok) {
         return viewRes;
@@ -926,9 +1057,7 @@ export async function runCli(
       );
     }
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) =>
-      c.executeTask(taskId.trim(), approvalId.trim()),
-    );
+    const res = await withConnectedClient((c) => c.executeTask(taskId.trim(), approvalId.trim()));
     if (!res.ok) {
       return emitError(io, res.error, jsonMode);
     }
@@ -963,7 +1092,7 @@ export async function runCli(
       return emitError(io, errFrom("INVALID_INPUT", "Missing required <taskId>").error, jsonMode);
     }
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, async (c) => {
+    const res = await withConnectedClient(async (c) => {
       const cancelRes = await c.cancelTask(taskId.trim());
       if (!cancelRes.ok) {
         return cancelRes;
@@ -1006,9 +1135,7 @@ export async function runCli(
     }
     const requestId = getStringFlag(flags, "--request-id") ?? `req-recover-${randomUUID()}`;
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, (c) =>
-      c.prepareRecovery(sourceTaskId.trim(), requestId),
-    );
+    const res = await withConnectedClient((c) => c.prepareRecovery(sourceTaskId.trim(), requestId));
     if (!res.ok) {
       return emitError(io, res.error, jsonMode);
     }
@@ -1044,7 +1171,7 @@ export async function runCli(
     }
     const noRelease = getBoolFlag(flags, "--no-release-quarantine");
 
-    const res = await withConnectedClient(runtimeDir, requestTimeoutMs, async (c) => {
+    const res = await withConnectedClient(async (c) => {
       const recRes = await c.reconcileTask(taskId.trim(), { releaseQuarantine: !noRelease });
       if (!recRes.ok) {
         return recRes;

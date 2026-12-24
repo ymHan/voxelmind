@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   checkAdapterPreconditions,
   extractRecoverySourceRecords,
@@ -23,6 +24,7 @@ import {
   type ErrorCode,
   type JournalAppend,
   type LlmPort,
+  type LlmAttemptFactory,
   type NonTerminalTaskPhase,
   type Policy,
   type RecoveryExclusion,
@@ -73,7 +75,7 @@ export interface PreparationHostContext {
     verifyLockHeld: () => Result<true>;
   }>[];
   getWorldPort(canonicalWorldId: string): Result<WorldPort>;
-  getLlmPort(): Result<LlmPort>;
+  getLlmPort(): Result<LlmPort | LlmAttemptFactory>;
   getPolicy(canonicalWorldId: string): Result<Policy>;
   inspectWorldGate(canonicalWorldId: string): Promise<Result<WorldGate>>;
   onEnteredAwaitingApproval?(params: Readonly<{ taskId: string; canonicalWorldId: string }>): void;
@@ -827,7 +829,7 @@ export class TaskPreparationCoordinator {
     journal: ManagedWorldJournal;
     verifyLockHeld: () => Result<true>;
     worldPort: WorldPort;
-    llmPort: LlmPort;
+    llmPort: LlmPort | LlmAttemptFactory;
   }): void {
     const abortController = new AbortController();
     const activeEntry: ActivePreparationTask = {
@@ -887,7 +889,7 @@ export class TaskPreparationCoordinator {
       journal: ManagedWorldJournal;
       verifyLockHeld: () => Result<true>;
       worldPort: WorldPort;
-      llmPort: LlmPort;
+      llmPort: LlmPort | LlmAttemptFactory;
     },
     active: ActivePreparationTask,
   ): Promise<void> {
@@ -919,13 +921,27 @@ export class TaskPreparationCoordinator {
       if (!latestPolicyRes.ok) {
         return latestPolicyRes;
       }
-      if (latestPolicyRes.value.version !== initialPolicy.version) {
-        return errFrom(
-          "POLICY_CHANGED",
-          `Trusted policy version changed during preparation ("${initialPolicy.version}" -> "${latestPolicyRes.value.version}")`,
-        );
+      if (!isDeepStrictEqual(latestPolicyRes.value, initialPolicy)) {
+        return errFrom("POLICY_CHANGED", "Trusted policy changed during preparation");
       }
       return latestPolicyRes;
+    };
+
+    const verifyDispatch = async (): Promise<Result<void>> => {
+      const events = await journal.read(taskId);
+      if (!events.ok) return events;
+      const summary = extractTaskSummaryFromEvents(events.value);
+      if (!summary.ok) return summary;
+      if (summary.value.principalId !== params.principalId)
+        return errFrom("FORBIDDEN", "작업 소유자가 일치하지 않습니다.");
+      if (summary.value.phase !== "PLANNING" || summary.value.revision !== currentRevision)
+        return errFrom("REVISION_CONFLICT", "계획 단계가 변경되었습니다.");
+      const latest = await checkEnvironmentStillValid();
+      if (!latest.ok) return latest;
+      if (isCancelled() || !this.host.isAcceptingWork())
+        return errFrom("CANCELLED", "계획이 중단되었습니다.");
+      const lock = params.verifyLockHeld();
+      return lock.ok ? ok(undefined) : lock;
     };
 
     const appendGuarded = async (
@@ -1139,6 +1155,17 @@ export class TaskPreparationCoordinator {
       return;
     }
 
+    const metered = typeof llmPort === "function";
+    if (metered) {
+      const goal = request.goal.normalize("NFKC");
+      if ([taskId, params.principalId].some((id) => goal.includes(id.normalize("NFKC")))) {
+        await handleFailure(
+          errFrom("FORBIDDEN", "목표에 내부 식별자가 포함되어 있습니다.").error,
+          true,
+        );
+        return;
+      }
+    }
     const budgetTracker = TaskModelBudgetTracker.fromPolicy(initialPolicy);
     let design: Design | undefined;
     let modelRetriesUsed = 0;
@@ -1162,10 +1189,14 @@ export class TaskPreparationCoordinator {
         return;
       }
 
+      const started = performance.now();
+      const { port, audit } = metered
+        ? llmPort({ taskId, policy: envCheck.value, verifyDispatch })
+        : { port: llmPort, audit: undefined };
       const scheduler = this.host.scheduler ?? createNodeTimerScheduler();
       const callSig = createScopedCallSignalWithScheduler(
         signal,
-        envCheck.value.maxCallMs,
+        Math.min(10_000, envCheck.value.maxCallMs),
         scheduler,
       );
       let designRes: Awaited<ReturnType<typeof generateDesign>>;
@@ -1175,11 +1206,14 @@ export class TaskPreparationCoordinator {
         resolveFallback = resolve;
       });
       const onScopedAbort = (): void => {
-        queueMicrotask(() => {
+        const fallback = () => {
           if (!settled) {
             resolveFallback?.(callSig.timedOut() ? "TIMED_OUT" : "ABORTED");
           }
-        });
+        };
+        // 호출별 포트가 중단을 관측하고 동기 정산을 마칠 마이크로태스크를 먼저 처리한다.
+        if (metered) setImmediate(fallback);
+        else queueMicrotask(fallback);
       };
       callSig.signal.addEventListener("abort", onScopedAbort, { once: true });
       try {
@@ -1187,7 +1221,7 @@ export class TaskPreparationCoordinator {
           goal: request.goal,
           snapshot,
           policy: envCheck.value,
-          llm: llmPort,
+          llm: port,
           budget: budgetTracker.toDesignCallBudget(),
           signal: callSig.signal,
         });
@@ -1229,10 +1263,20 @@ export class TaskPreparationCoordinator {
         callSig.cleanup();
       }
 
-      // Always record dispatched call in single authoritative budget tracker
-      if (designRes.callDispatched) {
+      if (callSig.timedOut() && !designRes.ok && designRes.error.code === "CANCELLED") {
+        designRes = {
+          ...designRes,
+          error: errFrom("TIMEOUT", "Model design call exceeded maxCallMs timeout", true).error,
+        };
+      }
+      if (designRes.callDispatched || audit) {
         const usageForTracker = designRes.ok ? designRes.value.usage : designRes.usage;
-        const recordRes = budgetTracker.recordDispatchedCall(usageForTracker);
+        const recordRes = designRes.callDispatched
+          ? budgetTracker.recordDispatchedCall(
+              usageForTracker,
+              !designRes.ok && designRes.usageUncertain,
+            )
+          : ok(undefined);
         const snap = budgetTracker.getSnapshot();
         this.host.auditLogger?.emit({
           event: "MODEL_CALL_RECORDED",
@@ -1241,7 +1285,23 @@ export class TaskPreparationCoordinator {
           phase: "PLANNING",
           modelCallsUsed: snap.callsUsed,
           tokensUsed: snap.totalTokensUsed,
-          outcome: designRes.ok ? "SUCCESS" : "FAILED",
+          ...(audit
+            ? {
+                model: audit(),
+                retry: modelRetriesUsed > 0,
+                callDispatched: designRes.callDispatched,
+                ...(usageForTracker ?? {}),
+                usageUncertain: snap.usageUncertain,
+                remainingCalls: snap.remainingCalls,
+                remainingTokens: snap.remainingTokens,
+                elapsedMs: Math.round(performance.now() - started),
+              }
+            : {}),
+          outcome: designRes.ok
+            ? "SUCCESS"
+            : designRes.error.code === "CANCELLED"
+              ? "CANCELLED"
+              : "FAILED",
           ...(!designRes.ok
             ? {
                 errorCode: designRes.error.code,
@@ -1273,12 +1333,15 @@ export class TaskPreparationCoordinator {
         break;
       }
 
-      const normalizedError: DomainError =
-        callSig.timedOut() && designRes.error.code === "CANCELLED"
-          ? errFrom("TIMEOUT", "Model design call exceeded maxCallMs timeout", true).error
-          : designRes.error;
+      const normalizedError = designRes.error;
+      // 비용 원장 장애와 작업 저널 장애는 별개다. 정상 작업 저널에 실패를 남긴다.
+      if (metered && normalizedError.code === "JOURNAL_ERROR") {
+        await transitionTo("FAILED", normalizedError);
+        return;
+      }
 
       if (
+        designRes.callDispatched &&
         shouldRetryModelError({
           error: normalizedError,
           retriesUsed: modelRetriesUsed,

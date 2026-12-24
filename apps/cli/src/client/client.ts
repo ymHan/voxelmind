@@ -185,7 +185,19 @@ export class LocalServiceIpcClient {
   }
 
   async getServiceStatus(): Promise<Result<IpcServiceStatusResult>> {
-    return this.sendTypedRequest("service.status", {}, validateIpcServiceStatusResult);
+    const result = await this.sendTypedRequest(
+      "service.status",
+      { includeLlm: true },
+      validateIpcServiceStatusResult,
+    );
+    // 구형 서버의 닫힌 payload 스키마에만 빈 요청으로 재질의한다.
+    if (
+      !result.ok &&
+      result.error.code === "INVALID_INPUT" &&
+      result.error.message === 'payload contains unknown field "includeLlm"'
+    )
+      return this.sendTypedRequest("service.status", {}, validateIpcServiceStatusResult);
+    return result;
   }
 
   async stopService(): Promise<Result<IpcServiceStopResult>> {

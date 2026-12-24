@@ -8,6 +8,7 @@ import {
   type DomainError,
   type JournalPort,
   type LlmPort,
+  type LlmAttemptFactory,
   type ObservationProvenanceVerifier,
   type PlanKind,
   type Policy,
@@ -122,7 +123,7 @@ export type AgentCoreServiceConfig = Readonly<{
    */
   worldPort?: WorldPort;
   worldPortResolver?: WorldPortResolver;
-  llmPort?: LlmPort;
+  llmPort?: LlmPort | LlmAttemptFactory;
   policyProvider?: PolicyResolver;
   /**
    * Optional trusted user confirmation boundary verifier (M2 06).

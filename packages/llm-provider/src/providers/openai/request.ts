@@ -1,3 +1,5 @@
+import type { InputTokenCountParams } from "openai/resources/responses/input-tokens";
+import { digest } from "../../ledger-storage.js";
 import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import {
   errFrom,
@@ -40,6 +42,34 @@ export function openAIRequest(input: LlmReservationInput, policy: Policy, maxOut
     },
   } satisfies ResponseCreateParamsNonStreaming;
   return ok({ body, serialized: JSON.stringify(body) });
+}
+
+// 계수 API에는 생성 전용 옵션을 넣지 않는다. 새 생성 필드는 명시적 검토 전 거부한다.
+export function openAIRequestPair(input: LlmReservationInput, policy: Policy) {
+  const request = openAIRequest(input, policy, 1000);
+  if (!request.ok) return request;
+  const { body, serialized } = request.value;
+  const { model, instructions, input: payload, text } = body;
+  const count = { model, instructions, input: payload, text } satisfies InputTokenCountParams;
+  const countBody = JSON.stringify(count);
+  const generation = JSON.stringify({
+    model,
+    store: false,
+    instructions,
+    input: payload,
+    max_output_tokens: 1000,
+    text,
+  });
+  if (serialized !== generation) return errFrom("FORBIDDEN", "지원하지 않는 생성 필드입니다.");
+  return ok(
+    Object.freeze({
+      serialized,
+      countBody,
+      generationHash: digest(serialized),
+      countHash: digest(countBody),
+      schemaHash: digest(JSON.stringify(text.format.schema)),
+    }),
+  );
 }
 
 export function prepare(input: LlmReservationInput, policy: Policy, maxOutputTokens: number) {

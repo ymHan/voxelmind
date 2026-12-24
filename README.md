@@ -52,7 +52,7 @@ flowchart LR
 
 ## 2. 현재 개발 상태
 
-현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **M4 06/12 OpenAI SDK 모의 통합**을 완료했습니다. M4 07단계 진입이 가능합니다.
+현재 **M0 · M1 · M2 · M3 전체 완료 (`PASS`)** 상태이며, **[M4 10-B3 오프라인 승인·복원 검증](docs/M4_APPROVAL_AUTHORITY.md)**를 완료했습니다. 실제 API 실증인 10-B는 차단되어 있어 M4 10은 미완료입니다.
 
 | 마일스톤    | 상태                | 핵심 내용                                                                                                                                                                           | 상세 문서                                                                                                               |
 | ----------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -60,7 +60,7 @@ flowchart LR
 | **M1**      | 완료 (`PASS`)       | 공통 계약(`shared`), 관찰·계획 컴파일·정책 검증 엔진                                                                                                                                | [M1 검증 보고서](docs/M1_VERIFICATION.md)                                                                               |
 | **M2**      | 완료 (`PASS`)       | 로컬 작업 서비스(`agent-core`), 영속 파일 저널, OS `flock` 잠금, CLI 시뮬레이션 프로파일(`AT-01~11`)                                                                                | [M2 최종 검증](docs/M2_VERIFICATION.md) · [M2 CLI 데모](docs/M2_CLI_DEMO.md)                                            |
 | **M3**      | 완료 (`PASS`)       | 실제 Minecraft Paper `1.21.11` Build `133` + `VoxelMindBridge` v0.1.0 연동, 기준 집 80블록 건축·재시작 보존·역순 복구(`AT-01~05`, `AT-10`), 80/256/512블록 성능 실측·지원 한도 확정 | [M3 최종 검증](docs/M3_VERIFICATION.md) · [M3 CLI 데모](docs/M3_CLI_DEMO.md) · [지원 한도](docs/M3_SUPPORTED_LIMITS.md) |
-| **M4**      | 06/12 완료 (`PASS`) | `Q-02` 확정과 `ADR-0012~0016` 채택 후 설정·동의 검사, 토큰·비용 원장, 구조화 설계 및 OpenAI SDK 모의 어댑터를 구현했습니다. 실제 호출은 차단됩니다.                                 | [M4 기술 조사](docs/M4_TECHNICAL_REVIEW.md) · [Q-02 결정서](docs/M4_Q02_DECISIONS.md) · [M4 계획](docs/M4_PLAN.md)      |
+| **M4**      | 10-B3 오프라인 완료 | [공식 근거](docs/M4_PROVIDER_EVIDENCE.md)를 대조하고 합성 승인과 비용 복원을 검증했습니다. 실제 API 실증은 `NO-GO`입니다.                                                           | [모의 평가](docs/M4_EVALUATION_DRY_RUN.md) · [실증 조건](docs/M4_LIVE_API_READINESS.md) · [M4 계획](docs/M4_PLAN.md)    |
 | **M5**      | 예정                | MCP(Model Context Protocol) 서버 연결 및 호스트 신뢰 승인 경계                                                                                                                      | [개발 로드맵](docs/ROADMAP.md)                                                                                          |
 | **M6~M12**  | 계획                | 재사용 부재·분할 시공·도면/사진 설계·실존 건축 조사·3D 미리보기·경복궁 규모 실증                                                                                                    | [대규모 건축 로드맵](docs/ROADMAP.md#large-builds)                                                                      |
 | **M13~M20** | 설계 제안           | 인증·개인 부지·게임 명령·관람·동시 건축·비용 운영·공동 건축·통합 검증                                                                                                               | [멀티플레이 로드맵](docs/ROADMAP.md#multiplayer)                                                                        |
@@ -126,6 +126,7 @@ flowchart LR
    pnpm build
    ```
 2. **Minecraft 서버 없이 바로 체험해 보기 (시뮬레이션 프로파일)**:
+
    ```bash
    # 터미널 1: 로컬 시뮬레이션 서비스 시작
    pnpm voxelmind service start --profile simulation
@@ -134,7 +135,18 @@ flowchart LR
    pnpm voxelmind service status
    pnpm voxelmind prepare --goal "돌 바닥과 참나무 판자로 작은 집을 지어줘." --region 0,0,0:4,3,4
    ```
-   전체 시뮬레이션 CLI 절차는 [CLI 가이드](docs/CLI.md)를 참고하세요.
+
+   세계와 AI의 기본값은 모두 `simulation`입니다. 키나 동의 없이 사용할 수 있습니다. 두 번째 터미널에서 다음 명령으로 현재 모델과 사용량을 확인하고 서비스를 종료하세요.
+
+   ```bash
+   pnpm voxelmind service status --json
+   pnpm voxelmind llm budget
+   pnpm voxelmind llm usage --json
+   pnpm voxelmind service stop
+   ```
+
+   로컬 모델에는 유료 원장이 없습니다. `--llm-profile openai`는 설정·동의·원장을 확인하는 단계입니다. 제품 CLI는 실제 요청과 원격 토큰 계수를 차단합니다. `llm consent status`로 동의를 확인할 수 있고, `grant`와 `revoke`는 외부 전송 동의만 관리합니다. **건축은 저장된 계획을 별도로 승인해야 합니다.** [CLI 가이드](docs/CLI.md)에서 설정 경로와 전체 건축 절차를 확인하세요.
+
 3. **실제 Minecraft Paper 서버 연동 환경 구축**:
    - Java 플러그인 빌드(`cd integrations/minecraft-paper-plugin && ./gradlew clean build --no-daemon`), 공식 Paper `1.21.11` Build `133` JAR 다운로드 및 SHA-256 검증, 개발자 본인의 직접 `eula=true` 동의, `0600` 설정 파일([minecraft-config.example.json](docs/examples/minecraft-config.example.json)) 구성 절차는 [로컬 Paper 개발 환경 가이드](docs/MINECRAFT_DEV_SETUP.md)와 [M3 실제 CLI 데모 가이드](docs/M3_CLI_DEMO.md)를 따라 진행합니다.
 
@@ -601,7 +613,10 @@ cd integrations/minecraft-paper-plugin
   - [M3 성능 벤치마크 보고서](docs/M3_PERFORMANCE_BENCHMARK.md)
   - [M3 장애·취소·재시작·복구 검증 보고서](docs/M3_FAULT_RECOVERY_VERIFICATION.md)
   - [M3 기준 집 검증 보고서](docs/M3_REFERENCE_HOUSE_VERIFICATION.md)
-- **M4 기술 조사 및 설계 문서 (05단계 완료 · `Q-02` 확정)**
+- **M4 기술 조사 및 설계 문서 (09단계 완료 · `Q-02` 확정)**
+  - [CLI 모델과 동의·비용 검증](docs/M4_CLI_INTEGRATION.md)
+  - [24종 오프라인 평가 재현](docs/M4_EVALUATION_DRY_RUN.md) · [실제 API 실증 준비](docs/M4_LIVE_API_READINESS.md)
+  - [작업 서비스 통합 검증](docs/M4_SERVICE_INTEGRATION.md) · [오류·취소·재시도 검증](docs/M4_ERROR_VERIFICATION.md) · [SDK 모의 검증](docs/M4_OPENAI_VERIFICATION.md)
   - [구조화 설계와 상대 좌표 검증](docs/M4_WIRE_VERIFICATION.md)
   - [오프라인 토큰 및 비용 검증](docs/M4_OFFLINE_BUDGET.md)
   - [M4 기술 조사 및 아키텍처 설계서](docs/M4_TECHNICAL_REVIEW.md) · [M4 12단계 구현 계획](docs/M4_PLAN.md)

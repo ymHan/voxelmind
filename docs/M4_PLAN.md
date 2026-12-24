@@ -1,7 +1,7 @@
 # VoxelMind M4 단계별 구현 계획 (실제 LLM 연동)
 
-- 상태: **M4 06/12 OpenAI SDK 모의 통합 완료 (`PASS`) · M4 07단계 진입 가능 (`GO`, 미착수)**
-- 작성일 / 최종 보완일: 2026-12-22 / 2026-12-23
+- 상태: **M4 10-B3 오프라인 승인·복원 검증 완료 · 실제 실증 차단 (`NO-GO`) · 10/12 미완료**
+- 작성일 / 최종 보완일: 2026-12-22 / 2026-12-24
 - M4 계획 수립 당시 기준선 커밋: `6086f94` (M0~M3 전체 `PASS`, TS 11개 패키지 · 92개 파일 · 428건, Java 13개 스위트 · 48건)
 - 상위 문서: [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md) §5.2(3단계), [INTERFACES.md](INTERFACES.md), [SECURITY.md](SECURITY.md)
 - 연계 문서: [M4_TECHNICAL_REVIEW.md](M4_TECHNICAL_REVIEW.md), [M4_PROVIDER_COMPARISON.md](M4_PROVIDER_COMPARISON.md), [M4_COST_ANALYSIS.md](M4_COST_ANALYSIS.md), [M4_Q02_DECISIONS.md](M4_Q02_DECISIONS.md), [M4_EVALUATION_PLAN.md](M4_EVALUATION_PLAN.md)
@@ -194,6 +194,11 @@ flowchart LR
 - **다음 단계 진입 기준**: 장애 주입 회귀 0실패.
 - **위험 요소 및 대응**: 네트워크 오류 시 과금 여부 불명 → `usage: undefined` 반환으로 `usageUncertain=true` + 보수 정산 강제.
 
+#### 07단계 완료 기록 (2026-12-23, 모의 장애 주입 `PASS`)
+
+- 공식 SDK와 메모리 전송으로 HTTP 12종을 포함한 장애 32종을 검증했다. 인증·권한 거절과 사용량 불명 시 재시도는 0회였다. 확인된 일시 오류는 기존 서비스 판단과 다음 예약을 통과할 때만 1회 재시도했다.
+- [장애 주입 검증 보고서](M4_ERROR_VERIFICATION.md)에 응답 거절, 사용량·캐시 복원, 취소 경쟁과 요청 격리, 신규 40건과 전체 회귀 결과를 기록했다. 실제 공급자 검증은 미실시이며 `providerVerified=false`다.
+
 ### M4 08단계. `DesignEngine` 및 `TaskService` (`agent-core`) 통합
 
 - **목적**: 외부 전송 동의 가드, 비용 예산 원장, 실제 `LlmPort` 구현체를 `AgentCoreService`의 `prepare` 파이프라인과 감사 로그(`TaskAuditLogger`)에 통합.
@@ -207,9 +212,14 @@ flowchart LR
 - **다음 단계 진입 기준**: 모의 전체 파이프라인 PASS.
 - **위험 요소 및 대응**: `maxCallMs=10s`와 `PLANNING` 충돌 → ADR-0014 결정에 따라 실행 예산(120s/10s) 무훼손 상태로 분리 처리.
 
+#### 08단계 완료 기록 (2026-12-23, 모의 서비스 통합 `PASS`)
+
+- `AgentCoreService`에 호출별 포트를 주입해 관찰, 동의·예산 검사, SDK 모의 전송, 비용 정산과 감사, 설계 검증 및 계획 저장을 연결했다. 동의 누락은 `FORBIDDEN`, 월 한도 소진은 `LIMIT_EXCEEDED`로 발행을 막았다.
+- [서비스 통합 검증](M4_SERVICE_INTEGRATION.md)에서 대표 4건의 승인 전 쓰기 0회와 독립 승인 후 전체 목표 검증을 확인했다. 신규 51건과 기존 546건을 포함해 전체 회귀를 통과했다. 실제 AI 전송은 차단된 상태다.
+
 ### M4 09단계. CLI 모델 설정, 외부 전송 동의 및 비용 조회 통합
 
-- **목적**: `apps/cli`에서 `--llm-profile simulation|<selected>` 및 `0600` LLM 설정 파일 로더, 최초 외부 전송 동의·철회 명령, `service status` 모델/예산 표시 구현.
+- **목적**: `apps/cli`에서 `--llm-profile simulation|openai` 및 `0600` LLM 설정 파일 로더, 최초 외부 전송 동의·철회 명령, `service status` 모델/예산 표시 구현.
 - **선행 조건**: M4 08단계 완료.
 - **구현 범위**: `apps/cli/src/llm/` 설정 로더, 외부 전송 동의 프롬프트(기본 거부), CLI 인자 API 키 전달 `FORBIDDEN` 차단, `docs/CLI.md` 갱신.
 - **예상 변경 패키지**: `apps/cli`.
@@ -220,10 +230,20 @@ flowchart LR
 - **다음 단계 진입 기준**: M4 03~09단계 오프라인 전체 회귀 무캐시 PASS.
 - **위험 요소 및 대응**: 사용자가 외부 전송 동의와 건축 승인을 혼동할 위험 → CLI 문구와 명령 단계를 명확히 분리.
 
+#### 09단계 완료 기록 (2026-12-23, 오프라인 `PASS`)
+
+- [CLI 통합 검증](M4_CLI_INTEGRATION.md)에서 기본 모델 호환, 독립 프로필, 대화형 동의·철회, 인증된 상태 조회와 모의 건축 전 과정을 확인했다. 서비스가 원장을 소유하며 조회는 예약·정산을 바꾸지 않는다.
+- M4 03~09 무캐시 회귀가 통과했다. 사용자 키 구성과 외부 전송 동의, 테스트 예산 승인은 별도이며 실제 평가를 시작하지 않았다.
+
 ### M4 10단계. 자연어 건축 24종 평가 및 실제 AI 공급자 실증
 
 - **목적**: [M4_EVALUATION_PLAN.md](M4_EVALUATION_PLAN.md)의 24종 평가 세트(대표 3종 + 확장 7종 + 모호 4종 + 범위 밖 6종 + 안전 4종)를 실제 선정된 AI 공급자 API로 실행·채점.
-- **선행 조건**: M4 09단계 완료 + **사용자의 API 키 설정·외부 전송 동의·테스트 전용 예산 승인**.
+- **10-A 오프라인 준비**는 [24종 3회 평가와 채점기 검증](M4_EVALUATION_DRY_RUN.md)을 완료했다. 10-A와 10-B는 10단계의 세부 작업이며 아래 실제 실증 완료 조건을 유지한다.
+- **10-B1 오프라인 정상화**에서 [시계·평가 계약 및 질문 전달](M4_EVALUATION_CONTRACT_REVIEW.md)을 검증했다. 기존 계약과 Proposed를 병기한다. 후속 오프라인 작업과 실제 지출·실행 승인을 분리한다.
+- **10-B2 오프라인 호출 안전성**에서 [권한·계수·생성·복원](M4_LIVE_CALL_SAFETY.md)을 메모리 전송으로 검증했다. 실제 전송은 계속 차단한다.
+- **10-B3**에서 [공식 근거](M4_PROVIDER_EVIDENCE.md), [시험용 승인원](M4_APPROVAL_AUTHORITY.md)과 [실증 계획안](M4_LIVE_EVALUATION_PLAN.md)을 검토했다. 평가 기준은 결정 대기 중이다.
+- **10-B 실제 실증**은 [근거와 차단 조건](M4_LIVE_API_READINESS.md)에 따라 계수 과금·토큰 상한, 별도 동의·승인, 실제 경로 검증과 평가 계약 결정 전까지 진행하지 않는다.
+- **10-B 선행 조건**: M4 09단계 완료 + **사용자의 API 키 설정·외부 전송 동의·테스트 전용 예산 승인**.
 - **구현 범위**: 평가 하네스 실행, 실제 토크나이저·응답 시간·비용·충족률 실측, 프롬프트/스키마 결함 보정, `docs/M4_EVALUATION_REPORT.md` 작성.
 - **예상 변경 패키지**: `tests/` (평가 하네스), `packages/llm-provider` (프롬프트/스키마 보정 시), `docs/`.
 - **공개 계약 변경 여부**: 없음.

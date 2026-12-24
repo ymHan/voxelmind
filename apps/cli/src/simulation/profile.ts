@@ -17,7 +17,8 @@ import {
   type Region,
   type Result,
 } from "@voxelmind/shared";
-import { LocalTaskServiceHost } from "../service/bootstrap.js";
+import { simulationStatus } from "../llm/status.js";
+import { LocalTaskServiceHost, type ServiceModel } from "../service/bootstrap.js";
 import { resolveRuntimeDir, resolveRuntimePaths } from "../service/runtime-paths.js";
 import { readSessionTokenFile, writeSessionTokenFileAtomic } from "../service/session.js";
 import { SimulationLlmAdapter } from "./sim-llm.js";
@@ -113,6 +114,7 @@ export type CreateSimulationServiceHostInput = Readonly<{
   dataDir?: string;
   runtimeDir?: string;
   worldId?: string;
+  openModel?: () => Result<ServiceModel>;
   installSignalHandlers?: boolean;
   onStopRequested?: () => void;
 }>;
@@ -151,7 +153,6 @@ export function createSimulationServiceHost(
 
   const worldStatePath = path.join(dataDir, "simulation-world.json");
   const simWorld = new SimulationWorldAdapter({ stateFilePath: worldStatePath });
-  const simLlm = new SimulationLlmAdapter();
   const policy = createDefaultSimulationPolicy(worldId);
 
   const confirmSecretBytes = randomBytes(32);
@@ -180,7 +181,7 @@ export function createSimulationServiceHost(
     runtimeDir,
     worlds: [{ canonicalWorldId: worldId, aliases }],
     worldPort: simWorld,
-    llmPort: simLlm,
+    ...(input.openModel ? { openModel: input.openModel } : { llmPort: new SimulationLlmAdapter() }),
     policyProvider: (wId) =>
       wId === worldId
         ? ok(policy)
@@ -194,7 +195,9 @@ export function createSimulationServiceHost(
       ok({
         ...status,
         profile: "simulation",
-        llmMode: "simulation",
+        ...(input.openModel
+          ? {}
+          : { llmMode: "simulation" as const, llmProvider: simulationStatus }),
       }),
     secretValuesToRedact: [confirmSecretHex],
     ...(input.installSignalHandlers !== undefined

@@ -34,6 +34,23 @@ export function openDirectory(directory: string) {
   }
 }
 
+export function sameDirectory(directory: string, dir: number) {
+  const current = openDirectory(directory);
+  try {
+    const a = fs.fstatSync(dir, { bigint: true }),
+      b = fs.fstatSync(current, { bigint: true });
+    return (
+      a.dev === b.dev &&
+      a.ino === b.ino &&
+      process.geteuid?.() === Number(a.uid) &&
+      (a.mode & 0o7777n) === 0o700n &&
+      checkMount(current)
+    );
+  } finally {
+    fs.closeSync(current);
+  }
+}
+
 export function readPrivateFile(
   directory: string,
   name: "provider.json" | "openai.key" | "consent.json",
@@ -52,7 +69,8 @@ export function readPrivateFile(
         fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
       } catch (error) {
         if (
-          name === "openai.key" &&
+          name !== "provider.json" &&
+          sameDirectory(directory, dir) &&
           (error as NodeJS.ErrnoException).code === "ENOENT" &&
           fs.fstatSync(dir, { bigint: true }).ctimeNs === before.ctimeNs
         )
@@ -74,6 +92,7 @@ export function readPrivateFile(
         const n = fs.readSync(fd, data);
         const after = fs.lstatSync(file, { bigint: true });
         if (
+          !sameDirectory(directory, dir) ||
           n !== Number(info.size) ||
           after.dev !== info.dev ||
           after.ino !== info.ino ||

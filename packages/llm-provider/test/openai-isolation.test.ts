@@ -1,7 +1,8 @@
+import { openTestLedger } from "./ledger-fixtures.js";
 import { expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { ok } from "@voxelmind/shared";
-import { openBudgetLedger, costMicroUsd } from "@voxelmind/llm-provider";
+import { costMicroUsd } from "@voxelmind/llm-provider";
 import { fixture, envelope } from "./openai-fixtures.js";
 import { scope, value, wire, set, wood, stone, v } from "./wire-fixtures.js";
 
@@ -86,7 +87,7 @@ it("이미 취소한 호출은 발행하지 않고 무응답은 낮은 호출 �
 
 it("서비스만 원장에 정산하며 취소된 시도의 늦은 응답은 재정산하지 않는다", async () => {
   const { dir } = fixture();
-  const ledger = value(openBudgetLedger(join(dir, "ledger"), "create"));
+  const ledger = value(openTestLedger(join(dir, "ledger"), "create"));
   try {
     const run = async (id: string, cancel: boolean) => {
       const controller = new AbortController();

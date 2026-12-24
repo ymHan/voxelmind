@@ -1,5 +1,5 @@
 import { errFrom, ok, type Result } from "@voxelmind/shared";
-import { checkConsent } from "./consent.js";
+import { consentVersion } from "./consent.js";
 import { parseRecord, readPrivateFile } from "./private-file.js";
 import { checkLifecycle, registeredModel } from "./registry.js";
 import { loadCredentials, type ServiceEnvironment } from "./secrets.js";
@@ -10,7 +10,11 @@ const endpoints = Object.freeze({
   generate: "https://api.openai.com/v1/responses",
   count: "https://api.openai.com/v1/responses/input_tokens",
 });
-type Destination = Readonly<{ endpoint: string; warnings: readonly string[] }>;
+type Destination = Readonly<{
+  endpoint: string;
+  consentVersion: string;
+  warnings: readonly string[];
+}>;
 export type ProviderConfig = Readonly<{
   provider: typeof registeredModel.provider;
   model: typeof registeredModel.model;
@@ -18,10 +22,7 @@ export type ProviderConfig = Readonly<{
   authorize: (request: unknown) => Result<Destination>;
 }>;
 
-export function loadProviderConfig(
-  directory: string,
-  env: ServiceEnvironment = process.env as ServiceEnvironment,
-): Result<ProviderConfig> {
+export function checkSelection(directory: string) {
   const file = readPrivateFile(directory, "provider.json");
   if (!file.ok) return file;
   const config = parseRecord(file.value, ["provider", "model"]);
@@ -29,7 +30,15 @@ export function loadProviderConfig(
   const { provider, model } = registeredModel;
   if (config.provider !== provider || config.model !== model)
     return errFrom("UNSUPPORTED", "등록되지 않은 공급자 또는 모델입니다.");
-  const lifecycle = checkLifecycle(registeredModel);
+  return checkLifecycle(registeredModel);
+}
+
+export function loadProviderConfig(
+  directory: string,
+  env: ServiceEnvironment = process.env as ServiceEnvironment,
+): Result<ProviderConfig> {
+  const { provider, model } = registeredModel;
+  const lifecycle = checkSelection(directory);
   if (!lifecycle.ok) return lifecycle;
   const credentials = loadCredentials(directory, env);
   if (!credentials.ok) return credentials;
@@ -48,11 +57,15 @@ export function loadProviderConfig(
       return errFrom("FORBIDDEN", "허용되지 않은 요청입니다.");
     const safe = checkGoal(goal, redactor);
     if (!safe.ok) return safe;
-    const current = checkLifecycle(registeredModel);
+    const current = checkSelection(directory);
     if (!current.ok) return current;
-    const consent = checkConsent(directory);
+    const consent = consentVersion(directory);
     if (!consent.ok) return consent;
-    return ok({ endpoint: endpoints[operation], warnings: current.value });
+    return ok({
+      endpoint: endpoints[operation],
+      consentVersion: consent.value,
+      warnings: current.value,
+    });
   }
   return ok(Object.freeze({ provider, model, redactor, authorize }));
 }

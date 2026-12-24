@@ -2,7 +2,12 @@ import { isNonNegativeSafeInteger as natural, type TokenUsage } from "@voxelmind
 import type { ResponseUsage } from "openai/resources/responses/responses";
 import type { CacheUsage } from "../../cost.js";
 
-export type Accounting = { usage?: TokenUsage; cache?: CacheUsage; usageUncertain: boolean };
+export type Accounting = {
+  usage?: TokenUsage;
+  cache?: CacheUsage;
+  reasoningTokens?: number;
+  usageUncertain: boolean;
+};
 export function accounting(raw: ResponseUsage | null | undefined): Accounting {
   if (!raw) return { usageUncertain: true };
   const {
@@ -25,8 +30,8 @@ export function accounting(raw: ResponseUsage | null | undefined): Accounting {
   const read = details?.cached_tokens,
     writes = details?.cache_write_tokens;
   const ttl = details?.cache_write_tokens_details;
-  const write30m = ttl ? ttl.ttl_30m_tokens : 0,
-    write12h = ttl ? ttl.ttl_12h_tokens : 0;
+  const write30m = ttl === undefined ? 0 : ttl?.ttl_30m_tokens,
+    write12h = ttl === undefined ? 0 : ttl?.ttl_12h_tokens;
   if (
     !natural(read) ||
     !natural(writes) ||
@@ -36,5 +41,10 @@ export function accounting(raw: ResponseUsage | null | undefined): Accounting {
     write30m + write12h !== writes
   )
     return { usage, usageUncertain: true };
-  return { usage, cache: { read, write30m, write12h }, usageUncertain: false };
+  return {
+    usage,
+    cache: { read, write30m, write12h },
+    reasoningTokens: reasoning,
+    usageUncertain: false,
+  };
 }

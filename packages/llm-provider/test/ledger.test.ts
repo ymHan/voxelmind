@@ -1,3 +1,4 @@
+import { ledgerClock, ledgerEpoch } from "./ledger-fixtures.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import { join } from "node:path";
@@ -27,9 +28,10 @@ function value<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.error.code);
   return result.value;
 }
+let time: ReturnType<typeof ledgerClock> | undefined;
 function resume() {
   ledger.close();
-  ledger = value(openBudgetLedger(dir, "resume"));
+  ledger = value(openBudgetLedger(dir, "resume", time));
 }
 function attempt(id: string) {
   return { ...request, requestId: id };
@@ -38,7 +40,8 @@ beforeEach(() => {
   root = fs.mkdtempSync(join(tmpdir(), "vm04-"));
   dir = join(root, "ledger");
   file = join(dir, "budget-ledger.json");
-  ledger = value(openBudgetLedger(dir, "create"));
+  time = ledgerClock();
+  ledger = value(openBudgetLedger(dir, "create", time));
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -226,12 +229,17 @@ it("실제 자식 프로세스 강제 종료 직후 예약 및 발행 상태를 
       "-e",
       `
  import {openBudgetLedger} from "@voxelmind/llm-provider";
- const ledger=openBudgetLedger(${JSON.stringify(dir)},"resume").value;
+ const opened=openBudgetLedger(${JSON.stringify(dir)},"resume",{clock:()=>${ledgerEpoch}});
+ if(!opened.ok)process.exit(1);
+ const ledger=opened.value;
  if(!ledger.reserve(${JSON.stringify({ ...attempt(stage), taskId: stage })}).ok)process.exit(2);
  if("${stage}"==="issued"&&!ledger.issue("${stage}").ok)process.exit(3);
  process.kill(process.pid,"SIGKILL");`,
     ]);
-    expect(child.signal).toBe("SIGKILL");
+    expect(
+      child.signal,
+      "자식 종료 코드 " + child.status + " (1 원장 열기, 2 예약 또는 발행, 3 발행)",
+    ).toBe("SIGKILL");
     resume();
     expect(value(ledger.snapshot()).entries.at(-1)).toMatchObject({
       state: "uncertain",
@@ -244,6 +252,9 @@ it("실제 자식 프로세스 강제 종료 직후 예약 및 발행 상태를 
 });
 
 it("UTC 일·월 경계 정산은 예약일에 반영하며 시계 역행과 이전 기간 발행을 차단한다", () => {
+  // 기본 시계로 연 뒤 설치한 Date.now spy도 반영해야 한다.
+  time = undefined;
+  resume();
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2030-01-30T23:59:59Z"));
   value(ledger.reserve(request));
   value(ledger.issue("one"));
@@ -314,7 +325,9 @@ it("정산 교체 직전과 직후 강제 종료에서 각각 보수 정산과 �
       `
  import fs from "node:fs";
  import {openBudgetLedger} from "@voxelmind/llm-provider";
- const ledger=openBudgetLedger(${JSON.stringify(dir)},"resume").value;
+ const opened=openBudgetLedger(${JSON.stringify(dir)},"resume",{clock:()=>${ledgerEpoch}});
+ if(!opened.ok)process.exit(1);
+ const ledger=opened.value;
  if(!ledger.reserve(${JSON.stringify(r)}).ok||!ledger.issue("${phase}").ok)process.exit(2);
  const rename=fs.renameSync;
  fs.renameSync=(src,dst)=>{
@@ -323,7 +336,10 @@ it("정산 교체 직전과 직후 강제 종료에서 각각 보수 정산과 �
  };
  ledger.settle("${phase}",${JSON.stringify(usage)});`,
     ]);
-    expect(child.signal).toBe("SIGKILL");
+    expect(
+      child.signal,
+      "자식 종료 코드 " + child.status + " (1 원장 열기, 2 예약 또는 발행, 3 발행)",
+    ).toBe("SIGKILL");
     resume();
     expect(value(ledger.snapshot()).entries.at(-1)?.charged).toBe(phase === "before" ? 630 : 100);
   }
@@ -352,4 +368,104 @@ it("공급자 상한 미확인 상태에서 실호출 유형은 유효한 예산
   expect(result.ok).toBe(false);
   expect(respond).not.toHaveBeenCalled();
   expect(value(ledger.snapshot()).entries).toHaveLength(0);
+});
+
+it("주입 UTC 시계는 시스템 시각과 격리되고 역행·재시작에도 예약일과 누적액을 유지한다", () => {
+  if (!time) throw new Error();
+  const end = Date.parse("2026-12-31T23:59:59.999Z");
+  time.set(end);
+  value(ledger.reserve(request));
+  value(ledger.issue("one"));
+  value(ledger.reserve({ ...attempt("old"), taskId: "old" }));
+  time.set(end + 1);
+  expect(ledger.issue("old").ok).toBe(false);
+  value(ledger.release("old"));
+  value(ledger.settle("one", usage));
+  expect(value(ledger.spending("task"))).toEqual({ task: 100, day: 0, month: 0, evaluation: 100 });
+  time.set(end);
+  resume();
+  expect(value(ledger.snapshot()).highWater).toBe(end + 1);
+  expect(ledger.summary().ok).toBe(false);
+  expect(ledger.reserve(attempt("rollback"))).toMatchObject({ error: { code: "LIMIT_EXCEEDED" } });
+  time.set(end + 1);
+  expect(value(ledger.summary())).toMatchObject({
+    evaluationRemainingMicroUsd: 999900,
+    dayRemainingMicroUsd: 500000,
+    monthRemainingMicroUsd: 5000000,
+  });
+  value(ledger.reserve(attempt("current")));
+  time.set(end);
+  expect(ledger.issue("current").ok).toBe(false);
+  expect(value(ledger.snapshot()).highWater).toBe(end + 1);
+});
+it("명시적 시계가 유효하지 않을 때 생성·복원·거래를 차단하고 저장값을 보존한다", () => {
+  if (!time) throw new Error();
+  const original = fs.readFileSync(file);
+  ledger.close();
+  for (const clock of [
+    ...[
+      NaN,
+      Infinity,
+      -Infinity,
+      -1,
+      0.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      8640000000000001,
+      Date.UTC(10000, 0, 1),
+    ].map((n) => () => n),
+    () => {
+      throw new Error("private-clock");
+    },
+  ]) {
+    const options = { clock };
+    expect(openBudgetLedger(join(root, "invalid"), "create", options).ok).toBe(false);
+    const result = openBudgetLedger(dir, "resume", options);
+    expect(result).toMatchObject({ ok: false, error: { code: "JOURNAL_ERROR" } });
+    expect(JSON.stringify(result)).not.toContain("private-clock");
+  }
+  resume();
+  time.set(NaN);
+  expect(ledger.summary().ok).toBe(false);
+  expect(ledger.reserve(request).ok).toBe(false);
+  expect(fs.readFileSync(file)).toEqual(original);
+  time.set(ledgerEpoch);
+  resume();
+  value(ledger.reserve(request));
+});
+it("예약 후 주입 시계 예외가 발생하면 발행을 막고 재시작 시 불명으로 보수 정산한다", () => {
+  ledger.close();
+  let broken = false;
+  const clock = () => {
+    if (broken) throw new Error("clock");
+    return ledgerEpoch;
+  };
+  ledger = value(openBudgetLedger(dir, "resume", { clock }));
+  value(ledger.reserve(request));
+  broken = true;
+  expect(ledger.issue("one").ok).toBe(false);
+  resume();
+  expect(value(ledger.summary())).toMatchObject({
+    issuedCalls: 0,
+    uncertainCount: 1,
+    uncertainMicroUsd: 630,
+  });
+  expect(ledger.reserve(attempt("again")).ok).toBe(false);
+});
+
+it("자식의 원장 시각이 역행하면 강제 종료 지점 전에 예약이 차단된다", () => {
+  ledger.close();
+  const child = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `
+ import {openBudgetLedger} from "@voxelmind/llm-provider";
+ const result=openBudgetLedger(${JSON.stringify(dir)},"resume",{clock:()=>${ledgerEpoch - 1}});
+ if(!result.ok) process.exit(1);
+ const reservation=result.value.reserve(${JSON.stringify(request)});
+ if(!reservation.ok&&reservation.error.code==="LIMIT_EXCEEDED")process.exit(2);
+ process.exit(3);`,
+  ]);
+  expect(child.status).toBe(2);
+  resume();
+  expect(value(ledger.snapshot())).toMatchObject({ highWater: ledgerEpoch, entries: [] });
 });

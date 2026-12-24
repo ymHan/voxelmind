@@ -1,4 +1,5 @@
 import {
+  containsProviderKey,
   IPC_MAX_MESSAGE_BYTES,
   IPC_PROTOCOL_VERSION,
   errFrom,
@@ -16,6 +17,8 @@ export function encodeNdjsonMessage(
   maxBytes: number = IPC_MAX_MESSAGE_BYTES,
 ): Result<Buffer> {
   const json = JSON.stringify(message);
+  if (containsProviderKey(json))
+    return errFrom("FORBIDDEN", "IPC로 공급자 키를 전달할 수 없습니다.");
   const byteLen = Buffer.byteLength(json, "utf8") + 1;
   if (byteLen > maxBytes) {
     return errFrom(
@@ -47,7 +50,7 @@ export function sanitizeIpcError(error: DomainError, activeSecret?: string): Dom
   msg = msg.replace(/\b[0-9a-f]{48,}\b/gi, "[REDACTED]");
   msg = msg.replace(/\bappr_[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_APPROVAL_ID]");
   msg = msg.replace(/\bvmsig_[A-Za-z0-9_-]{6,}\b/g, "[REDACTED]");
-  msg = msg.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+  msg = msg.replace(/\bsk-[A-Za-z0-9_-]{8,}/gi, "[REDACTED]");
   msg = msg.replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, "[REDACTED]");
   msg = msg.replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]");
   msg = msg.replace(

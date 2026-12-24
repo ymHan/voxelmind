@@ -1,3 +1,4 @@
+export type { BudgetSummary, LlmProviderStatus } from "./llm-status.js";
 export {
   ERROR_CODES,
   createDomainError,
@@ -140,6 +141,8 @@ export {
   validateModelWorldState,
   validateTokenUsage,
   type LlmCallErrorResult,
+  type LlmAttemptFactory,
+  type ModelCallAudit,
   type LlmGenerateDesignInput,
   type LlmGenerateDesignOutput,
   type LlmGenerateDesignResult,
@@ -404,5 +407,5 @@ export {
   type ServiceLifecycleState,
   type WorldRuntimeState,
 } from "./ipc.js";
-export { createCredentialRedactor } from "./redaction.js";
+export { containsProviderKey, createCredentialRedactor } from "./redaction.js";
 export * from "./model-budget.js";

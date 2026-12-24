@@ -21,6 +21,7 @@ import {
   type IssueApprovalInput,
   type IssuedApprovalResult,
   type LlmPort,
+  type LlmAttemptFactory,
   type Policy,
   type Result,
   type ServiceLifecycleState,
@@ -752,7 +753,7 @@ export class AgentCoreService implements TaskService {
     );
   }
 
-  private resolveLlmPort(): Result<LlmPort> {
+  private resolveLlmPort(): Result<LlmPort | LlmAttemptFactory> {
     if (this.config.llmPort !== undefined) {
       return ok(this.config.llmPort);
     }

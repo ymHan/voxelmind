@@ -1,13 +1,17 @@
 import type { DomainError } from "./errors.js";
 
 const REDACTED = "[REDACTED]";
+const providerKey = /\bsk-[a-zA-Z0-9_-]{8,}/i;
+export function containsProviderKey(text: string): boolean {
+  return providerKey.test(text.normalize("NFKC"));
+}
 
 const BUILTIN_SECRET_RULES: readonly Readonly<{
   pattern: RegExp;
   replacement: string;
 }>[] = [
   // OpenAI / Anthropic / Stripe-like secret keys
-  { pattern: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, replacement: REDACTED },
+  { pattern: new RegExp(providerKey.source, "gi"), replacement: REDACTED },
   // Google API keys
   { pattern: /\bAIza[0-9A-Za-z_-]{16,}\b/g, replacement: REDACTED },
   // GitHub / Slack tokens

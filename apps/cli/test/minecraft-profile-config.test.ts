@@ -1,3 +1,4 @@
+import { fixture as modelFixture } from "./llm-fixtures.js";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -236,6 +237,30 @@ describe("M3 08 Minecraft CLI Config Security, Profile Flags & Secret Redaction"
     const halfRes = loadMinecraftCliConfig(halfCfg);
     expect(halfRes.ok).toBe(false);
     if (!halfRes.ok) expect(halfRes.error.code).toBe("INVALID_INPUT");
+  });
+
+  it("Minecraft와 OpenAI는 두 설정과 동의를 검사한 다음 브리지 접속 전에 차단한다", async () => {
+    const h = modelFixture();
+    const { configPath, socketPath } = createValidConfigFixture(h.root);
+    const args = [
+      "service",
+      "start",
+      "--profile",
+      "minecraft",
+      "--config",
+      configPath,
+      "--llm-profile",
+      "openai",
+    ];
+    expect((await h.run(args)).body.error.code).toBe("FORBIDDEN");
+    expect((await h.grant()).code).toBe(0);
+    const result = await h.run(args);
+    expect(result.body.error.code).toBe("FORBIDDEN");
+    expect(result.body.error.message).toContain("실증 전");
+    fs.chmodSync(configPath, 0o644);
+    expect((await h.run(args)).body.error.message).not.toContain("실증 전");
+    expect(fs.existsSync(socketPath)).toBe(false);
+    expect(fs.existsSync(h.ledger)).toBe(false);
   });
 
   it("enforces CLI profile/config flags, rejects bridge secret CLI flags, redacts mc*-v2 tokens, and verifies 0 test-support runtime deps across all 11 production packages", async () => {

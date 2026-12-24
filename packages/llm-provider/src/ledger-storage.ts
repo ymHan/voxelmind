@@ -42,10 +42,15 @@ function acquire(directory: string, create: boolean) {
   }
 }
 
-export function openStorage(directory: string, create: boolean) {
+export function openStorage(
+  directory: string,
+  create: boolean,
+  fileName: "budget-ledger.json" | "offline-evaluation.json" = "budget-ledger.json",
+) {
   const dir = acquire(directory, create);
   const base = `/proc/self/fd/${dir}`;
-  const file = base + "/budget-ledger.json";
+  const file = base + "/" + fileName;
+  let identity: bigint | undefined;
   let closed = false;
   function close() {
     if (!closed) {
@@ -85,6 +90,9 @@ export function openStorage(directory: string, create: boolean) {
     const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     try {
       verify(fd, false);
+      const inode = fs.fstatSync(fd, { bigint: true }).ino;
+      if (identity !== undefined && identity !== inode) throw new Error();
+      identity = inode;
       const data = fs.readFileSync(fd);
       if (data.length > maximum) throw new Error();
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
@@ -96,6 +104,7 @@ export function openStorage(directory: string, create: boolean) {
     check();
     if (Buffer.byteLength(raw) > maximum) throw new Error();
     const temp = base + "/.budget-" + randomUUID();
+    let nextInode: bigint;
     const fd = fs.openSync(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
     try {
       verify(fd, false);
@@ -104,6 +113,7 @@ export function openStorage(directory: string, create: boolean) {
       const st = fs.fstatSync(fd, { bigint: true }),
         current = fs.lstatSync(temp, { bigint: true });
       if (st.ino !== current.ino || st.dev !== current.dev) throw new Error();
+      nextInode = st.ino;
     } finally {
       fs.closeSync(fd);
     }
@@ -113,7 +123,9 @@ export function openStorage(directory: string, create: boolean) {
         : read() !== previous
     )
       throw new Error();
+    if (fs.lstatSync(temp, { bigint: true }).ino !== nextInode) throw new Error();
     fs.renameSync(temp, file);
+    identity = nextInode;
     fs.fsyncSync(dir);
     if (read() !== raw) throw new Error();
   }

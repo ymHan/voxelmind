@@ -180,8 +180,12 @@ export class TaskModelBudgetTracker {
    * Records a dispatched model call attempt.
    * Passing `usage: undefined` marks usage as uncertain and blocks all subsequent model calls.
    */
-  recordDispatchedCall(rawUsage: unknown | undefined): Result<ModelBudgetSnapshot> {
+  recordDispatchedCall(
+    rawUsage: unknown | undefined,
+    usageUncertain = false,
+  ): Result<ModelBudgetSnapshot> {
     this.callsUsed += 1;
+    if (usageUncertain) this.usageUncertain = true;
 
     if (rawUsage === undefined) {
       this.usageUncertain = true;

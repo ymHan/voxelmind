@@ -1,3 +1,4 @@
+import { isLlmProviderStatus, type LlmProviderStatus } from "./llm-status.js";
 import {
   validateIssueApprovalInput,
   validateIssuedApprovalResult,
@@ -169,6 +170,7 @@ export type IpcServiceStatusResult = Readonly<{
   worlds: readonly IpcWorldSummary[];
   profile?: IpcExecutionProfile;
   llmMode?: IpcLlmMode;
+  llmProvider?: LlmProviderStatus;
   minecraftBridge?: IpcMinecraftBridgeStatus;
 }>;
 
@@ -375,6 +377,11 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
     if (!isNonEmptyString(pRes.value["token"])) {
       return errFrom("INVALID_INPUT", "payload.token must be a non-empty string");
     }
+  } else if (method === "service.status") {
+    const p = validateObjectKeys(payload, "payload", [], ["includeLlm"]);
+    if (!p.ok) return p;
+    if (hasOwn(p.value, "includeLlm") && p.value.includeLlm !== true)
+      return errFrom("INVALID_INPUT", "includeLlm must be true");
   } else if (method === "world.status") {
     const pRes = validateObjectKeys(payload, "payload", ["worldId"]);
     if (!pRes.ok) {
@@ -522,7 +529,7 @@ export function validateIpcRequestEnvelope(value: unknown): Result<IpcRequestEnv
       );
     }
   } else {
-    // service.ping, service.status, session.close take an empty payload object
+    // service.ping, session.close take an empty payload object
     const pRes = validateObjectKeys(payload, "payload", []);
     if (!pRes.ok) {
       return pRes;
@@ -753,7 +760,7 @@ export function validateIpcServiceStatusResult(value: unknown): Result<IpcServic
     value,
     "serviceStatus",
     ["state", "principalId", "protocolVersion", "startedAt", "worlds"],
-    ["profile", "llmMode", "minecraftBridge"],
+    ["profile", "llmMode", "minecraftBridge", "llmProvider"],
   );
   if (!objRes.ok) {
     return objRes;
@@ -796,6 +803,12 @@ export function validateIpcServiceStatusResult(value: unknown): Result<IpcServic
     }
     llmMode = r["llmMode"] as IpcLlmMode;
   }
+  const provider = r.llmProvider;
+  if (
+    provider !== undefined &&
+    (!isLlmProviderStatus(provider) || (llmMode && llmMode !== provider.llmProfile))
+  )
+    return errFrom("INVALID_INPUT", "serviceStatus.llmProvider is invalid");
   let minecraftBridge: IpcMinecraftBridgeStatus | undefined;
   if (r["minecraftBridge"] !== undefined) {
     const bridgeRes = validateIpcMinecraftBridgeStatus(r["minecraftBridge"]);
@@ -811,6 +824,7 @@ export function validateIpcServiceStatusResult(value: unknown): Result<IpcServic
     startedAt: r["startedAt"],
     worlds,
     ...(profile !== undefined ? { profile } : {}),
+    ...(provider !== undefined ? { llmProvider: provider } : {}),
     ...(llmMode !== undefined ? { llmMode } : {}),
     ...(minecraftBridge !== undefined ? { minecraftBridge } : {}),
   });

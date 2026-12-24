@@ -226,6 +226,12 @@ ModelWorldState는 영역의 기본 블록과 다른 셀만 예외 목록으로 
 출력 예약량을 호출 전에 합산한다. 남은 예산 안에 들어오지 않으면 호출하지 않는다.
 8,000토큰 적합성은 실제 공급자 선정 후 검증한다. 호출 실패·재시도도 같은 예산을 소비한다.
 
+M4 08에서는 신뢰된 서비스가 `AgentCoreServiceConfig.llmPort`에 기존 포트 또는 호출별 `LlmAttemptFactory`를 제공할 수 있다. 팩터리는 `taskId`, `policy`, `verifyDispatch`를 받아 한 시도용 포트와 감사 조회 함수를 반환한다. 작업 식별자와 권한 검사 함수는 모델 요청에 포함하지 않는다. [공통 타입](../packages/shared/src/llm-port.ts)
+
+상세 실패 결과의 선택 필드 `callDispatched=false`는 `usageUncertain=false`와 입력·출력 0이 함께 확인된 미발행에만 적용한다. 기존 포트에서 발행 여부를 생략하면 포트 호출을 1회로 집계한다. 사용량 누락 또는 `usageUncertain=true`이면 재시도를 차단한다. 확정된 토큰 합계와 비용 불명은 동시에 기록할 수 있다. `MODEL_CALL_RECORDED`의 선택 필드는 발행 여부, 재시도 여부, 모델·비용, 입력·출력과 잔여 예산을 제공한다. [감사 타입](../packages/agent-core/src/observability.ts)
+
+M4 09의 인증된 `service.status`는 빈 요청에 기존 응답을 반환한다. 선택 요청 `{"includeLlm":true}`의 응답에는 [llmProvider](../packages/shared/src/llm-status.ts)가 추가될 수 있다. 구형 서버가 해당 필드를 거절하면 빈 요청으로 조회한다. 프로필, 주체, 한도, 승인, 원장 항목은 요청할 수 없다. 금액은 정수 μUSD이고 OpenAI 상태에서 `budget: null`은 조회 불가다. `llmMode`는 기존 로컬 모델에서만 제공한다. [상태와 검증](M4_CLI_INTEGRATION.md)
+
 WorldPort.apply는 before 일치를 확인하고 조건이 다르면 WORLD_CONFLICT를 반환한다.
 신뢰된 서비스가 제공하는 dispatch는 전송 콜백을 최대 한 번 실행한다.
 어댑터는 연결·직렬화 등 비동기 준비를 마친 뒤, 취소할 수 없는 송신 큐나 전송 계층에

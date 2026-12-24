@@ -1,5 +1,11 @@
-export { loadProviderConfig, type ProviderConfig } from "./config.js";
-export { transmissionScope, transmissionScopeHash } from "./consent.js";
+export { beginConsent, revokeConsent } from "./consent-store.js";
+export { checkSelection, loadProviderConfig, type ProviderConfig } from "./config.js";
+export {
+  inspectConsent,
+  checkConsent,
+  transmissionScope,
+  transmissionScopeHash,
+} from "./consent.js";
 export {
   registeredModel,
   validateResponseModel,
@@ -24,6 +30,8 @@ export type { Rates } from "./registry.js";
 export { runOfflineCall } from "./offline-call.js";
 export * from "./wire-schema/index.js";
 export { createOfflineOpenAIAdapter, type OpenAISimulation } from "./providers/openai/adapter.js";
+export { createOfflineOpenAIProvider } from "./providers/openai/provider.js";
 export type { OpenAIDetailedResult } from "./providers/openai/response.js";
-export { openAIRequest } from "./providers/openai/request.js";
+export { openAIRequest, openAIRequestPair } from "./providers/openai/request.js";
 export { openAISchema } from "./providers/openai/schema.js";
+export { inspectLiveReadiness } from "./providers/openai/safety.js";

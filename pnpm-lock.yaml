@@ -220,6 +220,9 @@ importers:
       '@voxelmind/journal-store':
         specifier: workspace:*
         version: link:../../packages/journal-store
+      '@voxelmind/llm-provider':
+        specifier: workspace:*
+        version: link:../../packages/llm-provider
       '@voxelmind/minecraft-adapter':
         specifier: workspace:*
         version: link:../../packages/minecraft-adapter
@@ -304,18 +307,27 @@ importers:
         specifier: 7.80.0
         version: 7.80.0
     devDependencies:
+      '@voxelmind/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
       '@voxelmind/build-engine':
         specifier: workspace:*
         version: link:../build-engine
       '@voxelmind/design-engine':
         specifier: workspace:*
         version: link:../design-engine
+      '@voxelmind/journal-store':
+        specifier: workspace:*
+        version: link:../journal-store
       '@voxelmind/test-support':
         specifier: workspace:*
         version: link:../test-support
       '@voxelmind/voxel-engine':
         specifier: workspace:*
         version: link:../voxel-engine
+      '@voxelmind/world-lock':
+        specifier: workspace:*
+        version: link:../world-lock
       ajv:
         specifier: 6.15.0
         version: 6.15.0

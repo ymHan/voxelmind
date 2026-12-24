@@ -1,3 +1,4 @@
+import { formatModel } from "../llm/status.js";
 import { type VerifiedPlanPreview } from "@voxelmind/agent-core";
 import {
   AIR_BLOCK_ID,
@@ -115,6 +116,7 @@ export function formatServiceStatus(status: IpcServiceStatusResult): string {
     `프로토콜 버전: v${status.protocolVersion}`,
     `시작 시각: ${status.startedAt}`,
   ];
+  if (status.llmProvider) lines.push(formatModel(status.llmProvider));
   if (status.minecraftBridge !== undefined) {
     const b = status.minecraftBridge;
     lines.push("--- Minecraft 브리지 상태 ---");

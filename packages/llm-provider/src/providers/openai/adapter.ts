@@ -12,10 +12,11 @@ import {
 import type { ResponseUsage } from "openai/resources/responses/responses";
 import type { ProviderConfig } from "../../config.js";
 import { MAX_CALL_MS, offlineProfile } from "../../tokenizer.js";
-import { registeredModel } from "../../registry.js";
+import { registeredModel, validateResponseModel } from "../../registry.js";
 import { prepare } from "./request.js";
 import { offlineClient } from "./client.js";
-import { decode, failure, type OpenAIDetailedResult } from "./response.js";
+import { decode, exceedsReservation, type OpenAIDetailedResult } from "./response.js";
+import { cancelled, failure, mapOpenAIError, timedOut } from "./errors.js";
 import { accounting, type Accounting } from "./usage.js";
 
 export type OpenAISimulation = Readonly<{
@@ -27,14 +28,25 @@ export type OpenAISimulation = Readonly<{
   respond: (serialized: string, signal: AbortSignal) => Promise<{ json: unknown; status?: number }>;
 }>;
 
-const notSent = (error: ErrResult) => ({
+export const notSent = (error: ErrResult) => ({
   ...error,
+  callDispatched: false,
   usage: { inputTokens: 0, outputTokens: 0 },
   cache: { read: 0, write30m: 0, write12h: 0 },
   usageUncertain: false,
 });
 
+type DispatchGuard = {
+  verify: () => Promise<Result<void>>;
+  commit: () => Result<true>;
+  recheck?: (data: string) => Result<void>;
+};
+
 export function createOfflineOpenAIAdapter(options: OpenAISimulation) {
+  return createAdapter(options);
+}
+
+export function createAdapter(options: OpenAISimulation, guard?: DispatchGuard) {
   const { config, maxOutputTokens, issue, respond } = options;
   const policy = structuredClone(options.policy);
   function estimateReservation(input: LlmReservationInput) {
@@ -52,67 +64,121 @@ export function createOfflineOpenAIAdapter(options: OpenAISimulation) {
     const { serialized, body, reservation } = prepared.value;
     const { signal, goal, worldState } = request;
     const timeout = Math.min(policy.maxCallMs, MAX_CALL_MS);
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    if (signal.aborted) return notSent(cancelled());
+    if (config.provider !== registeredModel.provider || config.model !== registeredModel.model)
+      return notSent(errFrom("UNSUPPORTED", "등록된 모델이 필요합니다."));
+    const controller = new AbortController();
+    const deadline = controller.signal;
+    const interrupted = Promise.withResolvers<undefined>();
+    function stop(reason: ErrResult) {
+      controller.abort(reason);
+      interrupted.resolve(undefined);
+    }
+    const onCancel = () => stop(cancelled());
+    signal.addEventListener("abort", onCancel, { once: true });
+    const timer = setTimeout(() => stop(timedOut()), timeout);
     let dispatched = false;
     let blocked: ErrResult | undefined;
     let observed: Accounting = { usageUncertain: true };
-    function stopped() {
-      const reason = signal.aborted
-        ? errFrom("CANCELLED", "설계 요청이 취소되었습니다.")
-        : errFrom("TIMEOUT", "설계 요청 시간이 초과되었습니다.");
-      return dispatched ? { ...reason, ...observed } : notSent(reason);
+    let routingError: ErrResult | undefined;
+    function failed(reason: ErrResult) {
+      if (!dispatched) return notSent(reason);
+      // 합계만 아는 경우 일반 LlmPort 호출자도 재시도 후보로 오인하지 않게 한다.
+      if (reason.error.retryable && observed.usageUncertain && observed.usage)
+        return { ...errFrom(reason.error.code, reason.error.message), ...observed };
+      return { ...reason, ...observed };
     }
-    if (deadline.aborted) return stopped();
-    if (config.provider !== registeredModel.provider || config.model !== registeredModel.model)
-      return notSent(errFrom("UNSUPPORTED", "등록된 모델이 필요합니다."));
-    let stop = () => {};
     try {
       const client = offlineClient(timeout, async (data, sdkSignal) => {
         if (data !== serialized || dispatched || deadline.aborted || sdkSignal.aborted)
           throw new Error();
+        if (guard) {
+          const verified = await guard.verify();
+          if (!verified.ok) {
+            blocked = verified;
+            throw new Error();
+          }
+        }
         // SDK 직렬화 대기 중 철회된 동의도 모의 전송 전에 차단한다.
         const current = config.authorize({ operation: "generate", goal });
         if (!current.ok) {
           blocked = current;
           throw new Error();
         }
-        dispatched = true;
-        const reply = await respond(data, sdkSignal);
         if (deadline.aborted || sdkSignal.aborted) throw new Error();
+        if (guard) {
+          const recheck = guard.recheck?.(data);
+          if (recheck && !recheck.ok) {
+            blocked = recheck;
+            throw new Error();
+          }
+          const issued = guard.commit();
+          if (!issued.ok) {
+            blocked = issued;
+            throw new Error();
+          }
+        }
+        dispatched = true;
+        // 발행 표시를 동기화하는 동안 다른 프로세스가 철회할 수 있다.
+        // 이 경우에도 발행 표시가 남은 원장 항목은 서비스가 보수 정산한다.
+        if (guard) {
+          const final = config.authorize({ operation: "generate", goal });
+          if (!final.ok) {
+            blocked = final;
+            throw new Error();
+          }
+        }
+        const verified = guard?.recheck?.(data);
+        if (verified && !verified.ok) {
+          blocked = verified;
+          throw new Error();
+        }
+        if (deadline.aborted || sdkSignal.aborted) throw new Error();
+        // 전송 함수가 신호를 무시해도 SDK가 fetch 타이머를 해제할 수 있게 한다.
+        const reply = await Promise.race([respond(data, sdkSignal), interrupted.promise]);
+        if (!reply || deadline.aborted || sdkSignal.aborted) throw new Error();
         // HTTP 오류나 SDK의 메시지 조합 실패 시에도 이미 관측한 사용량은 보존한다.
         const envelope = reply.json as { usage?: ResponseUsage; model?: string } | null;
         observed = accounting(envelope?.usage);
-        if (envelope?.model !== undefined && envelope.model !== registeredModel.model)
-          observed = { ...(observed.usage ? { usage: observed.usage } : {}), usageUncertain: true };
+        if (envelope?.model !== undefined) {
+          const model = validateResponseModel(envelope.model);
+          if (!model.ok) {
+            routingError = model;
+            observed = {
+              ...(observed.usage ? { usage: observed.usage } : {}),
+              usageUncertain: true,
+            };
+          }
+        }
         return Response.json(reply.json, { status: reply.status ?? 200 });
       });
       const consent = config.authorize({ operation: "generate", goal });
       if (!consent.ok) return notSent(consent);
+      if (deadline.aborted) return failed(deadline.reason);
       const allowed = issue(serialized, maxOutputTokens);
       if (!allowed.ok)
         return notSent(errFrom(allowed.error.code, "발행 조건을 만족하지 않습니다."));
-      if (deadline.aborted) return stopped();
-      const cancelled = new Promise<undefined>((resolve) => {
-        stop = () => resolve(undefined);
-        deadline.addEventListener("abort", stop, { once: true });
-      });
+      if (deadline.aborted) return failed(deadline.reason);
       const result = await Promise.race([
-        cancelled,
+        interrupted.promise,
         client.responses.create(body, {
           signal: deadline,
           timeout,
           maxRetries: offlineProfile.maxRetries,
         }),
       ]);
-      if (deadline.aborted) return stopped();
-      if (!result) return { ...failure(), ...observed };
+      if (deadline.aborted) return failed(deadline.reason);
+      if (!result) return failed(failure());
       return decode(result, worldState, policy, reservation);
-    } catch {
-      if (deadline.aborted) return stopped();
-      if (blocked) return notSent(blocked);
-      return { ...failure(), ...observed };
+    } catch (error) {
+      if (deadline.aborted) return failed(deadline.reason);
+      if (blocked) return failed(blocked);
+      const mapped = mapOpenAIError(error);
+      if (mapped.error.code === "FORBIDDEN") return failed(mapped);
+      return failed(routingError ?? exceedsReservation(observed.usage, reservation) ?? mapped);
     } finally {
-      deadline.removeEventListener("abort", stop);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onCancel);
     }
   }
   return {

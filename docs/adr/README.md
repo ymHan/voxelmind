@@ -22,6 +22,10 @@ ADR은 선택의 근거와 대안, 비용, 재검토 조건을 기록한다.
 | [0015](0015-external-data-consent-and-api-key-management.md)           | 외부 데이터 전송 동의 및 API 키 관리 (`Q-02`)                               | 채택 | 2026-12-23 |
 | [0016](0016-model-selection-version-pinning-and-provider-switching.md) | 모델 선택·버전 고정·지원 종료·자동 라우팅 대응 및 공급자 교체 정책 (`Q-02`) | 채택 | 2026-12-23 |
 
+## M4 평가 승인 제안
+
+[0022 평가 실행 권한의 서비스 소유](0022-evaluation-approval-authority.md) · 제안 (Proposed) · 2026-12-24
+
 ## M4 05-B 멀티플레이 제안
 
 기존 결정을 유지한다. 아래 초안은 채택 전이며 제품 동작을 변경하지 않는다.

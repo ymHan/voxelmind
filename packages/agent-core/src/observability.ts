@@ -2,6 +2,7 @@ import {
   createCredentialRedactor,
   type DomainError,
   type ErrorCode,
+  type ModelCallAudit,
   type PlanKind,
   type TaskPhase,
   type WriteResultOutcome,
@@ -54,6 +55,14 @@ export type TaskAuditEvent = Readonly<{
   reason?: string;
   modelCallsUsed?: number;
   tokensUsed?: number;
+  model?: ModelCallAudit;
+  retry?: boolean;
+  callDispatched?: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+  usageUncertain?: boolean;
+  remainingTokens?: number;
+  remainingCalls?: number;
   confirmedAppliedCount?: number;
   confirmedNotAppliedCount?: number;
   notIssuedCount?: number;

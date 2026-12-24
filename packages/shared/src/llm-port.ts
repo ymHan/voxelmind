@@ -1,4 +1,4 @@
-import { validateCell, validateDesign, type Cell, type Design } from "./contracts.js";
+import { validateCell, validateDesign, type Cell, type Design, type Policy } from "./contracts.js";
 import { errFrom, ok, type DomainError, type Result } from "./errors.js";
 import { isPositionInRegion, positionKey, validateRegion, type Region } from "./geometry.js";
 import {
@@ -49,7 +49,33 @@ export type LlmCallErrorResult = Readonly<{
   ok: false;
   error: DomainError;
   usage?: TokenUsage;
+  /** Legacy ports count invocation as dispatch. Only proven pre-send failures report false. */
+  callDispatched?: boolean;
+  /** Can be true even when token totals are known, e.g. missing cache billing details. */
+  usageUncertain?: boolean;
 }>;
+
+export type ModelCallAudit = Readonly<{
+  llmProfile: string;
+  provider: string;
+  modelId: string;
+  reservedMicroUsd?: number;
+  chargedMicroUsd?: number;
+  settlement?: "released" | "settled" | "uncertain" | "overrun" | "failed";
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWrite30mTokens?: number;
+  cacheWrite12hTokens?: number;
+}>;
+
+/** Trusted service-side scope. Never serialize this context into the model request. */
+export type LlmAttemptFactory = (
+  context: Readonly<{
+    taskId: string;
+    policy: Policy;
+    verifyDispatch: () => Promise<Result<void>>;
+  }>,
+) => Readonly<{ port: LlmPort; audit: () => ModelCallAudit }>;
 
 export type LlmGenerateDesignResult =
   Readonly<{ ok: true; value: LlmGenerateDesignOutput }> | LlmCallErrorResult;

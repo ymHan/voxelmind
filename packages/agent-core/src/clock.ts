@@ -87,6 +87,7 @@ export function createScopedCallSignalWithScheduler(
   let handle: TimerHandle | undefined;
   if (timeoutMs !== undefined && timeoutMs > 0 && !controller.signal.aborted) {
     handle = scheduler.schedule(timeoutMs, () => {
+      if (controller.signal.aborted) return;
       didTimeout = true;
       controller.abort(new Error("CALL_TIMEOUT"));
     });

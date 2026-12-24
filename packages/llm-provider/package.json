@@ -18,14 +18,18 @@
     "build": "tsc",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run --maxWorkers=4",
+    "eval:dry": "VOXELMIND_DRY_REPORT=$(mktemp -d) && export VOXELMIND_DRY_REPORT && vitest run test/evaluation && echo \"$VOXELMIND_DRY_REPORT/offline.json\"",
     "clean": "node -e \"const { rmSync } = require('node:fs'); for (const path of ['dist', 'coverage']) rmSync(path, { recursive: true, force: true });\""
   },
   "devDependencies": {
+    "@voxelmind/agent-core": "workspace:*",
     "@voxelmind/build-engine": "workspace:*",
     "@voxelmind/design-engine": "workspace:*",
+    "@voxelmind/journal-store": "workspace:*",
     "@voxelmind/test-support": "workspace:*",
     "@voxelmind/voxel-engine": "workspace:*",
+    "@voxelmind/world-lock": "workspace:*",
     "ajv": "6.15.0"
   }
 }

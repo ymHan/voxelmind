@@ -1237,17 +1237,20 @@ describe("M3 09/12 Reference House & AT-01~03 + Scalability Suite (Mock Bridge +
     }
   });
 
-  it("AT-01: forbids false COMPLETED across all 6 bridge/observation final-read failures and preserves original failure after reconcile (0 auto-retries)", async () => {
-    const faults: FinalReadFaultMode[] = [
-      "WORLD_UNAVAILABLE",
-      "DROP_RESPONSE",
-      "MISSING_CELL",
-      "BAD_PROVENANCE",
-      "DISCONNECT_BEFORE_REPLY",
-      "WRONG_WORLD_ID",
-    ];
+  const faults: FinalReadFaultMode[] = [
+    "WORLD_UNAVAILABLE",
+    "DROP_RESPONSE",
+    "MISSING_CELL",
+    "BAD_PROVENANCE",
+    "DISCONNECT_BEFORE_REPLY",
+    "WRONG_WORLD_ID",
+  ];
 
-    for (const fault of faults) {
+  it.each(faults)(
+    "AT-01: forbids false COMPLETED for %s and preserves original failure after reconcile (0 auto-retries)",
+    async (fault) => {
+      const times: number[] = [performance.now()];
+      const mark = () => times.push(performance.now());
       const bridge = new ControllableMockMcBridge();
       activeBridges.push(bridge);
       await bridge.start();
@@ -1264,6 +1267,7 @@ describe("M3 09/12 Reference House & AT-01~03 + Scalability Suite (Mock Bridge +
       activeHosts.push(bundle.value.host);
       expect((await bundle.value.host.start()).ok).toBe(true);
 
+      mark();
       const prep = await runCliJson(runtimeDir, [
         "prepare",
         "--goal",
@@ -1283,6 +1287,7 @@ describe("M3 09/12 Reference House & AT-01~03 + Scalability Suite (Mock Bridge +
         "--confirm-yes",
       ]);
       const approvalId = (appr.body["approval"] as { approvalId: string }).approvalId;
+      mark();
       const exec = await runCliJson(runtimeDir, ["execute", taskId, "--approval", approvalId]);
       expect(exec.code).not.toBe(CLI_EXIT_CODES.OK);
       const summary = exec.body["summary"] as {
@@ -1297,6 +1302,7 @@ describe("M3 09/12 Reference House & AT-01~03 + Scalability Suite (Mock Bridge +
       expect(bridge.recordedApplies.length).toBe(80);
 
       // Post-hoc reconcile succeeds on read (0 mismatches now), MUST preserve original PARTIAL status!
+      mark();
       const rec = await runCliJson(runtimeDir, ["reconcile", taskId]);
       expect(rec.code).toBe(CLI_EXIT_CODES.OK);
       const afterView = rec.body["taskView"] as {
@@ -1310,10 +1316,16 @@ describe("M3 09/12 Reference House & AT-01~03 + Scalability Suite (Mock Bridge +
       expect(afterView.reconciliation?.targetUnverified.length).toBe(0);
       expect(bridge.recordedApplies.length).toBe(80);
 
-      await bundle.value.host.shutdown();
-      await bridge.stop(true);
-    }
-  });
+      mark();
+      // afterEach가 이 시나리오의 호스트와 브리지를 한 번만 종료한다.
+      console.info(
+        "AT-01",
+        fault,
+        "start/prepare+approve/execute/reconcile ms",
+        times.slice(1).map((t, i) => Math.round(t - (times[i] ?? t))),
+      );
+    },
+  );
 
   it("AT-01 (7th final-read fault): execution monotonic deadline during final read terminates PARTIAL/TIMEOUT with 100 unverified and 0 false COMPLETED", async () => {
     const bridge = new ControllableMockMcBridge();

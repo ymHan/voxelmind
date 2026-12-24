@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import {
+  containsProviderKey,
   IPC_MAX_MESSAGE_BYTES,
   IPC_MAX_PLAN_OPERATIONS_PAGE_ITEMS,
   IPC_MAX_PLAN_TARGET_PAGE_ITEMS,
@@ -348,6 +349,14 @@ export class UdsIpcServer {
         ? (raw as { requestId: string }).requestId.trim()
         : "unknown";
 
+    if (containsProviderKey(rawRequestId)) {
+      this.writeEnvelope(
+        conn.socket,
+        "unknown",
+        errFrom("FORBIDDEN", "안전하지 않은 요청 식별자입니다."),
+      );
+      return;
+    }
     if (!this.accepting || conn.closing) {
       this.writeEnvelope(
         conn.socket,
@@ -368,6 +377,14 @@ export class UdsIpcServer {
     }
 
     const req = validated.value;
+    if (containsProviderKey(JSON.stringify(req.payload))) {
+      this.writeEnvelope(
+        conn.socket,
+        req.requestId,
+        errFrom("FORBIDDEN", "IPC로 공급자 키를 전달할 수 없습니다."),
+      );
+      return;
+    }
     conn.inFlightCount += 1;
     try {
       const responseResult = await this.handleValidatedRequest(conn, req);
@@ -424,7 +441,11 @@ export class UdsIpcServer {
         return ok(pingValue);
       }
       case "service.status": {
-        return this.handler.getServiceStatus();
+        const status = await this.handler.getServiceStatus();
+        if (!status.ok || req.payload.includeLlm === true) return status;
+        const legacy = { ...status.value };
+        delete legacy.llmProvider;
+        return ok(legacy);
       }
       case "service.stop": {
         if (this.handler.stopService === undefined) {
